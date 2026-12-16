@@ -8,6 +8,7 @@
 - **License:** choose it before accepting outside contributions.
 - **Pipelines:** signed runtime and CLI builds for each platform, checksums, a dependency list, and automated release notes.
 - **Runtime updates:** when V8 or our runtime has a security fix, every app must be rebuilt to get it. Define how fast we respond, how developers hear about it, and have the dashboard show when the runtime is out of date.
+- **Deployment:** a systemd unit with `Delegate=yes`, which the per-worker memory limit needs, and a tested answer for Docker.
 - **Security:** a written threat model, with the OAuth authorization server as a focus area, fuzzing of the host functions and parsers, an outside review, and a `SECURITY.md` with a private reporting route.
 - **Compatibility:** which APIs are stable in v1, and how breaking changes are handled.
 - **Docs:** quick start, endpoint reference, deployment guide, and an honest list of what is not supported.

@@ -9,4 +9,5 @@ description = "Spike B: stop bad code without hurting other requests"
 deno_core = "=0.414.0"
 serde_json = "1"
 spike-engine = { path = "../engine" }
+spike-sandbox = { path = "../sandbox" }
 tokio = { version = "1", features = ["rt", "time"] }

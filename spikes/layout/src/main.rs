@@ -9,9 +9,12 @@ use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+use spike_sandbox::Level;
+
 const USAGE: &str = "usage: spike-layout db <file>
        spike-layout serve --db <file> [--apart] [--fresh] [--port n]
-         [--workers n] [--runtimes n] [--overlap n] [--spares n]";
+         [--workers n] [--runtimes n] [--overlap n] [--spares n]
+         [--sandbox none|landlock|seccomp|full] [--memory mb]";
 
 #[derive(Clone)]
 pub struct Options {
@@ -27,6 +30,9 @@ pub struct Options {
     /// Workers kept loaded, ready to replace a killed one.
     pub spares: usize,
     pub db: String,
+    pub sandbox: Level,
+    /// Most memory one worker process may use, in MB. Linux only.
+    pub memory: Option<u64>,
 }
 
 impl Options {
@@ -40,6 +46,8 @@ impl Options {
             overlap: 1,
             spares: 1,
             db: String::new(),
+            sandbox: Level::default(),
+            memory: None,
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -52,6 +60,8 @@ impl Options {
                 "--runtimes" => options.runtimes = value().parse().expect(USAGE),
                 "--overlap" => options.overlap = value().parse().expect(USAGE),
                 "--spares" => options.spares = value().parse().expect(USAGE),
+                "--sandbox" => options.sandbox = Level::parse(value()).expect(USAGE),
+                "--memory" => options.memory = Some(value().parse().expect(USAGE)),
                 "--db" => options.db = value().clone(),
                 _ => panic!("{USAGE}"),
             }
@@ -66,6 +76,7 @@ impl Options {
     /// Only what a worker needs. It is not told where the database is.
     fn runner_args(&self) -> Vec<String> {
         let mut args = vec!["--overlap".into(), self.overlap.to_string()];
+        args.extend(["--sandbox".into(), self.sandbox.name().into()]);
         if self.fresh {
             args.push("--fresh".into());
         }
@@ -88,6 +99,12 @@ fn main() {
 
 fn serve(options: Options) {
     db::set_file(Path::new(&options.db));
+    #[cfg(target_os = "linux")]
+    if options.memory.is_some() {
+        let parent = spike_sandbox::cgroup::Parent::claim()
+            .expect("--memory needs a cgroup of our own, such as a service with Delegate=yes");
+        server::CGROUP.get_or_init(|| parent);
+    }
     let snapshot = std::env::temp_dir().join(format!("spike-layout-{}", std::process::id()));
     let snapshot = snapshot.to_str().unwrap().to_string();
     let exe = std::env::current_exe().unwrap();
@@ -106,6 +123,15 @@ fn serve(options: Options) {
 
 fn worker(snapshot: &str, sockets: &str, options: Options) {
     let snapshot: &'static [u8] = Box::leak(std::fs::read(snapshot).unwrap().into());
+    // The last file this process opens. No other thread has started yet.
+    spike_engine::use_system_entropy();
+    // Tokio opens one socket pair per process, the first time it is used. New
+    // sockets are refused after this.
+    drop(runner::event_loop());
+    if let Err(error) = spike_sandbox::lock_down(options.sandbox) {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
     std::thread::scope(|scope| {
         for fd in sockets.split(',') {
             // SAFETY: the server passed these open sockets to us and to nobody else.

@@ -23,6 +23,7 @@ Separate files mean app code cannot query password hashes or sessions, and heavy
 ## Approach
 
 - Offer batched queries. Each query from app code crosses to another process, and spike C found that this is most of the cost.
+- Enforce database rules in the server, never in the worker. An exploited worker can send any SQL it likes.
 - Block SQL that reaches other files, such as `ATTACH` and extension loading. Otherwise it would bypass the sandbox.
 - A transaction that waits on `fetch` would block every other writer. Suggest transactions that cannot await anything except database calls, with a time limit.
 - Feature gates start simple: on/off, by role, by percentage of users.

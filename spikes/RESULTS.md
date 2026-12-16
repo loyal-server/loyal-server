@@ -216,3 +216,91 @@ A worker process starts, loads the app and reports ready in about 5 ms.
 ### Not covered
 
 Linux, writes and transactions, slow queries (the spike runs them on the HTTP threads), large bodies, and recovery from many workers dying at once. A fresh runtime does not undo a V8 exploit, which lasts until its process ends. That is spike D.
+
+## D. OS sandbox: pass
+
+2026-12-15. Ubuntu 24.04, kernel 6.8, arm64, in a Lima virtual machine (6 cores, 8 GB) on the same Mac. macOS tried as well.
+
+Native code inside a worker could not start a program, open a file, open a socket or touch another process. Normal endpoints still work, at no measurable cost.
+
+### Run it
+
+On Linux, from `spikes/`:
+
+```
+cargo test --release --features spike-layout/probe                        # all but the memory test
+cargo test --release --features spike-layout/probe -- --include-ignored   # needs a systemd user session
+SPIKE_SANDBOX=full ./target/release/spike-limits soak 800                 # spike B under the sandbox
+```
+
+The `probe` feature adds native code that tries each forbidden action directly, as an attacker who has escaped V8 would. It is off in normal builds.
+
+### Pass checks
+
+| Check | No sandbox | Landlock only | seccomp only | Both |
+|---|---|---|---|---|
+| Start a program | works | blocked | blocked | blocked |
+| Read `/etc/passwd` | works | blocked | blocked | blocked |
+| Read the database file | works | blocked | blocked | blocked |
+| Connect over TCP | works | blocked | blocked | blocked |
+| All 29 probes | 25 work | 18 work | 0 work | 0 work |
+| Normal endpoints | work | work | work | work |
+
+The other probes cover processes, files, UDP and Unix sockets, signals, debugging, and kernel features with a history of exploits, such as io_uring and user namespaces. The 4 that fail without a sandbox are blocked by Ubuntu itself.
+
+Spike B under the sandbox: all 50 attacks end the same way as without it. In a run of 800 attacks, 109,311 good requests succeeded and none failed.
+
+### What it does
+
+1. The server starts a worker in its own cgroup with a memory limit. It asks the kernel to kill the worker if the server dies.
+2. The worker reads its snapshot, the last file it ever opens.
+3. Still on one thread, it turns on Landlock with nothing allowed, then a seccomp filter that allows about 50 system calls and refuses the rest.
+4. Only then do threads, V8 and app code start. If any step fails, the worker exits.
+
+### Numbers
+
+Median of three runs, 4 workers with 16 runtimes each, in the virtual machine:
+
+| | No sandbox | Full |
+|---|---|---|
+| Constant, reused, req/s | 96,400 | 98,500 |
+| Five reads, reused, req/s | 27,500 | 26,200 |
+| Constant, fresh, req/s | 6,580 | 6,600 |
+| Five reads, fresh, req/s | 4,780 | 4,740 |
+| Worker start | 2.9 ms | 3.6 ms |
+
+The differences are about as large as those between identical runs. Creating the cgroup brings a worker's start to about 10 ms.
+
+With a 256 MB limit, a call that uses over 2 GB got its worker killed in 0.65 s, and the next request succeeded.
+
+### macOS
+
+`sandbox_init` works: the worker runs normally with everything denied, and a small script using the same profile could not read files, start programs, connect or signal its parent. It is on by default, so developers meet the same limits as in production. Apple has marked it deprecated, and there is no equivalent memory limit, so macOS stays a development platform.
+
+### Surprises
+
+1. **V8 silently falls back to a weak random source.** It opens `/dev/urandom` for every runtime and uses the clock if that fails. We now give V8 the system's random source directly, so no file access is needed.
+2. **Tokio opens a socket pair on first use.** The worker triggers that before locking down, so the filter can refuse all new sockets.
+3. **Landlock alone is not enough.** It does not cover UDP, starting processes by `fork`, signals on this kernel, or file permissions. seccomp covers them. Landlock is the second line if the filter has a mistake.
+
+### What an escaped attacker can still do
+
+- Read whatever is in that worker's memory, including other requests running in it.
+- Send the server any message a worker may send. In this spike that includes **any SQL on the app's database**.
+- Write to the server's error log, which the worker inherits.
+- Attack the kernel through the system calls that remain.
+- Stay until the worker exits. A fresh runtime does not remove them.
+
+### What this changes
+
+- **Phase 05:** the server treats every message from a worker as hostile. It, not the worker, decides which user and endpoint a request belongs to. Workers should also be replaced regularly.
+- **Phase 06:** rules on database access must be enforced by the server, since checks made inside the worker do not count. Today the plan gives every endpoint full access to the app's database. Endpoints could instead declare the tables they read and write, and SQLite can enforce that per query.
+- **Phase 11:** the memory limit needs a cgroup the server may manage. Ship a systemd unit with `Delegate=yes`.
+- **Linux 5.13 or later is required.** Without Landlock the server should refuse to run app code.
+
+### Not covered
+
+- Running on x64. The filter compiles for it but has not been run, and the system calls differ slightly. CI must run these tests there.
+- Older kernels and other distributions.
+- Docker, where neither the sandbox nor the memory limit has been tried.
+- Whether the remaining system calls can be narrowed further.

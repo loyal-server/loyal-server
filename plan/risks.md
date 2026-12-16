@@ -13,7 +13,7 @@ We keep V8 because JS speed is a core goal and JS/TS is our only language. To co
 - `deno_core` also has a QuickJS backend. Spike A found it runs our endpoint but is not yet safe or stable enough to be a fallback.
 
 ### 2. V8 isolates are not a complete sandbox
-A V8 bug could give app code control of its process. The process that runs app code therefore needs OS-level restrictions too. Proposed answer: a small supervisor process starts and restarts a worker, and the worker, which runs JS, cannot start processes. This also leaves room for nested servers later. Spike B showed that app code can also hang its process in ways only a kill can stop, so HTTP, auth and databases must live outside it (decision 25). Spikes C and D work out the details.
+A V8 bug could give app code control of its process. The process that runs app code therefore needs OS-level restrictions too. Proposed answer: a small supervisor process starts and restarts a worker, and the worker, which runs JS, cannot start processes. This also leaves room for nested servers later. Spike B showed that app code can also hang its process in ways only a kill can stop, so HTTP, auth and databases must live outside it (decision 25). Spike D showed that the OS can deny a worker all files, network and programs. What remains is the private connection to the server, so the server must treat every message from a worker as hostile (phases 05 and 06).
 
 ### 3. Attaching an app to a signed binary
 On macOS, changing a binary invalidates its signature, so the build must embed correctly and then re-sign. [libsui](https://github.com/denoland/sui), from Deno's team, is built for this. Spike E tests it on real output.
@@ -38,7 +38,9 @@ Our advantage is having endpoint schemas, users, permissions, consent and activi
 
 | Question | Answer by | Suggested default |
 |---|---|---|
-| Which platforms can the server run on? | 02 | Linux x64/arm64 and macOS arm64; Windows later |
+| Which platforms can the server run on? | 02 | Production: Linux x64/arm64, kernel 5.13 or later. Development: also macOS arm64. Windows later |
+| Does the sandbox work inside Docker? | 11 | Test it. The memory limit may have to come from the container |
+| Should endpoints declare which tables they read and write? | 06 | Yes, enforced by the server. Otherwise any exploited endpoint reaches the whole app database |
 | Can apps store uploaded files? | 06 | Yes, through a storage API confined to the data folder |
 | Background and scheduled jobs in v1? | 04 | No, but leave room in the definition format |
 | WebSockets or server-sent events in v1? | 05 | No WebSockets; allow streamed responses |

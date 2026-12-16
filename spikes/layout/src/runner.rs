@@ -22,11 +22,14 @@ type Answer = oneshot::Sender<Result<String, String>>;
 const APP: &str = include_str!("../app/app.js");
 
 pub fn block_on<T>(future: impl Future<Output = T>) -> T {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    tokio::task::LocalSet::new().block_on(&event_loop(), future)
+}
+
+pub fn event_loop() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .unwrap();
-    tokio::task::LocalSet::new().block_on(&runtime, future)
+        .unwrap()
 }
 
 async fn load(snapshot: &'static [u8], db: &HostDb) -> Limited {
@@ -104,6 +107,16 @@ pub fn run_in_thread(
     });
 }
 
+#[cfg(all(feature = "probe", target_os = "linux"))]
+fn run_probe(request: &str) -> Option<String> {
+    let request: serde_json::Value = serde_json::from_str(request).ok()?;
+    if request["sql"] != "probe" {
+        return None;
+    }
+    let results = spike_sandbox::probe::run(request["params"][0].as_str()?);
+    Some(serde_json::to_string(&results).unwrap())
+}
+
 /// Apart: this process holds nothing but one socket per runtime.
 pub fn run_on_socket(options: Options, snapshot: &'static [u8], stream: UnixStream) {
     block_on(async {
@@ -112,6 +125,10 @@ pub fn run_on_socket(options: Options, snapshot: &'static [u8], stream: UnixStre
         let query: HostDb = {
             let (wire, waiting, next) = (wire.clone(), waiting.clone(), Cell::new(0));
             Rc::new(move |request| {
+                #[cfg(all(feature = "probe", target_os = "linux"))]
+                if let Some(answer) = run_probe(&request) {
+                    return Box::pin(async move { Ok(answer) });
+                }
                 let id = next.replace(next.get() + 1);
                 let (send, answer) = oneshot::channel();
                 waiting.borrow_mut().insert(id, send);

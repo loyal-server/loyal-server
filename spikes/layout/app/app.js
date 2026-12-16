@@ -26,6 +26,11 @@ const routes = {
   // Shows whether module state carries over between requests.
   seen: () => ({ seen: ++seen }),
   loop() { for (;;); },
+  random: () => ({ random: Math.random() }),
+  // Uses over 2 GB before V8 notices any limit. See spike B.
+  balloon: () => new Array(2 ** 27).fill({}).length,
+  // Runs native code in the worker. Only exists in builds with the probe feature.
+  probe: ({ body }, db) => db.all("probe", body.database),
   // Cannot be interrupted. See spike B.
   hang: () => Array.prototype.includes.call({ length: 2 ** 53 - 1 }, 1),
 };

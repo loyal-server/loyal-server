@@ -9,7 +9,8 @@ use spike_limits::attacks::{ATTACKS, Expect, bundle};
 use spike_limits::{Failure, Limited, Limits};
 
 const GOOD: &str = include_str!("../../engine/fixtures/orders.create.js");
-const USAGE: &str = "usage: spike-limits list | attack <name> | soak <count> | bench";
+const USAGE: &str = "usage: spike-limits list | attack <name> | soak <count> | bench
+       SPIKE_SANDBOX=full locks the process down first (Linux, no memory figures)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -59,6 +60,13 @@ fn snapshot() -> &'static [u8] {
     assert!(built.status.success());
     let bytes = std::fs::read(&file).unwrap();
     std::fs::remove_file(&file).unwrap();
+    if let Ok(level) = std::env::var("SPIKE_SANDBOX") {
+        let level = spike_sandbox::Level::parse(&level).expect(USAGE);
+        spike_engine::use_system_entropy();
+        // Lets Tokio open the one socket pair it needs.
+        block_on(async {});
+        spike_sandbox::lock_down(level).unwrap();
+    }
     Box::leak(bytes.into())
 }
 
@@ -72,10 +80,9 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 
 fn memory_mb() -> u64 {
     let pid = std::process::id().to_string();
-    let output = Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid])
-        .output()
-        .unwrap();
+    let Ok(output) = Command::new("ps").args(["-o", "rss=", "-p", &pid]).output() else {
+        return 0;
+    };
     String::from_utf8_lossy(&output.stdout)
         .trim()
         .parse::<u64>()

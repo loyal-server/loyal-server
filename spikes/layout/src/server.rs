@@ -112,6 +112,8 @@ async fn handle(
 struct Worker {
     child: tokio::process::Child,
     sockets: Vec<UnixStream>,
+    #[cfg(target_os = "linux")]
+    group: Option<spike_sandbox::cgroup::Group>,
 }
 
 /// Keeps `workers` busy and `spares` loaded and waiting.
@@ -154,6 +156,10 @@ fn start_workers(options: Options, snapshot_file: String, jobs: async_channel::R
     });
 }
 
+/// Set at startup, so that a machine without cgroups fails then and not later.
+#[cfg(target_os = "linux")]
+pub static CGROUP: std::sync::OnceLock<spike_sandbox::cgroup::Parent> = std::sync::OnceLock::new();
+
 async fn spawn_worker(options: &Options, snapshot_file: &str) -> std::io::Result<Worker> {
     let start = Instant::now();
     let mut ours = Vec::new();
@@ -185,6 +191,32 @@ async fn spawn_worker(options: &Options, snapshot_file: &str) -> std::io::Result
             Ok(())
         });
     }
+    #[cfg(target_os = "linux")]
+    let group = options
+        .memory
+        .map(|mb| CGROUP.get().unwrap().group(mb * 1024 * 1024))
+        .transpose()?;
+    #[cfg(target_os = "linux")]
+    {
+        let entrance = group.as_ref().map(|group| group.entrance()).transpose()?;
+        // SAFETY: as above.
+        unsafe {
+            command.pre_exec(move || {
+                // Die with the server, even while stuck in code that never
+                // notices its socket closing. Tied to the thread that spawned
+                // us, so this must not run on a short-lived one.
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if let Some(entrance) = &entrance
+                    && libc::write(entrance.as_raw_fd(), b"0".as_ptr().cast(), 1) != 1
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
     let child = command.spawn()?;
     drop(theirs);
     let mut sockets = Vec::new();
@@ -195,7 +227,12 @@ async fn spawn_worker(options: &Options, snapshot_file: &str) -> std::io::Result
         sockets.push(stream);
     }
     eprintln!("worker started in {:.1?}", start.elapsed());
-    Ok(Worker { child, sockets })
+    Ok(Worker {
+        child,
+        sockets,
+        #[cfg(target_os = "linux")]
+        group,
+    })
 }
 
 /// The first frame is always an empty `Ready`, so its size is known.
@@ -222,6 +259,14 @@ async fn run_worker(
     tokio::select! {
         _ = worker.child.wait() => {}
         _ = stuck.notified() => { let _ = worker.child.kill().await; }
+    }
+    #[cfg(target_os = "linux")]
+    if worker
+        .group
+        .as_ref()
+        .is_some_and(|group| group.ran_out_of_memory())
+    {
+        eprintln!("worker ran out of memory");
     }
     let died = Instant::now();
     let _ = freed.send(Some(died));

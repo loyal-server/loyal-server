@@ -249,6 +249,12 @@ impl Engine {
 
 pub type Call = Pin<Box<dyn Future<Output = Result<v8::Global<v8::Value>, Box<JsError>>>>>;
 
+/// V8 reads `/dev/urandom` for every runtime, and quietly uses the clock
+/// instead if it cannot. Call this first in a process that has no file access.
+pub fn use_system_entropy() {
+    v8::V8::set_entropy_source(|buffer| getrandom::fill(buffer).is_ok());
+}
+
 /// Snapshot holding `deno_core`'s own startup work. Hardening still runs after
 /// it loads, so there is one code path to review.
 ///

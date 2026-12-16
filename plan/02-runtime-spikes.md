@@ -107,6 +107,8 @@ Endpoints to measure: return a constant, validate input and return it, run one S
 
 ## D. OS sandbox
 
+> **Passed on 2026-12-15** on Linux arm64, and macOS can do it too. An attacker who escapes V8 can still send the server any message a worker may send, so the server must check them all. x64 and Docker are untested. See [results](../spikes/RESULTS.md#d-os-sandbox-pass).
+
 **Build:** take the JS worker from C and restrict it before any app code loads.
 
 - **Linux files:** Landlock, allowing nothing in the Apart layout, or only the data folder in Together.
