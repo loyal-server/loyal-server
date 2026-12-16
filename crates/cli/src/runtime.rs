@@ -18,6 +18,7 @@ pub struct App {
     pub version: String,
     pub client: Option<Client>,
     pub endpoints: Vec<Endpoint>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Deserialize)]

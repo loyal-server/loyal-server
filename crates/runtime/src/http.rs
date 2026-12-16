@@ -14,6 +14,7 @@ use serde_json::json;
 use serde_json::value::RawValue;
 
 use crate::app::{App, Endpoint};
+use crate::fetch::{Fetcher, Outside};
 use crate::pool::{Options, QUEUE_TIME, Rules};
 use crate::program::{Failure, Program};
 use crate::queue::Gate;
@@ -46,8 +47,20 @@ pub struct Endpoints {
 }
 
 impl Endpoints {
-    pub async fn start(bundle: &Bundle, options: &Options) -> Result<Self> {
-        let (app, program) = Program::start(bundle, options, Rules::default(), App::parse).await?;
+    /// What endpoints `fetch` comes from `outside`.
+    pub async fn start(bundle: &Bundle, options: &Options, outside: Outside) -> Result<Self> {
+        let rules = |app: &App| {
+            if app.fetch.allow.is_empty() {
+                return Rules::Nothing;
+            }
+            let agent = format!("{}/{}", app.name, app.version);
+            let fetcher = Arc::new(Fetcher::new(app.fetch.allow.clone(), agent, outside));
+            Rules::Fetch(Arc::new(move |question| {
+                let fetcher = fetcher.clone();
+                Box::pin(async move { fetcher.answer(&question).await })
+            }))
+        };
+        let (app, program) = Program::start(bundle, options, App::parse, rules).await?;
         // One that hangs must not take every runtime.
         let half = (options.runtimes() / 2).max(1);
         let gate = |endpoint: &Endpoint| Gate::new(endpoint.limits.at_once.unwrap_or(half));

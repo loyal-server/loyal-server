@@ -3,6 +3,7 @@
 //! [`worker`].
 
 mod app;
+mod fetch;
 mod http;
 mod load;
 mod pool;
@@ -22,8 +23,9 @@ use app_bundle::Bundle;
 use tokio::net::TcpListener;
 
 pub use app::{App, Client, Endpoint};
+pub use fetch::{Answer as FetchAnswer, Outside, Question as FetchQuestion};
 pub use http::{Detail, Endpoints, Server, error, serve};
-pub use pool::{Answer, Options, QUEUE_TIME, Rules, Terms};
+pub use pool::{Answer, Given, Options, QUEUE_TIME, Rules, Terms};
 pub use program::{Failure, Program};
 pub use query::{is_used_by as uses_query, write as write_query};
 pub use schema::Schema;

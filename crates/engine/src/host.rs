@@ -76,6 +76,16 @@ pub struct Request {
     pub answer: oneshot::Sender<String>,
 }
 
+/// What the handler gets to make requests with. It does not limit what code that
+/// has broken out of V8 can send, so the server must check every request.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Allow {
+    /// `fetch`
+    Fetch,
+    /// `request`, which sends any JSON.
+    Any,
+}
+
 /// Absent unless the server allows requests for this call.
 pub struct Requests {
     pub server: mpsc::UnboundedSender<Request>,
@@ -85,7 +95,8 @@ pub struct Requests {
 impl Requests {
     /// These texts are outside V8's heap, so its limit does not count them.
     const MOST: usize = 16;
-    const LONGEST: usize = 1024 * 1024;
+    /// Enough for 1 MB of content, which is longer as JSON.
+    const LONGEST: usize = 2 * 1024 * 1024;
 }
 
 #[op2]

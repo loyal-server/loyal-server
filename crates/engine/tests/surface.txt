@@ -14,6 +14,7 @@ context.__proto__.toLocaleString
 context.__proto__.toString
 context.__proto__.valueOf
 context.error
+context.fetch
 context.log
 context.sleep
 errors

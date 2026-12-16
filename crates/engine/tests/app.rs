@@ -18,8 +18,8 @@ fn endpoints_are_described_and_called() {
     assert_eq!(
         app.description,
         json!({ "config": { "name": "shop" }, "endpoints": [
-            { "file": "a.js", "name": "a", "method": "GET", "path": "/a", "access": "public", "hasHandler": true, "other": [] },
-            { "file": "b.js", "name": "b", "hasHandler": true, "other": ["rateLimit"] },
+            { "file": "a.js", "name": "a", "method": "GET", "path": "/a", "access": "public", "hasHandler": true, "mentionsFetch": false, "other": [] },
+            { "file": "b.js", "name": "b", "hasHandler": true, "mentionsFetch": false, "other": ["rateLimit"] },
             { "file": "c.js" },
         ] })
     );

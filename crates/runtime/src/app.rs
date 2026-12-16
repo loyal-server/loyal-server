@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Result;
+use crate::fetch::Allowed;
 use crate::pool::Terms;
 use crate::query;
 use crate::schema::Schema;
@@ -24,7 +25,16 @@ pub struct App {
     pub client: Option<Client>,
     /// By name.
     pub scopes: BTreeMap<String, Scope>,
+    pub fetch: Fetch,
     pub endpoints: Vec<Endpoint>,
+    /// What may be wrong, but is allowed.
+    pub warnings: Vec<String>,
+}
+
+/// What endpoints can reach.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Fetch {
+    pub allow: Vec<Allowed>,
 }
 
 /// Something users can allow an agent to do.
@@ -160,6 +170,9 @@ struct DeclaredEndpoint {
     limits: Option<Value>,
     reuse: Option<Value>,
     has_handler: Option<bool>,
+    /// Whether its source has the word. Good enough for a warning.
+    #[serde(default)]
+    mentions_fetch: bool,
     #[serde(default)]
     other: Vec<String>,
 }
@@ -268,6 +281,31 @@ impl Problems {
             }
         }
         scopes
+    }
+
+    fn fetch(&mut self, file: &str, value: Option<&Value>) -> Fetch {
+        let Some(value) = value else {
+            return Fetch::default();
+        };
+        let list = match value.as_object() {
+            Some(fields) if fields.keys().all(|field| field == "allow") => fields.get("allow"),
+            _ => None,
+        };
+        let Some(list) = list.and_then(Value::as_array) else {
+            self.add(file, "\"fetch\" must be { allow: [\"api.example.com\"] }");
+            return Fetch::default();
+        };
+        let mut allow: Vec<Allowed> = Vec::new();
+        for entry in list {
+            match Allowed::parse(entry) {
+                Ok(new) if allow.iter().any(|old| old.host == new.host) => {
+                    self.add(file, format!("fetch.allow: {:?} is there twice", new.host));
+                }
+                Ok(new) => allow.push(new),
+                Err(problem) => self.add(file, format!("fetch.allow: {problem}")),
+            }
+        }
+        Fetch { allow }
     }
 
     fn errors(&mut self, file: &str, value: Option<&Value>) -> BTreeMap<String, DeclaredError> {
@@ -406,7 +444,10 @@ impl App {
         let rule = "a version such as \"1.0.0\"";
         let version = problems.text(config, "version", fields.get("version"), rule, is_name);
         for field in fields.keys() {
-            if !matches!(field.as_str(), "name" | "version" | "client" | "scopes") {
+            if !matches!(
+                field.as_str(),
+                "name" | "version" | "client" | "scopes" | "fetch"
+            ) {
                 problems.add(config, format!("\"{field}\" is not supported yet"));
             }
         }
@@ -419,7 +460,9 @@ impl App {
 
         let scopes = problems.scopes(config, fields.get("scopes"));
 
-        let mut endpoints = Vec::new();
+        let fetch = problems.fetch(config, fields.get("fetch"));
+
+        let (mut endpoints, mut warnings) = (Vec::new(), Vec::new());
         let (mut names, mut routes) = (HashMap::new(), HashMap::new());
         for endpoint in declared.endpoints {
             let file = endpoint.file.as_str();
@@ -494,6 +537,13 @@ impl App {
                 description.as_deref(),
                 input.as_ref(),
             );
+            if mcp.as_ref().is_some_and(|mcp| mcp.read_only)
+                && endpoint.mentions_fetch
+                && !fetch.allow.is_empty()
+            {
+                let warning = "is \"readOnly\" but uses fetch. Make sure that it changes nothing on other servers";
+                warnings.push(printable(&format!("{file}: {warning}")));
+            }
             if let Some(other) = names.insert(name.clone(), file.to_string())
                 && !name.is_empty()
             {
@@ -526,7 +576,9 @@ impl App {
                 version,
                 client,
                 scopes,
+                fetch,
                 endpoints,
+                warnings,
             })
         } else {
             Err(problems.0.join("\n"))
@@ -756,6 +808,38 @@ mod tests {
         ] {
             let found = parse(config.clone(), &[endpoint(changes)]).unwrap_err();
             assert!(found.contains(problem), "{problem}: {found}");
+        }
+    }
+
+    #[test]
+    fn checks_what_endpoints_can_fetch() {
+        let config = |fetch: Value| {
+            let scopes = json!({ "a:read": { "access": "read", "description": "See" } });
+            json!({ "name": "a", "version": "1", "scopes": scopes, "fetch": fetch })
+        };
+        let mcp = json!({ "expose": true, "scope": "a:read", "readOnly": true });
+        let reads = endpoint(json!({ "description": "x", "mcp": mcp, "mentionsFetch": true }));
+        let some = config(json!({ "allow": ["b.example"] }));
+        let app = parse(some.clone(), std::slice::from_ref(&reads)).unwrap();
+        assert_eq!(app.fetch.allow[0].host, "b.example");
+        assert_eq!(app.warnings.len(), 1, "{:?}", app.warnings);
+        let app = parse(config(json!({ "allow": [] })), &[reads]).unwrap();
+        assert!(app.warnings.is_empty(), "{:?}", app.warnings);
+        let writes = endpoint(json!({ "mentionsFetch": true }));
+        assert!(parse(some, &[writes]).unwrap().warnings.is_empty());
+        for (fetch, problem) in [
+            (json!(null), "\"fetch\" must be {"),
+            (json!(["b.example"]), "\"fetch\" must be {"),
+            (json!({ "allow": "b.example" }), "\"fetch\" must be {"),
+            (json!({ "allow": [], "deny": [] }), "\"fetch\" must be {"),
+            (
+                json!({ "allow": ["b.example", { "host": "b.example", "private": true }] }),
+                "is there twice",
+            ),
+            (json!({ "allow": ["*.example"] }), "fetch.allow: "),
+        ] {
+            let error = parse(config(fetch), &[]).unwrap_err();
+            assert!(error.contains(problem), "{problem}: {error}");
         }
     }
 

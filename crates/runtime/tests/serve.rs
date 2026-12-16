@@ -1,7 +1,7 @@
 //! Runs the real program with small apps, and talks to it over HTTP.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -50,11 +50,16 @@ fn save(files: &Files) -> NamedTempFile {
 
 impl Server {
     fn start(files: &Files, arguments: &[&str]) -> Self {
+        Self::start_with(files, arguments, &[])
+    }
+
+    fn start_with(files: &Files, arguments: &[&str], environment: &[(&str, &str)]) -> Self {
         let bundle = save(files);
         let mut child = Command::new(RUNTIME)
             .args(["serve", "--port", "0"])
             .args(arguments)
             .arg(bundle.path())
+            .envs(environment.iter().copied())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -755,4 +760,149 @@ fn only_endpoints_that_ask_for_it_share_a_runtime() {
         count
     });
     assert_eq!(most.max(), Some(1000));
+}
+
+/// Answers every request with what it was sent.
+fn echo() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let all = requests.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, all) = (stream.unwrap(), all.clone());
+            std::thread::spawn(move || {
+                let mut request = vec![0; 64 * 1024];
+                let length = stream.read(&mut request).unwrap();
+                request.truncate(length);
+                let text = String::from_utf8_lossy(&request).to_string();
+                all.lock().unwrap().push(text.clone());
+                if text.starts_with("GET /hang") {
+                    let _ = stream.read(&mut [0]);
+                    all.lock().unwrap().push("closed".into());
+                }
+                let body = request.windows(4).position(|end| end == b"\r\n\r\n");
+                let body = &request[body.unwrap() + 4..];
+                let length = body.len();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 201 x\r\nx-a: b\r\ncontent-length: {length}\r\n\r\n"
+                );
+                let _ = stream.write_all(body);
+            });
+        }
+    });
+    (port, requests)
+}
+
+#[test]
+fn endpoints_fetch_only_from_listed_hosts() {
+    let (port, requests) = echo();
+    let cases = [
+        (
+            "text",
+            "const answer = await fetch(url, { method: 'POST', body: 'h\u{e9}\u{20ac}\u{1f600}', headers: { 'X-N': 5 } });
+             const bytes = await answer.bytes();
+             return [answer.status, answer.ok, answer.headers['x-a'], answer.headers.constructor === undefined,
+               await answer.text(), bytes.toHex(), Object.isFrozen(answer)].join()",
+            "201,true,b,true,h\u{e9}\u{20ac}\u{1f600},68c3a9e282acf09f9880,true",
+        ),
+        (
+            "json",
+            "return (await (await fetch(url, { method: 'PUT', body: '\\ufeff{\"a\":[1]}' })).json()).a.join()",
+            "1",
+        ),
+        (
+            "bytes",
+            "const answer = await fetch(url, { method: 'POST', body: new Uint8Array([9, 255, 0, 9]).subarray(1, 3) });
+             const text = await answer.text().catch((error) => error.message);
+             return [(await answer.bytes()).join(), text].join()",
+            "255,0,the answer is not UTF-8 text. Use bytes()",
+        ),
+        (
+            "at_once",
+            "const all = await Promise.allSettled(Array.from({ length: 17 }, () => fetch(url)));
+             return all.filter((one) => one.status === 'fulfilled').length + ': ' + all[16].reason.message",
+            "16: too many requests at the same time",
+        ),
+        (
+            "unlisted",
+            "return (await fetch('http://localhost:1/').catch((error) => error)).message",
+            "fetch failed: localhost:1 is not in \"fetch.allow\" of app.config.ts",
+        ),
+        (
+            "option",
+            "return (await fetch(url, { signal: 1 }).catch((error) => error)).message",
+            "fetch does not support \"signal\"",
+        ),
+        (
+            "headers",
+            "return (await fetch(url, { headers: new Map() }).catch((error) => error)).message",
+            "the headers must be a plain object",
+        ),
+        (
+            "body",
+            "return (await fetch(url, { method: 'POST', body: {} }).catch((error) => error)).message",
+            "the body must be text or bytes. Use JSON.stringify for JSON",
+        ),
+        (
+            "large",
+            "return (await fetch(url, { method: 'POST', body: 'a'.repeat(3e6) }).catch((error) => error)).message",
+            "the request is too large",
+        ),
+    ];
+    let endpoints: String = cases
+        .iter()
+        .chain(&[
+            ("hang", "await fetch(url + 'hang')", ""),
+            ("fails", "await fetch('nonsense')", ""),
+        ])
+        .map(|(name, body, _)| {
+            format!(
+                "['{name}.js', {{ name: '{name}', path: '/api/{name}', access: 'public', limits: {{ seconds: 1 }},
+                  output: {{ type: 'string' }}, async handler({{ fetch, request }}) {{
+                    if (request) return 'raw requests are for tests';
+                    const url = 'http://127.0.0.1:{port}/'; {body} }} }}],"
+            )
+        })
+        .collect();
+    let app = |fetch: &str| {
+        module(&format!(
+            "export default {{ config: {{ name: 'test', version: '1' {fetch} }}, endpoints: [{endpoints}] }};"
+        ))
+    };
+    let allow = format!(", fetch: {{ allow: [{{ host: '127.0.0.1:{port}', private: true }}] }}");
+    // Proxies would get to see everything, and choose the address.
+    let dead = "http://127.0.0.1:9";
+    let proxies = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "all_proxy",
+    ];
+    let server = Server::start_with(&app(&allow), &[], &proxies.map(|name| (name, dead)));
+    for (name, _, expected) in &cases {
+        let answer = server.call(name, "");
+        assert_eq!(answer.status, 200, "{name}: {}", server.log.lock().unwrap());
+        let found: String = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(&found, expected, "{name}");
+    }
+
+    // The request ends with the call, and the worker goes on.
+    assert_eq!(server.call("hang", "").status, 504);
+    let start = Instant::now();
+    while requests.lock().unwrap().last().unwrap() != "closed" {
+        assert!(start.elapsed() < Duration::from_secs(5), "still open");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(server.call("fails", "").status, 500);
+    server.expect_log("fetch failed: \"nonsense\" is not a full address");
+    server.expect_log("at async Object.handler");
+    assert!(!server.log.lock().unwrap().contains("host:setup"));
+    assert!(!server.log.lock().unwrap().contains("replaced"));
+
+    let closed = Server::start(&app(""), &[]);
+    assert_eq!(closed.call("text", "").status, 500);
+    closed.expect_log("fetch can reach nothing: app.config.ts has no hosts");
 }

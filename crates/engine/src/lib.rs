@@ -16,7 +16,7 @@ mod watchdog;
 use std::fmt;
 use std::time::Duration;
 
-pub use host::{Logs, Request};
+pub use host::{Allow, Logs, Request};
 pub use runtime::Runtime;
 pub use snapshot::{Loaded, make_snapshot};
 

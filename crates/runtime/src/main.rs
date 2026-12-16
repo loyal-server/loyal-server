@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use app_bundle::{ABOUT, About, Bundle};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use runtime::{Endpoints, Options, Result, Server};
+use runtime::{Endpoints, Options, Outside, Result, Server};
 
 /// Lets the CLI read our version and system from the file.
 #[used]
@@ -130,7 +130,7 @@ async fn describe(bundle: Bundle) -> Result<()> {
 }
 
 async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<()> {
-    let endpoints = Endpoints::start(&bundle, &options).await?;
+    let endpoints = Endpoints::start(&bundle, &options, Outside::network()).await?;
     let title = format!("{} {}", endpoints.app().name, endpoints.app().version);
     let server = Server {
         endpoints: endpoints.into(),

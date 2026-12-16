@@ -106,7 +106,7 @@ The command runs in the project's folder. Everything in the output folder become
 - Tests are files named like `orders.test.ts`, anywhere outside `client/`. They import `test` and `expect` from `script-server/test`.
 - They run as app code in a locked-down worker of their own. Each test starts from a fresh copy and may take 30 seconds.
 - `app.call(name, input)` goes through the real HTTP routes to the app's own workers, so limits and access rules are the real ones.
-- For this, a worker can ask the server for something during a call. The server decides for each program whether that is allowed, and treats every request as hostile. Finished apps allow none yet. `db` and `fetch` will use the same way.
+- For this, a worker can ask the server for something during a call. The server decides for each program whether that is allowed, and treats every request as hostile. In finished apps this is `fetch`, if the app allows any hosts. `db` will use the same way.
 
 ### Attaching
 

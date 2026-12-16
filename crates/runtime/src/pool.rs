@@ -10,13 +10,13 @@ use engine::Limits;
 use sandbox::Handover;
 use serde_json::value::RawValue;
 use tokio::process::Child;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::Result;
 use crate::load::{last_words, pair, spawn};
 use crate::queue::{Permit, Queue};
-use crate::wire::{Call, Connection, FromWorker, Reply, ToWorker};
+use crate::wire::{Call, Connection, FromWorker, Reply, Requests, ToWorker};
 
 /// How long past its time limit a call may take before its worker is killed.
 const GRACE: Duration = Duration::from_millis(250);
@@ -74,14 +74,39 @@ pub enum Refused {
 
 /// Answers what a handler asks during a call. Texts are JSON. Requests come from
 /// the worker, so they must be checked like those of an attacker.
-pub type Answer =
-    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Box<RawValue>> + Send>> + Send + Sync>;
+pub type Answer = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Given> + Send>> + Send + Sync>;
 
-/// What every call of a pool gets.
+pub struct Given {
+    pub json: Box<RawValue>,
+    /// Let go when the worker has the answer.
+    pub room: Option<OwnedSemaphorePermit>,
+}
+
+/// What handlers may ask for, and who answers.
 #[derive(Clone, Default)]
-pub struct Rules {
-    /// `None` if handlers may not ask for anything.
-    pub requests: Option<Answer>,
+pub enum Rules {
+    #[default]
+    Nothing,
+    Fetch(Answer),
+    /// For tests.
+    Anything(Answer),
+}
+
+impl Rules {
+    fn requests(&self) -> Requests {
+        match self {
+            Self::Nothing => Requests::None,
+            Self::Fetch(_) => Requests::Fetch,
+            Self::Anything(_) => Requests::Any,
+        }
+    }
+
+    fn answer(&self) -> Option<&Answer> {
+        match self {
+            Self::Nothing => None,
+            Self::Fetch(answer) | Self::Anything(answer) => Some(answer),
+        }
+    }
 }
 
 /// What one call may use.
@@ -261,7 +286,7 @@ impl Pool {
             time: terms.time,
             memory: terms.memory,
             reuse: terms.reuse,
-            requests: self.rules.requests.is_some(),
+            requests: self.rules.requests(),
         };
         let job = Job {
             call,
@@ -315,7 +340,7 @@ async fn exchange(
     let mut requests = JoinSet::new();
     loop {
         tokio::select! {
-            message = worker.receive() => match (message.map_err(failed)?, &rules.requests) {
+            message = worker.receive() => match (message.map_err(failed)?, rules.answer()) {
                 (FromWorker::Reply(reply), _) => return Ok(reply),
                 (FromWorker::Request(id, text), Some(answer)) if requests.len() < MAX_REQUESTS => {
                     let answer = answer(text.get().into());
@@ -324,8 +349,9 @@ async fn exchange(
                 _ => return Err("it sent something unexpected"),
             },
             Some(answer) = requests.join_next() => {
-                let (id, answer) = answer.map_err(|_| "a request failed")?;
-                worker.send(&ToWorker::Answer(id, answer)).await.map_err(failed)?;
+                let (id, Given { json, room }) = answer.map_err(|_| "a request failed")?;
+                worker.send(&ToWorker::Answer(id, json)).await.map_err(failed)?;
+                drop(room);
             }
         }
     }
@@ -445,7 +471,7 @@ mod tests {
             time: Duration::from_secs(5),
             memory: 64 << 20,
             reuse: false,
-            requests: false,
+            requests: Requests::None,
         };
         let job = Job {
             call,
@@ -499,7 +525,7 @@ mod tests {
         assert_eq!(end(&frame(&"[".repeat(1_000_000))).await, broken);
         let unexpected = ("it sent something unexpected", false);
         assert_eq!(end(&frame("\"Ready\"")).await, unexpected);
-        // Apps may not ask for anything yet.
+        // Only if the app may ask for something.
         assert_eq!(end(&frame(r#"{"Request":[0,{}]}"#)).await, unexpected);
     }
 

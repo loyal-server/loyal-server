@@ -13,6 +13,15 @@ declare module "script-server" {
     };
     /** What users can allow agents to do, by a name such as "orders:read". */
     scopes?: Record<`${string}:${string}`, Scope>;
+    /** What endpoints can reach with `fetch`. Nothing if left out. */
+    fetch?: { allow: (string | AllowedHost)[] };
+  }
+
+  export interface AllowedHost {
+    /** One exact host, with its port if that is not 443, such as "localhost:9000". */
+    host: string;
+    /** It can be on this computer or in a private network, and used with http. */
+    private?: boolean;
   }
 
   export interface Scope {
@@ -112,9 +121,36 @@ declare module "script-server" {
     input: Input;
     /** Makes one of the endpoint's `errors`. Use it as `throw error("unknown_sku")`. */
     error(code: Code): Error;
+    /**
+     * Sends a request to one of the hosts that app.config.ts allows. Throws if it
+     * gets no answer. An answer with an error status does not throw.
+     */
+    fetch(url: string, options?: FetchOptions): Promise<FetchAnswer>;
     log(...values: unknown[]): void;
     /** Time spent waiting counts towards the time limit. */
     sleep(milliseconds: number): Promise<void>;
+  }
+
+  export interface FetchOptions {
+    /** "GET" if left out. */
+    method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+    headers?: Record<string, string>;
+    /** At most 1 MB. For JSON, use `JSON.stringify` and set the header "content-type". */
+    body?: string | Uint8Array | ArrayBuffer;
+  }
+
+  /** At most 8 MB, and already complete. */
+  export interface FetchAnswer {
+    readonly status: number;
+    /** Whether the status is from 200 to 299. */
+    readonly ok: boolean;
+    /** By their lowercase names. */
+    readonly headers: Readonly<Record<string, string | undefined>>;
+    /** Throws if it is not UTF-8. */
+    text(): Promise<string>;
+    /** Comes from another server, so check it before relying on it. */
+    json(): Promise<any>;
+    bytes(): Promise<Uint8Array>;
   }
 
   export interface Endpoint<Name extends string, Input, InputGiven, Output, OutputGiven, Code extends string> {
@@ -246,6 +282,23 @@ declare module "script-server/test" {
   }
   export type Result<Output> = { output: Output; error?: undefined } | { output?: undefined; error: Failure };
 
+  export interface FetchRequest {
+    url: string;
+    method: string;
+    /** By their lowercase names. */
+    headers: Record<string, string>;
+    /** Text, or base64 if it is not UTF-8. */
+    body: string;
+  }
+  export interface Answer {
+    /** 200 if left out. */
+    status?: number;
+    headers?: Record<string, string>;
+    body?: string | Uint8Array;
+    /** Instead of `body`. */
+    json?: unknown;
+  }
+
   export interface TestContext {
     app: {
       /**
@@ -256,6 +309,11 @@ declare module "script-server/test" {
         name: Name,
         ...input: InputOf<Name>
       ): Promise<Result<Endpoints[Name]["output"]>>;
+      /**
+       * Answers what the app sends with `fetch`. Without this, every `fetch` fails:
+       * tests never reach other servers.
+       */
+      onFetch(answer: (request: FetchRequest) => Answer | undefined | Promise<Answer | undefined>): void;
     };
   }
 

@@ -21,7 +21,9 @@ impl Positions {
     /// Replaces each `app:///server/app.js:12:34` by `endpoints/a.ts:5:6`.
     pub fn translate(&self, text: &str) -> String {
         // Our own code around the app's is of no use to the developer.
-        let ours = |line: &&str| !line.contains("(host:setup:");
+        // Functions without a name have no brackets around their position.
+        let ours =
+            |line: &&str| !line.contains("(host:setup:") && !line.contains(" at host:setup:");
         let text = text.lines().filter(ours).collect::<Vec<_>>().join("\n");
         let Some(map) = &self.map else {
             return text;

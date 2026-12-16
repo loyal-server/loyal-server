@@ -16,6 +16,9 @@ use tokio::net::UnixStream;
 pub const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 /// Also holds logs and errors, which have limits of their own.
 const MAX_FRAME: usize = MAX_OUTPUT + 4 * 1024 * 1024;
+/// The longest JSON text that a request of a handler may get. Leaves space for
+/// what else is in the message.
+pub const MAX_ANSWER: usize = MAX_FRAME - 1024;
 
 #[derive(Serialize, Deserialize)]
 pub enum ToWorker {
@@ -34,8 +37,17 @@ pub struct Call {
     pub memory: usize,
     /// Whether the next call of this endpoint may get the same runtime.
     pub reuse: bool,
-    /// Whether the handler may ask the server for something.
-    pub requests: bool,
+    pub requests: Requests,
+}
+
+/// What a handler may ask the server for. This only decides which functions it
+/// gets. What it asks for is checked by the server.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Requests {
+    None,
+    Fetch,
+    /// Anything, for tests.
+    Any,
 }
 
 #[derive(Serialize, Deserialize)]

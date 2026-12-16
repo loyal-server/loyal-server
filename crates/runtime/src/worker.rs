@@ -10,13 +10,13 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
-use engine::{Failure, Limits, Runtime};
+use engine::{Allow, Failure, Limits, Runtime};
 use serde_json::value::RawValue;
 use tokio::sync::mpsc;
 
 use crate::Result;
 use crate::wire::{
-    self, Call, Connection, FromWorker, LoadResult, MAX_OUTPUT, Outcome, Reply, ToWorker,
+    self, Call, Connection, FromWorker, LoadResult, MAX_OUTPUT, Outcome, Reply, Requests, ToWorker,
 };
 
 /// Reads the one file this process was given, then closes it. Other workers
@@ -159,9 +159,11 @@ async fn run(
     let calls = ready.kept.map_or(0, |(_, calls)| calls) + 1;
     let keep = call.reuse && calls < MAX_REUSE;
     let (send, mut requests) = mpsc::unbounded_channel();
-    if call.requests {
-        runtime = runtime.with_requests(send);
-    }
+    runtime = match call.requests {
+        Requests::None => runtime,
+        Requests::Fetch => runtime.with_requests(Allow::Fetch, send),
+        Requests::Any => runtime.with_requests(Allow::Any, send),
+    };
     let mut running = pin!(async {
         if keep {
             return runtime.call_and_keep(call.endpoint, call.input.get()).await;

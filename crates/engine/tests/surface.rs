@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 /// The functions written in JS, not built into V8, that app code may hold.
 const HOST_FUNCTIONS: &[&str] = &[
     "context.error",
+    "context.fetch",
     "context.log",
     "globalThis.queueMicrotask",
     "context.sleep",

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use deno_core::{JsRuntime, PollEventLoopOptions, RuntimeOptions, scope, v8};
 use tokio::sync::mpsc;
 
-use crate::host::{self, Logs, NoImports, Request, Requests, SharedLogs};
+use crate::host::{self, Allow, Logs, NoImports, Request, Requests, SharedLogs};
 use crate::snapshot::{ALLOWED_GLOBALS, HELD, call, get, items};
 use crate::watchdog::Watchdog;
 use crate::{AppError, Failure, Limits, MB, buffers};
@@ -48,7 +48,7 @@ pub struct Runtime {
     invoke: v8::Global<v8::Function>,
     logs: SharedLogs,
     limits: Limits,
-    requests: bool,
+    allow: Option<Allow>,
     isolate: v8::IsolateHandle,
     stop: Arc<StopReason>,
 }
@@ -85,7 +85,7 @@ impl Runtime {
             invoke,
             logs,
             limits,
-            requests: false,
+            allow: None,
             isolate,
             stop,
         })
@@ -98,10 +98,10 @@ impl Runtime {
     }
 
     /// Gives the handler a function to ask the server for something.
-    pub fn with_requests(mut self, server: mpsc::UnboundedSender<Request>) -> Self {
+    pub fn with_requests(mut self, allow: Allow, server: mpsc::UnboundedSender<Request>) -> Self {
         let requests = Requests { server, waiting: 0 };
         self.runtime.op_state().borrow_mut().put(requests);
-        self.requests = true;
+        self.allow = Some(allow);
         self
     }
 
@@ -175,12 +175,17 @@ impl Runtime {
             let input = v8::String::new(scope, input);
             let input = input.ok_or(AppError::from("the input is too large"));
             let input = input.map_err(Failure::App)?;
-            let requests = v8::Boolean::new(scope, self.requests);
+            let allow = match self.allow {
+                None => "",
+                Some(Allow::Fetch) => "fetch",
+                Some(Allow::Any) => "any",
+            };
+            let allow = v8::String::new(scope, allow).expect("is short");
             [
                 self.app.clone(),
                 v8::Global::new(scope, v8::Local::<v8::Value>::from(index)),
                 v8::Global::new(scope, v8::Local::<v8::Value>::from(input)),
-                v8::Global::new(scope, v8::Local::<v8::Value>::from(requests)),
+                v8::Global::new(scope, v8::Local::<v8::Value>::from(allow)),
             ]
         };
         let call = self.runtime.call_with_args(&self.invoke, &arguments);

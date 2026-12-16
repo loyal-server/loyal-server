@@ -51,11 +51,12 @@ impl std::fmt::Display for Failure {
 
 impl Program {
     /// `check` gets what the bundle declares, as JSON, before any worker starts.
+    /// `rules` gets what `check` made of it.
     pub async fn start<T>(
         bundle: &Bundle,
         options: &Options,
-        rules: Rules,
         check: impl FnOnce(&str) -> Result<T>,
+        rules: impl FnOnce(&T) -> Rules,
     ) -> Result<(T, Self)> {
         let Loaded {
             description,
@@ -63,7 +64,7 @@ impl Program {
         } = load::load(bundle).await?;
         let checked = check(&description)?;
         let program = Self {
-            pool: Pool::start(snapshot, options, rules).await?,
+            pool: Pool::start(snapshot, options, rules(&checked)).await?,
             positions: Positions::new(bundle),
         };
         Ok((checked, program))

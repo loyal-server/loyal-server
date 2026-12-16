@@ -12,13 +12,72 @@ export const test = (name, run) => {
   }
   const handler = async ({ request }) => {
     const call = async (endpoint, input) => {
-      const { problem, ...result } = await request({ call: endpoint, input });
+      if (typeof endpoint !== "string") throw new TypeError("use app.call(name, input)");
+      const { problem, ...result } = await request({ call: { name: endpoint, input } });
       if (problem) throw fail(problem, call);
       return result;
     };
-    await run({ app: { call } });
+    const fetches = answerFetches(request);
+    let failure;
+    try {
+      await run({ app: { call, onFetch: fetches.on } });
+    } catch (error) {
+      failure = { error };
+    }
+    // Comes first, since it is probably why the rest went wrong.
+    failure = fetches.failure() ?? failure;
+    if (failure) throw failure.error;
   };
   tests.push([file, { name, handler }]);
+};
+
+/// Runs the test's own function for everything that the app fetches.
+const answerFetches = (request) => {
+  let current;
+  let failure;
+  const toAnswer = (given) => {
+    const { status = 200, headers = {}, body = "", json, ...other } = given;
+    const unknown = Object.keys(other);
+    if (unknown.length > 0) throw new TypeError(`an answer has no "${unknown[0]}"`);
+    if (json !== undefined) {
+      const type = { "content-type": "application/json" };
+      return { status, headers: { ...type, ...headers }, body: JSON.stringify(json) };
+    }
+    return { status, headers, body: typeof body === "string" ? body : { base64: body.toBase64() } };
+  };
+  const answer = async ({ id, question }) => {
+    let reply;
+    try {
+      const { body } = question;
+      const given = await current({ ...question, body: typeof body === "string" ? body : body.base64 });
+      const error = `the test has no answer for ${question.method} ${question.url}`;
+      reply = given === undefined ? { error } : { answer: toAnswer(given) };
+    } catch (error) {
+      failure ??= { error };
+      reply = { error: "the test failed while it answered" };
+    }
+    const { problem } = (await request({ answerFetch: { id, ...reply } })) ?? {};
+    if (problem) {
+      failure ??= { error: new TypeError(`the answer to ${question.url} is not valid: ${problem}`) };
+      await request({ answerFetch: { id, error: "the answer of the test is not valid" } });
+    }
+  };
+  const listen = async () => {
+    for (;;) {
+      const asked = await request("nextFetch");
+      if (asked === null) return;
+      void answer(asked);
+    }
+  };
+  return {
+    on(run) {
+      if (typeof run !== "function") throw new TypeError("use app.onFetch(function)");
+      const isFirst = current === undefined;
+      current = run;
+      if (isFirst) void listen();
+    },
+    failure: () => failure,
+  };
 };
 
 /// Leaves this file out of the stack, so that it starts in the test.

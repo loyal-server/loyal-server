@@ -146,8 +146,13 @@ fetch: {
 - Every redirect goes through all checks again. `Authorization` and `Cookie` are dropped when the host changes. At most 5 redirects.
 - Proxy settings from the environment are ignored.
 - At most 1 MB sent, 8 MB received and 16 requests waiting per call. Time counts towards the endpoint's limit, and ending the call cancels its requests.
-- In tests, `fetch` fails unless the test supplies the answer.
-- `check` warns when a `readOnly` endpoint can use `fetch`.
+- All calls together can hold 128 MB. Past that, `fetch` fails instead of using up the server's memory.
+- Only the server sets headers such as `Host` and `Content-Length`. Options that we do not support, such as `signal`, are refused.
+- `text()` and `json()` need UTF-8. For anything else there is `bytes()`.
+- Certificates are checked against Mozilla's list, which is part of the program. It works on systems without any, but a company's own certificates are not supported, and the list is only as new as the build.
+- Every request opens a new connection, with HTTP/1.1. That costs a few round trips each time. Reusing connections can come later.
+- In tests, `fetch` fails unless the test supplies the answer, with `app.onFetch((request) => ({ status: 201, json: { ... } }))`. The allowlist applies there too.
+- `check` and `build` warn when a `readOnly` endpoint uses `fetch`. They look for the word in the handler, so they miss a handler that passes everything on to a function elsewhere.
 
 ## Steps
 
@@ -157,7 +162,7 @@ Each ends with something that runs:
 2. **The rest of the format.** Declared errors, scopes, `mcp`, query strings, and `script-server check --json`, which exports the registry. *Built 2026-12-16. Tested on macOS and Linux arm64.*
 3. **Typed client**, for the front end and tests. *Built 2026-12-16. Tested on macOS, also in Chrome, and on Linux arm64. Not tried in a real Vue or Svelte project.*
 4. **Limits and reuse** per endpoint. *Built 2026-12-16. Tested on macOS and Linux arm64.*
-5. **`fetch`**, with tests that try to get around the list.
+5. **`fetch`**, with tests that try to get around the list. *Built 2026-12-16. Tested on macOS, also with real sites, and on Linux arm64.*
 6. **`env` and `crypto`.**
 
 ## Done when

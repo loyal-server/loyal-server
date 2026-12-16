@@ -312,7 +312,7 @@ export default defineEndpoint({ name: 'a', method: 'PUT', path: '/a', access: 'p
         "import { expect, test } from 'script-server/test';
 test('every call starts fresh', async ({ app }) => {
   const results = await Promise.all(['x', 'y', 'z'].map((n) => app.call('a', n)));
-  // Endpoints cannot ask the server for anything, unlike tests.
+  // What tests use to reach the app is not there for endpoints.
   expect(results.map(({ output }) => output)).toEqual(['x', 'y', 'z'].map((n) => ['1', 'undefined', n]));
 });
 test('limits are real', async ({ app }) => {
@@ -373,6 +373,94 @@ test('not awaited', () => {
         assert!(text.contains(expected), "{expected}: {text}");
     }
     assert!(!text.contains("app:///"), "{text}");
+}
+
+#[test]
+fn tests_answer_what_the_app_fetches() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    save(
+        &project,
+        "app.config.ts",
+        "import { defineApp } from 'script-server';
+export default defineApp({ name: 'shop', version: '1', fetch: { allow: ['pay.example'] },
+  scopes: { 'pay:read': { access: 'read', description: 'See payments' } } });",
+    );
+    save(
+        &project,
+        "endpoints/pay.ts",
+        "import { defineEndpoint, schema } from 'script-server';
+const text = schema.string();
+export default defineEndpoint({ name: 'pay', path: '/pay', access: 'public', input: schema.object({ n: text }), output: text,
+  description: 'Pays', mcp: { expose: true, scope: 'pay:read', readOnly: true },
+  handler: async ({ input: { n }, fetch }) => {
+    const body = n === 'bytes' ? new Uint8Array([255, 0]) : JSON.stringify({ n });
+    const answer = await fetch(`https://${n === 'evil' ? 'evil' : 'pay'}.example/${n}`, { method: 'POST', body });
+    const { id } = await answer.json();
+    return `${answer.status} ${answer.headers['content-type']} ${id}`;
+  } });",
+    );
+    save(
+        &project,
+        "tests/pay.test.ts",
+        "import { expect, test } from 'script-server/test';
+test('answers', async ({ app }) => {
+  const seen: string[] = [];
+  app.onFetch(async (request) => {
+    seen.push(`${request.method} ${request.url} ${request.body}`);
+    if (request.url.endsWith('/none')) return undefined;
+    if (request.url.endsWith('/moved')) return { status: 307, headers: { location: 'https://evil.example/' } };
+    if (request.url.endsWith('/text')) return { body: new Uint8Array([123, 125]) };
+    return { status: 201, json: { id: request.headers['user-agent'] } };
+  });
+  const all = await Promise.all(['a', 'bytes', 'text', 'none', 'moved', 'evil'].map((n) => app.call('pay', { n })));
+  expect(all.slice(0, 3).map(({ output }) => output)).toEqual(
+    ['201 application/json shop/1', '201 application/json shop/1', '200 undefined undefined']);
+  expect(all[3]!.error?.detail).toContain('pay.example: the test has no answer for POST https://pay.example/none');
+  expect(all[4]!.error?.detail).toContain('evil.example is not in \"fetch.allow\"');
+  expect(all[5]!.error?.detail).toContain('evil.example is not in \"fetch.allow\"');
+  expect(seen.sort()[0]).toBe('POST https://pay.example/a {\"n\":\"a\"}');
+  expect(seen[1]).toBe('POST https://pay.example/bytes /wA=');
+  expect(seen.length).toBe(5);
+});
+test('the next test starts without an answer', async ({ app }) => {
+  expect((await app.call('pay', { n: 'a' })).error?.detail).toContain('Answer with app.onFetch');
+});",
+    );
+    let (is_ok, text) = run("test", &project);
+    assert!(is_ok && text.contains("4 passed"), "{text}");
+    let (is_ok, text) = run("check", &project);
+    assert!(is_ok, "{text}");
+    let warning = "endpoints/pay.ts: is \"readOnly\" but uses fetch";
+    assert!(text.contains(warning), "{text}");
+
+    save(
+        &project,
+        "tests/pay.test.ts",
+        "import { expect, test } from 'script-server/test';
+test('wrong in the answer', async ({ app }) => {
+  app.onFetch(() => { expect(1).toBe(2); return {}; });
+  await app.call('pay', { n: 'a' });
+});
+test('wrong status', async ({ app }) => {
+  app.onFetch(() => ({ status: 'ok' as any }));
+  await app.call('pay', { n: 'a' });
+});
+test('wrong field', async ({ app }) => {
+  app.onFetch(() => ({ text: 'ok' }) as any);
+  await app.call('pay', { n: 'a' });
+});",
+    );
+    let (is_ok, text) = run("test", &project);
+    assert!(!is_ok);
+    for expected in [
+        "2 passed, 3 failed",
+        "expected 1 to be 2\n        at tests/pay.test.ts:3:",
+        "the answer to https://pay.example/a is not valid: ",
+        "an answer has no \"text\"",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
 }
 
 #[test]

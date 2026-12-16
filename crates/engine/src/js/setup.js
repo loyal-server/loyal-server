@@ -10,9 +10,13 @@
   const { op_log, op_request, op_sleep } = Deno.core.ops;
   const { parse, stringify } = JSON;
   const { freeze, hasOwn, keys } = Object;
-  const { construct, defineProperty, deleteProperty, getOwnPropertyDescriptor, isExtensible, ownKeys, setPrototypeOf } =
+  const { apply, construct, defineProperty, deleteProperty, getOwnPropertyDescriptor, getPrototypeOf, isExtensible, ownKeys, setPrototypeOf } =
     Reflect;
   const toText = String;
+  const { isView } = ArrayBuffer;
+  const { fromBase64 } = Uint8Array;
+  const { toBase64 } = Uint8Array.prototype;
+  const toSource = Function.prototype.toString;
 
   const format = (value) => {
     if (typeof value === "object" && value !== null) {
@@ -40,6 +44,85 @@
     if (typeof text !== "string") throw new TypeError("the request is not a JSON value");
     return parse(await op_request(text));
   });
+
+  // The server sends text as it is, and all other content as base64. App code can
+  // confuse the next two by replacing built-ins, but only for itself.
+  const toBytes = (text) => {
+    let length = 0;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      // Each half of a pair counts for two of its four bytes.
+      length += code < 0x80 ? 1 : code < 0x800 || (code >= 0xd800 && code < 0xe000) ? 2 : 3;
+    }
+    const bytes = new Uint8Array(length);
+    for (let i = 0, at = 0; i < text.length; i++) {
+      const code = text.codePointAt(i);
+      if (code < 0x80) {
+        bytes[at++] = code;
+        continue;
+      }
+      if (code < 0x800) {
+        bytes[at++] = 0xc0 | (code >> 6);
+      } else {
+        if (code < 0x10000) {
+          bytes[at++] = 0xe0 | (code >> 12);
+        } else {
+          bytes[at++] = 0xf0 | (code >> 18);
+          bytes[at++] = 0x80 | ((code >> 12) & 0x3f);
+          i++;
+        }
+        bytes[at++] = 0x80 | ((code >> 6) & 0x3f);
+      }
+      bytes[at++] = 0x80 | (code & 0x3f);
+    }
+    return bytes;
+  };
+  const toContent = (body) => {
+    if (body === undefined || body === null) return "";
+    if (typeof body === "string") return body;
+    const bytes = isView(body)
+      ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+      : body instanceof ArrayBuffer
+        ? new Uint8Array(body)
+        : undefined;
+    if (bytes === undefined) throw new TypeError("the body must be text or bytes. Use JSON.stringify for JSON");
+    return { base64: apply(toBase64, bytes, []) };
+  };
+
+  const answered = ({ status, headers, body }) => {
+    // Otherwise a missing header called "constructor" would be found.
+    setPrototypeOf(headers, null);
+    const text = () => {
+      if (typeof body !== "string") throw new TypeError("the answer is not UTF-8 text. Use bytes()");
+      return body[0] === "\ufeff" ? body.slice(1) : body;
+    };
+    return freeze({
+      status,
+      ok: status >= 200 && status < 300,
+      headers: freeze(headers),
+      text: async () => text(),
+      json: async () => parse(text()),
+      bytes: async () => (typeof body === "string" ? toBytes(body) : apply(fromBase64, Uint8Array, [body.base64])),
+    });
+  };
+  const fetchWith = (allow) =>
+    freeze(async (url, options) => {
+      if (allow !== "fetch") throw new Error('fetch can reach nothing: app.config.ts has no hosts in "fetch.allow"');
+      const { method = "GET", headers = {}, body, ...other } = options ?? {};
+      // Ignoring `redirect` or `signal`, for example, would be a surprise.
+      const unknown = keys(other);
+      if (unknown.length > 0) throw new TypeError(`fetch does not support "${unknown[0]}"`);
+      const kind = typeof headers === "object" && headers !== null && getPrototypeOf(headers);
+      if (kind !== null && kind !== Object.prototype) throw new TypeError("the headers must be a plain object");
+      const names = keys(headers);
+      const texts = { __proto__: null };
+      for (let i = 0; i < names.length; i++) texts[names[i]] = toText(headers[names[i]]);
+      const question = { url: toText(url), method: toText(method), headers: texts, body: toContent(body) };
+      const answer = await request(question);
+      if (answer.error !== undefined) throw new Error(`fetch failed: ${answer.error}`);
+      return answered(answer);
+    });
+  const fetches = { __proto__: null, "": fetchWith(""), fetch: fetchWith("fetch") };
 
   // Tells a handler's declared errors from all others. App code can make one with
   // any code, through `constructor`, so Rust checks what the endpoint declares.
@@ -176,7 +259,8 @@
           delete other[field];
         }
         const hasHandler = typeof handler === "function";
-        value = { file, name, description, method, path, access, ...checked, hasHandler, other: keys(other) };
+        const mentionsFetch = hasHandler && /\bfetch\b/.test(apply(toSource, handler, []));
+        value = { file, name, description, method, path, access, ...checked, hasHandler, mentionsFetch, other: keys(other) };
       }
       // A plain assignment would call setters that app code put on prototypes.
       defineProperty(endpoints, i, { __proto__: null, value, enumerable: true });
@@ -184,7 +268,7 @@
     return stringify({ config: app.config, endpoints });
   };
 
-  const invoke = async (app, index, inputJson, mayRequest) => {
+  const invoke = async (app, index, inputJson, allow) => {
     const endpoint = app.endpoints[index][1];
     const error = freeze((code) => {
       const { errors } = endpoint;
@@ -194,7 +278,9 @@
       return new DeclaredError(code);
     });
     const context = { input: parse(inputJson), error, log, sleep };
-    if (mayRequest) defineProperty(context, "request", { __proto__: null, value: request, enumerable: true });
+    const isTest = allow === "any";
+    const value = isTest ? request : fetches[allow];
+    defineProperty(context, isTest ? "request" : "fetch", { __proto__: null, value, enumerable: true });
     let output;
     try {
       output = await endpoint.handler(context);

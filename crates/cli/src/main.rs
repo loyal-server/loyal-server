@@ -95,7 +95,11 @@ async fn run(command: Command) -> Result<ExitCode> {
             let Checked { app, declared, .. } = check(&project).await?;
             match json {
                 true => print!("{declared}"),
-                false => println!("{app}\n\nno problems"),
+                false if app.warnings.is_empty() => println!("{app}\n\nno problems"),
+                false => println!(
+                    "{app}\n\nno problems, but look at this:\n  {}",
+                    app.warnings.join("\n  ")
+                ),
             }
         }
         Command::Test { project } => return test(&project).await,
@@ -169,6 +173,9 @@ async fn build(project: &Path, mut targets: Vec<Target>) -> Result<()> {
     }
     println!();
     println!("{app}\n");
+    for warning in &app.warnings {
+        println!("warning: {warning}\n");
+    }
     for target in targets {
         let program = runtime::attach(bundle.clone(), target)?;
         let name = format!("{}-{}-{target}", app.name, app.version);

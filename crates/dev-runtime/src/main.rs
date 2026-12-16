@@ -5,6 +5,7 @@
 //!
 //! The CLI sends one command on each line of our input, and gets one line back.
 
+mod fetches;
 mod page;
 mod tests;
 
@@ -14,7 +15,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use app_bundle::Bundle;
-use runtime::{Endpoints, Options, Result, Server};
+use runtime::{Endpoints, Options, Outside, Result, Server};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
@@ -135,6 +136,6 @@ fn open(file: &Path) -> Result<Bundle> {
 
 async fn load(file: &Path) -> Result<(String, Endpoints)> {
     let bundle = open(file)?;
-    let endpoints = Endpoints::start(&bundle, &Options::small()).await?;
+    let endpoints = Endpoints::start(&bundle, &Options::small(), Outside::network()).await?;
     Ok((bundle.id().into(), endpoints))
 }

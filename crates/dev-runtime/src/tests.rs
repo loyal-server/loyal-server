@@ -3,6 +3,7 @@
 //! with the limits and rules it has in production.
 
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,12 +12,14 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use runtime::{
-    Detail, Endpoints, Failure, Options, Program, QUEUE_TIME, Result, Rules, Server, Terms,
+    Answer, Detail, Endpoints, Failure, Given, Options, Program, QUEUE_TIME, Result, Rules, Server,
+    Terms,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 
+use crate::fetches::{Answered, Fetches};
 use crate::open;
 
 /// One test can make several calls that each reach their own limit.
@@ -37,20 +40,20 @@ struct Test {
 /// Prints each result. Returns whether all have passed.
 pub async fn run(app: &Path, tests: &Path) -> Result<bool> {
     let app = open(app)?;
-    let endpoints = Endpoints::start(&app, &Options::small()).await?;
+    let fetches = Fetches::default();
+    let endpoints = Endpoints::start(&app, &Options::small(), fetches.outside()).await?;
     let server = Server {
         endpoints: endpoints.into(),
         // Holds no front end.
         site: Arc::new(app),
     };
-    let rules = Rules {
-        requests: Some(Arc::new(move |text| {
-            let server = server.clone();
-            Box::pin(async move { answer(&server, &text).await })
-        })),
-    };
+    let answerer = fetches.clone();
+    let answer: Answer = Arc::new(move |text| answer(&server, &answerer, &text));
     let check = |text: &str| serde_json::from_str::<Tests>(text).map_err(|e| e.to_string());
-    let (tests, program) = Program::start(&open(tests)?, &Options::small(), rules, check).await?;
+    let (tests, program) = Program::start(&open(tests)?, &Options::small(), check, |_| {
+        Rules::Anything(answer)
+    })
+    .await?;
 
     let (mut passed, mut failed, mut file) = (0, 0, "");
     for (index, test) in tests.list.iter().enumerate() {
@@ -58,6 +61,7 @@ pub async fn run(app: &Path, tests: &Path) -> Result<bool> {
             file = &test.file;
             println!("\n{file}");
         }
+        fetches.reset();
         let start = Instant::now();
         let terms = Terms {
             time: TIME,
@@ -95,7 +99,7 @@ pub async fn run(app: &Path, tests: &Path) -> Result<bool> {
 
 #[derive(Deserialize)]
 struct Call {
-    call: String,
+    name: String,
     /// Nothing is sent if the test gives nothing, which is not the same as null.
     #[serde(default, deserialize_with = "given")]
     input: Option<Box<RawValue>>,
@@ -107,20 +111,51 @@ fn given<'de, D: Deserializer<'de>>(
     Box::<RawValue>::deserialize(input).map(Some)
 }
 
-/// What `app.call` gives: `output` or `error`, or `problem` if the test itself
-/// is wrong.
-async fn answer(server: &Server, text: &str) -> Box<RawValue> {
-    let result = match serde_json::from_str::<Call>(text) {
-        Ok(call) => send(server, call).await,
-        Err(_) => json!({ "problem": "use app.call(name, input)" }),
+/// What the test library asks for.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Asks {
+    Call(Call),
+    NextFetch,
+    AnswerFetch(Answered),
+}
+
+/// For `call`, that is `output` or `error`, or `problem` if the test itself is
+/// wrong.
+fn answer(
+    server: &Server,
+    fetches: &Fetches,
+    text: &str,
+) -> Pin<Box<dyn Future<Output = Given> + Send>> {
+    let given = |value: &Value| Given {
+        json: to_raw_value(value).expect("is plain data"),
+        room: None,
     };
-    to_raw_value(&result).expect("is plain data")
+    match serde_json::from_str(text) {
+        Ok(Asks::Call(call)) => {
+            let server = server.clone();
+            Box::pin(async move { given(&send(&server, call).await) })
+        }
+        // Takes effect now, so that it counts for calls that come after it.
+        Ok(Asks::NextFetch) => {
+            let next = fetches.next();
+            Box::pin(async move { given(&json!(next.await)) })
+        }
+        Ok(Asks::AnswerFetch(answered)) => {
+            fetches.answer(answered);
+            Box::pin(async move { given(&Value::Null) })
+        }
+        Err(error) => {
+            let problem = json!({ "problem": error.to_string() });
+            Box::pin(async move { given(&problem) })
+        }
+    }
 }
 
 async fn send(server: &Server, call: Call) -> Value {
     let endpoints = &server.endpoints.app().endpoints;
-    let Some(endpoint) = endpoints.iter().find(|endpoint| endpoint.name == call.call) else {
-        return json!({ "problem": format!("there is no endpoint \"{}\"", call.call) });
+    let Some(endpoint) = endpoints.iter().find(|endpoint| endpoint.name == call.name) else {
+        return json!({ "problem": format!("there is no endpoint \"{}\"", call.name) });
     };
     let mut uri = endpoint.path.clone();
     let mut body = Body::empty();
