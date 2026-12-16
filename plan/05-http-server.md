@@ -14,6 +14,7 @@
 
 - Use an established Rust HTTP stack rather than writing one.
 - Static requests never enter JS.
+- Limit concurrent calls per endpoint, so that one that hangs cannot take every runtime.
 - A worker process that overruns its time limit is killed and replaced by a spare.
 - When the isolate pool is full, queue briefly and then return 503 rather than growing without limit.
 - Admin routes live on a separate listener bound to localhost by default, so exposing the dashboard is a deliberate choice.

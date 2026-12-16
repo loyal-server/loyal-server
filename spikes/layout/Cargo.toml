@@ -1,0 +1,20 @@
+[package]
+name = "spike-layout"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "Spike C: app code in threads against app code in worker processes"
+
+[dependencies]
+async-channel = "2"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libc = "0.2"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = { version = "1", features = ["raw_value"] }
+spike-engine = { path = "../engine" }
+spike-limits = { path = "../limits" }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
+futures-core = "0.3"

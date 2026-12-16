@@ -13,6 +13,8 @@ context.__proto__.propertyIsEnumerable
 context.__proto__.toLocaleString
 context.__proto__.toString
 context.__proto__.valueOf
+context.db
+context.db.all
 context.input
 context.log
 context.sleep

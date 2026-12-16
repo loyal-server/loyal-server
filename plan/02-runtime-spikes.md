@@ -79,6 +79,8 @@ The heap callback must raise the limit slightly while terminating, or V8 can abo
 
 ## C. Process layout
 
+**Passed on 2026-12-15.** Separate processes add well under a millisecond. See [the results](../spikes/RESULTS.md#c-process-layout-pass).
+
 **Spike B settled the main question:** some app code can only be stopped by killing its process, so HTTP and app code cannot share one. Together is measured only as a baseline. This spike now decides the details of Apart.
 
 A V8 exploit gains whatever its process holds. If HTTP, auth and JS share a process, that includes password hashes, agent tokens and the `fetch` allowlist itself. This spike measures what avoiding that costs.

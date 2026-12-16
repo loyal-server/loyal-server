@@ -4,7 +4,7 @@
 // added by a future V8 upgrade is off until someone reviews it.
 ((allowedGlobals) => {
   "use strict";
-  const { op_log, op_sleep } = Deno.core.ops;
+  const { op_db, op_log, op_sleep } = Deno.core.ops;
   const { parse, stringify } = JSON;
   const { freeze, getOwnPropertyDescriptor, defineProperty } = Object;
   const { ownKeys, deleteProperty } = Reflect;
@@ -13,6 +13,10 @@
   const log = freeze((message) => op_log(toText(message)));
   const sleep = freeze(async (ms) => {
     await op_sleep(ms >>> 0);
+  });
+
+  const db = freeze({
+    all: freeze(async (sql, ...params) => parse(await op_db(stringify({ sql: toText(sql), params })))),
   });
 
   const allowed = new Set(allowedGlobals);
@@ -68,7 +72,7 @@
   defineProperty(Function.prototype, "call", { writable: false, configurable: false });
 
   return async (endpoint, inputJson) => {
-    const output = await endpoint.handler({ input: parse(inputJson), log, sleep });
+    const output = await endpoint.handler({ input: parse(inputJson), db, log, sleep });
     const text = stringify(output);
     if (text === undefined) throw new TypeError("handler did not return a JSON value");
     return text;

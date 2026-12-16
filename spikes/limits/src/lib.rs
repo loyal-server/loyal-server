@@ -4,13 +4,17 @@ pub mod attacks;
 mod buffers;
 mod watchdog;
 
+use std::future::poll_fn;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use deno_core::v8;
 use serde_json::Value;
-use spike_engine::Engine;
+use spike_engine::{Call, Engine, HostDb};
+use tokio::time::Sleep;
 use watchdog::Watchdog;
 
 const MB: usize = 1024 * 1024;
@@ -83,6 +87,15 @@ impl Limited {
         snapshot: Option<&'static [u8]>,
         limits: Limits,
     ) -> Result<Self, Failure> {
+        Self::load_with(bundle, snapshot, limits, None).await
+    }
+
+    pub async fn load_with(
+        bundle: &str,
+        snapshot: Option<&'static [u8]>,
+        limits: Limits,
+        db: Option<HostDb>,
+    ) -> Result<Self, Failure> {
         let stop = Arc::new(StopReason::default());
         let params = v8::CreateParams::default()
             .heap_limits(0, limits.heap)
@@ -93,6 +106,9 @@ impl Limited {
         let mut armed = None;
         let deadline = Instant::now() + limits.time;
         let loading = Engine::load_with(bundle, snapshot, Some(params), |runtime| {
+            if let Some(db) = db {
+                runtime.op_state().borrow_mut().put(db);
+            }
             let handle = runtime.v8_isolate().thread_safe_handle();
             armed = Some(Watchdog::global().arm(deadline, handle.clone(), stop.clone()));
             isolate = Some(handle.clone());
@@ -115,13 +131,96 @@ impl Limited {
     }
 
     pub async fn call(&mut self, input: &Value) -> Result<Value, Failure> {
+        let output = self.call_text(&input.to_string()).await?;
+        serde_json::from_str(&output).map_err(|error| Failure::App(error.to_string()))
+    }
+
+    pub async fn call_text(&mut self, input: &str) -> Result<String, Failure> {
         let deadline = Instant::now() + self.limits.time;
         // The watchdog stops code that never yields. The timeout stops code
         // that yields but never finishes.
         let armed = Watchdog::global().arm(deadline, self.isolate.clone(), self.stop.clone());
-        let called = tokio::time::timeout_at(deadline.into(), self.engine.call(input)).await;
+        let called = tokio::time::timeout_at(deadline.into(), self.engine.call_text(input)).await;
         drop(armed);
         finish(called, &self.stop)
+    }
+
+    /// Runs up to `most` overlapping calls until one breaks the runtime or
+    /// there is no more work. Each uninterrupted stretch of JS gets the full
+    /// time limit, and so does each call as a whole.
+    pub async fn serve<J>(
+        &mut self,
+        most: usize,
+        mut next: impl FnMut(&mut Context) -> Poll<Option<(J, String)>>,
+        mut done: impl FnMut(J, Result<String, Failure>),
+    ) {
+        let mut calls: Vec<(Option<J>, Call, Pin<Box<Sleep>>)> = Vec::new();
+        let mut open = true;
+        poll_fn(|cx| {
+            let deadline = Instant::now() + self.limits.time;
+            let armed = Watchdog::global().arm(deadline, self.isolate.clone(), self.stop.clone());
+            let mut broken = None;
+            loop {
+                let mut progress = false;
+                while open && calls.len() < most {
+                    match next(cx) {
+                        Poll::Ready(Some((job, input))) => match self.engine.start(&input) {
+                            Ok(call) => {
+                                let limit = Box::pin(tokio::time::sleep(self.limits.time));
+                                calls.push((Some(job), call, limit));
+                                progress = true;
+                            }
+                            Err(error) => done(job, Err(Failure::App(error.to_string()))),
+                        },
+                        Poll::Ready(None) => open = false,
+                        Poll::Pending => break,
+                    }
+                }
+                if let Poll::Ready(Err(error)) = self.engine.poll_event_loop(cx) {
+                    // Background errors cannot be tied to one call.
+                    broken = Some(Failure::App(error.to_string()));
+                }
+                let engine = &mut self.engine;
+                let stopped = self.stop.failure().is_some();
+                calls.retain_mut(|(job, call, limit)| {
+                    if stopped {
+                        return true;
+                    }
+                    if let Poll::Ready(result) = call.as_mut().poll(cx) {
+                        let result = result.map(|value| engine.text(&value));
+                        let result = result.map_err(|error| Failure::App(error.to_string()));
+                        done(job.take().expect("finishes once"), result);
+                        progress = true;
+                        return false;
+                    }
+                    if limit.as_mut().poll(cx).is_ready() {
+                        broken = Some(Failure::Time);
+                    }
+                    true
+                });
+                if let Some(failure) = self.stop.failure().or(broken.take()) {
+                    drop(armed);
+                    for (job, ..) in calls.drain(..) {
+                        let failure = match &failure {
+                            Failure::App(text) => Failure::App(text.clone()),
+                            Failure::Time => Failure::Time,
+                            Failure::Memory => Failure::Memory,
+                        };
+                        done(job.expect("still running"), Err(failure));
+                    }
+                    return Poll::Ready(());
+                }
+                if !progress {
+                    break;
+                }
+            }
+            drop(armed);
+            if !open && calls.is_empty() {
+                return Poll::Ready(());
+            }
+            Poll::Pending
+        })
+        .await;
     }
 }
 

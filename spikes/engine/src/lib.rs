@@ -1,9 +1,12 @@
 //! Spike A: one endpoint on `deno_core`, with only our own host functions.
 
 use std::cell::RefCell;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use deno_core::error::JsError;
 use deno_core::snapshot::{CreateSnapshotOptions, create_snapshot};
 use deno_core::{
     Extension, JsRuntime, ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader,
@@ -18,6 +21,7 @@ const HARDEN: &str = include_str!("js/harden.js");
 /// Every operation left working. All others, including most of those
 /// `deno_core` registers for itself, are disabled.
 const ALLOWED_OPS: &[&str] = &[
+    "op_db",
     "op_log",
     "op_sleep",
     // Called once by `deno_core`'s startup script, before app code exists.
@@ -75,7 +79,22 @@ async fn op_sleep(#[smi] ms: u32) {
     tokio::time::sleep(Duration::from_millis(ms.into())).await;
 }
 
-extension!(spike_host, ops = [op_log, op_sleep]);
+/// How app code reaches the database. Takes and returns JSON, so the same call
+/// works inside this process or across a socket.
+pub type HostDb = Rc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<String, String>>>>>;
+
+#[op2]
+#[string]
+async fn op_db(
+    state: Rc<RefCell<OpState>>,
+    #[string] request: String,
+) -> Result<String, JsErrorBox> {
+    let db = state.borrow().try_borrow::<HostDb>().cloned();
+    let db = db.ok_or_else(|| JsErrorBox::generic("no database"))?;
+    db(request).await.map_err(JsErrorBox::generic)
+}
+
+extension!(spike_host, ops = [op_db, op_log, op_sleep]);
 
 pub fn host_extension() -> Extension {
     let mut ext = spike_host::init();
@@ -190,22 +209,45 @@ impl Engine {
 
     /// Calls the handler with JSON and returns its JSON result.
     pub async fn call(&mut self, input: &serde_json::Value) -> Result<serde_json::Value, Error> {
-        let input = {
-            deno_core::scope!(scope, &mut self.runtime);
-            let text = v8::String::new(scope, &input.to_string()).ok_or("input too large")?;
-            v8::Global::new(scope, v8::Local::<v8::Value>::from(text))
-        };
-        let args = [self.endpoint.clone(), input];
-        let call = self.runtime.call_with_args(&self.invoke, &args);
+        Ok(serde_json::from_str(
+            &self.call_text(&input.to_string()).await?,
+        )?)
+    }
+
+    pub async fn call_text(&mut self, input: &str) -> Result<String, Error> {
+        let call = self.start(input)?;
         let output = self
             .runtime
             .with_event_loop_promise(call, PollEventLoopOptions::default())
             .await?;
+        Ok(self.text(&output))
+    }
+
+    /// Starts a call without waiting for it, so several can overlap. The caller
+    /// must keep polling the event loop.
+    pub fn start(&mut self, input: &str) -> Result<Call, Error> {
+        let input = {
+            deno_core::scope!(scope, &mut self.runtime);
+            let text = v8::String::new(scope, input).ok_or("input too large")?;
+            v8::Global::new(scope, v8::Local::<v8::Value>::from(text))
+        };
+        let args = [self.endpoint.clone(), input];
+        Ok(Box::pin(self.runtime.call_with_args(&self.invoke, &args)))
+    }
+
+    pub fn poll_event_loop(&mut self, cx: &mut Context) -> Poll<Result<(), Error>> {
+        self.runtime
+            .poll_event_loop(cx, PollEventLoopOptions::default())
+            .map_err(Error::from)
+    }
+
+    pub fn text(&mut self, value: &v8::Global<v8::Value>) -> String {
         deno_core::scope!(scope, &mut self.runtime);
-        let text = v8::Local::new(scope, output).to_rust_string_lossy(scope);
-        Ok(serde_json::from_str(&text)?)
+        v8::Local::new(scope, value).to_rust_string_lossy(scope)
     }
 }
+
+pub type Call = Pin<Box<dyn Future<Output = Result<v8::Global<v8::Value>, Box<JsError>>>>>;
 
 /// Snapshot holding `deno_core`'s own startup work. Hardening still runs after
 /// it loads, so there is one code path to review.

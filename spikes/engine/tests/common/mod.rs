@@ -24,6 +24,7 @@ const HOST_FUNCTIONS: &[&str] = &[
     "globalThis.console.log",
     "globalThis.queueMicrotask",
     "context.log",
+    "context.db.all",
     "context.sleep",
 ];
 

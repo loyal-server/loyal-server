@@ -29,6 +29,8 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 23 | The **admin dashboard is private by default**, reached through an SSH tunnel | Exposing it must be deliberate. | 01, 05, 09 |
 | 24 | Supported agent clients are **Claude and our own agent harness** | We follow the MCP standard, but problems in other clients do not block a release. | 02, 10 |
 | 25 | **App code runs in separate worker processes** that the server can kill | Some JS cannot be stopped any other way, as [spike B](../spikes/RESULTS.md#b-limits-partly-passed-so-app-code-needs-its-own-process) showed. Also limits what a V8 exploit can reach. | 02, 05, 06 |
+| 26 | **One request at a time per runtime**, many runtimes per worker, one spare worker, killed 250 ms after a missed limit | Keeps requests from affecting each other. Measured in [spike C](../spikes/RESULTS.md#c-process-layout-pass). | 05 |
+| 27 | **Every request gets a fresh runtime by default.** Reuse is an opt-in per endpoint | Leftover state cannot leak between users. Costs about 1 ms of CPU per request. | 04, 05 |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 

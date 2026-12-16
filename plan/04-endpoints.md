@@ -25,6 +25,7 @@ export default defineEndpoint({
 - Input is validated before the handler runs, and output before it is returned.
 - TypeScript types for the handler and a typed client for the front end, both derived from the schema.
 - Named scopes with plain-language descriptions, declared once per app. The consent screen in phase 10 shows these to users.
+- A `reuse` option for busy endpoints that keep no user data in module state. Without it, every request gets a fresh runtime.
 - Per-endpoint limits: time, memory, body size, concurrency.
 - The first host APIs: logging, allowlisted `fetch`, crypto, time. `db` arrives in phase 06 and `user` in phase 07.
 
