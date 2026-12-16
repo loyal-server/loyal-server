@@ -1,47 +1,153 @@
 # 04: Endpoints
 
+> **Design approved 2026-12-15.**
+
 **Goal:** a definition format that drives validation, documentation, the dashboard test UI and MCP from one source.
 
-## Proposed shape
+## Main choices
+
+1. **Our own small `schema`, checked by the server, instead of Zod.**
+   - With Zod, the rules run inside the worker, so the server would have to trust the worker's word that data was checked.
+   - Zod's JSON Schema export drops custom rules (`refine`) without a warning, and fails on dates and transforms (tested with 4.6.7). Agents and the dashboard would be shown rules that differ from the real ones.
+   - Ours can only express what JSON Schema can. The server refuses bad input before it uses a worker, and checks output after it has left the worker.
+   - The cost is one more library to learn, and that we maintain it. Handlers can still use Zod for anything extra.
+2. **Undeclared data is refused, in both directions.** Unknown input fields are an error for the caller. An output field missing from the schema fails the call, so a password hash in a database row cannot slip out. An endpoint without `output` cannot return anything.
+3. **No background or scheduled jobs in v1.** `defineEndpoint` describes only endpoints, so jobs can later get a `defineJob` of their own.
+4. **Environment values and secrets move into this phase.** [Flow 3](01-app-flows.md#appconfigts) describes `env`, but no phase was going to build it, and `fetch` is of little use without an API key.
+
+## The format
 
 ```ts
+import { defineEndpoint, schema } from "script-server";
+
 export default defineEndpoint({
   name: "orders.create",
   description: "Create an order for the signed-in user.",
   method: "POST",
   path: "/api/orders",
-  access: { roles: ["customer"] },
-  input: schema.object({ sku: schema.string(), quantity: schema.int().min(1) }),
+  access: "public",
+  input: schema.object({
+    sku: schema.string().max(20).describe("Product code"),
+    quantity: schema.int().min(1).max(100),
+    note: schema.string().optional(),
+  }),
   output: schema.object({ orderId: schema.string() }),
+  errors: {
+    unknown_sku: { status: 404, message: "There is no product with this code" },
+  },
   mcp: { expose: true, scope: "orders:write", readOnly: false },
-  async handler({ input, user, db, log }) { /* ... */ },
+  limits: { seconds: 5, memoryMB: 64, bodyKB: 100, atOnce: 20 },
+  async handler({ input, error, log }) {
+    if (!known(input.sku)) throw error("unknown_sku");
+    /* ... */
+  },
 });
 ```
 
-## Scope
+- The runtime still refuses fields it does not know.
+- `access` accepts only `"public"` until phase 07 adds users.
+- `user` arrives in phase 07 and `db` in phase 06.
 
-- Discovery and registration at startup. Duplicate names, duplicate routes or invalid schemas abort startup.
-- Schemas convert to JSON Schema, the format MCP and the dashboard forms use.
-- Input is validated before the handler runs, and output before it is returned.
-- TypeScript types for the handler and a typed client for the front end, both derived from the schema.
-- Named scopes with plain-language descriptions, declared once per app. The consent screen in phase 10 shows these to users.
-- A `reuse` option for busy endpoints that keep no user data in module state. Without it, every request gets a fresh runtime.
-- Per-endpoint limits: time, memory, body size, concurrency.
-- The first host APIs: logging, allowlisted `fetch`, crypto, time. `db` arrives in phase 06 and `user` in phase 07.
+### Schemas
 
-## Approach
+- Types: `string`, `number`, `int`, `boolean`, `oneOf`, `array`, `object`, `record`, `nullable`.
+- Rules: `min`, `max`, `pattern`, `email`, `url`, `date`, `dateTime`, `optional`, `default`, `describe`.
+- A schema is plain JSON Schema (2020-12) from the start, so there is no conversion that can lose something.
+- The server accepts only the keywords that `schema` writes, and limits their depth and size. Anything else stops the app from starting.
+- Patterns run on Rust's `regex`, which cannot be made to hang by a crafted text.
+- The worker gets the checked value as the server read it, with defaults filled in.
 
-- `access` is required. An endpoint with no access rule fails to register, so nothing becomes public by accident.
-- Endpoints marked `readOnly` get a database connection that cannot write, so the label agents and users see is enforced.
-- An exposed endpoint without a scope and a description fails to register.
-- Handlers receive capabilities as arguments, which keeps them easy to test.
-- The `fetch` allowlist is enforced in Rust, on every redirect and on the resolved IP address. Private network addresses are blocked unless declared.
-- Top-level code runs once per server start, and what it computes is shared by every request (decision 32). Host functions, environment values and secrets are available only inside handlers, and the docs must say so.
-- Every host function limits the size and number of its inputs. In spike B, an unlimited `log` let an app use 10 GB.
-- Reuse an existing schema library if one is pure JS and converts cleanly to JSON Schema.
+### Requests and answers
+
+| | |
+|---|---|
+| Input | The JSON body, or the query string for `GET` and `DELETE`. The schema decides whether `5` is a number or text. Query strings cannot hold nested objects, so such an endpoint does not start |
+| Invalid input | Status 400, code `invalid_input`, and a list of `{ path, message }`. At most 20 problems. The sent values are not repeated |
+| Declared error | Its own status, code and message. The message is fixed text from the definition, so it cannot leak data |
+| Invalid output, or any other throw | Status 500 without details. The log, tests and `dev` get the reason |
+
+### Scopes and agents
+
+- Scopes are declared once in `app.config.ts`, as in [flow 2](01-app-flows.md#2-expose-an-endpoint-to-agents).
+- An exposed endpoint does not start without a description and a declared scope, or if it can write but its scope is only for reading.
+- This phase checks and exports these fields. Phase 10 acts on them, and phase 06 enforces `readOnly` on the database.
+
+### Limits
+
+- Defaults: 5 seconds, 64 MB, a 1 MB body, and half of all runtimes at once. The definition can raise them up to a fixed maximum: 60 seconds, 512 MB and 8 MB.
+- An endpoint with its own memory limit cannot use a runtime prepared in advance. Each call starts one, which takes a few milliseconds.
+- Above `atOnce`, calls wait briefly and then get status 503, like when the whole server is full.
+
+### Reuse
+
+`reuse: true` keeps the runtime for the next call of the same endpoint (decision 27). Other endpoints never get it. It is replaced after an error, a broken limit or 1,000 calls.
+
+## Typed client
+
+```ts
+import { call } from "script-server/client";
+const { orderId } = await call("orders.create", { sku: "A1", quantity: 2 });
+```
+
+- Types come from the endpoint files through `import type`, so editors notice a change at once. No server code reaches the browser. A trial with TypeScript 7 caught wrong names, inputs and outputs.
+- `.script-server/` lists the endpoint files. Every command updates it, and so does `dev` when a file is added.
+- `app.call` in tests gets the same types.
+- A failed call throws an error with `code`, `status`, `message` and `problems`.
+- Front ends with their own build import the same client from a file in `.script-server/`.
+
+## What handlers can use
+
+| | |
+|---|---|
+| `log` | As now, limited in size |
+| `fetch` | Declared hosts only. Returns `status`, `headers`, `text()`, `json()` and `bytes()` |
+| `crypto` | Random bytes and UUIDs, SHA-256 and SHA-512, HMAC, and comparing in constant time |
+| `env` | The values declared in `app.config.ts` |
+| `sleep` | As now. `Date` and `Temporal` give the time |
+
+They are arguments of the handler, not globals. Top-level code runs once per server start and is shared by every request (decision 32), so it gets none of them. npm packages that expect a global `fetch` do not work unless they accept one as an option.
+
+### `env`
+
+- The server reads declared values from its environment at startup, and refuses to start if one is missing. `dev` and `test` also read `.env`.
+- Values are never part of the build or the app's snapshot. The worker gets them with each call.
+- `check` and `build` do not need them.
+- Every endpoint gets all values. Any npm package that an endpoint uses could read them, but can only send them to declared hosts or return them in declared output.
+- Values marked `public` reach the front end in phase 05, which serves the page.
+
+### `fetch`
+
+The server makes the request, never the worker (decisions 25 and 28).
+
+```ts
+fetch: {
+  allow: ["api.payments.example", { host: "localhost:9000", private: true }],
+},
+```
+
+- An entry is one exact host, with a port if it is not 443. There are no wildcards.
+- HTTPS only, except for entries marked `private`.
+- The server looks up the address, checks it, and connects to that same address. Private, local, link-local and cloud metadata addresses are refused unless the entry is marked `private`. This covers IPv4 addresses written inside IPv6 ones.
+- Every redirect goes through all checks again. `Authorization` and `Cookie` are dropped when the host changes. At most 5 redirects.
+- Proxy settings from the environment are ignored.
+- At most 1 MB sent, 8 MB received and 16 requests waiting per call. Time counts towards the endpoint's limit, and ending the call cancels its requests.
+- In tests, `fetch` fails unless the test supplies the answer.
+- `check` warns when a `readOnly` endpoint can use `fetch`.
+
+## Steps
+
+Each ends with something that runs:
+
+1. **Schemas.** `schema`, its types, and validation of input and output in the server. `orders` uses them, and a failed check names the field.
+2. **The rest of the format.** Declared errors, scopes, `mcp`, query strings, and `script-server check --json`, which exports the registry.
+3. **Typed client**, for the front end and tests.
+4. **Limits and reuse** per endpoint.
+5. **`fetch`**, with tests that try to get around the list.
+6. **`env` and `crypto`.**
 
 ## Done when
 
 - The example app has several endpoints, including one that fails validation and one that exceeds its limits.
 - The registry can be exported as JSON.
 - Tests cover attempts to bypass the `fetch` allowlist.
+- A worker that lies about its output cannot get undeclared data to the caller.

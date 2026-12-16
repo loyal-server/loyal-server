@@ -38,9 +38,13 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 32 | **The app is loaded once per server start and saved in a V8 snapshot.** Each request starts from that copy | Keeps decision 27 affordable: 1 ms with Zod instead of 5 ms. Top-level code then runs once, not per request. Measured in [check G](../spikes/RESULTS.md#g-bundler-pass). | 04, 05 |
 | 33 | **The CLI contains no V8.** It bundles with Rolldown and starts the prebuilt runtime for anything that runs app code | One engine to secure and test, and a smaller CLI. | 03, 11 |
 | 34 | The built-in client build covers **TypeScript, JSX and CSS**. Other frameworks use their own build command, which needs Node | Vue, Svelte and Tailwind compile with JS tools. Narrows how decision 8 works, not what it allows. | 03 |
+| 35 | **Endpoint schemas use our own `schema`, checked by the server**, not Zod or the worker | Zod's JSON Schema export silently drops custom rules, and a worker cannot be trusted to check itself. Handlers can still use Zod. | 04, 09, 10 |
+| 36 | **Undeclared data is refused** in input and output | A secret field in a database row cannot slip out. | 04, 06 |
+| 37 | **No background or scheduled jobs in v1** | They can get a `defineJob` of their own later. | 04 |
+| 38 | **Environment values and secrets are built in phase 04** | `fetch` is of little use without an API key, and no phase had them. | 04, 05 |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 
 ## Out of scope for v1
 
-Nested servers, the Tauri client, per-action agent approvals, admin write access for agents, multi-tenant hosting of untrusted code, multi-machine clustering, server-side rendering, Node compatibility, a dashboard spanning environments.
+Nested servers, the Tauri client, per-action agent approvals, background jobs, admin write access for agents, multi-tenant hosting of untrusted code, multi-machine clustering, server-side rendering, Node compatibility, a dashboard spanning environments.
