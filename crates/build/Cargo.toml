@@ -1,0 +1,28 @@
+[package]
+name = "app-build"
+description = "Turns a project folder into the files of an app bundle, without Node"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The bundler crates change often, so their versions are exact. Only this crate
+# may use them.
+[dependencies]
+app-bundle.workspace = true
+lightningcss = { version = "=1.0.0-alpha.72", default-features = false, features = ["bundler"] }
+lol_html = "3"
+oxc_resolver = "11"
+rolldown = "=1.5.0"
+rolldown_common = "=1.5.0"
+rolldown_error = "=1.5.0"
+rolldown_plugin = "=1.5.0"
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+oxc_sourcemap = "11"
+tokio = { version = "1", features = ["macros"] }

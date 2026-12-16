@@ -22,8 +22,10 @@ bundles, type checks, watches files    V8, sandbox, HTTP, later SQLite and auth
 contains no V8                         one build per platform
         |                                  ^
         +------------ app bundle ----------+
-          a folder of files plus an index with their hashes
+          one file: an index with hashes, then the files
 ```
+
+`dev` reads the bundle from disk, and `build --target` attaches the same bytes to a runtime.
 
 The CLI never runs app code. When it needs to, it starts a runtime as a separate process.
 
@@ -63,11 +65,18 @@ Vue, Svelte and Tailwind need compilers that run on Node. These projects name th
 client: { command: "npm run build", output: "client/dist" },
 ```
 
+### Rules for front ends
+
+- `client/index.html` is the start. The scripts, style sheets and images it names are built, and their links replaced.
+- Built files go under `/_app/` with a hash in their name, so browsers can keep them forever.
+- `client/public/` is copied as it is. It cannot contain paths the server uses itself.
+- Front-end code that imports an endpoint or `app.config.ts` fails the build, because it would publish server code. `import type` is fine.
+
 ### Rules for endpoint bundles
 
 - A package that needs a Node built-in or native addon fails the build, with its name and the import chain. An installed package with the same name as a built-in, such as `buffer`, is used instead.
 - Missing imports are errors.
-- Source maps are stored in the executable for readable errors, and never served to browsers.
+- Source maps are stored in the bundle for readable errors, and never served to browsers.
 - The same source, packages and CLI version give the same bundle.
 
 ### Attaching
@@ -93,8 +102,8 @@ Product code starts in a new Cargo workspace at the top of the repository. It do
 
 Each ends with something that runs:
 
-1. **Workspace, bundle format and bundler.** `build` writes a bundle folder. CI runs the tests on macOS and Linux.
-2. **Engine and runtime.** The runtime serves a bundle's static files, and runs its endpoints in locked-down workers. Only as much HTTP as `dev` needs; phase 05 does the rest.
+1. **Workspace, bundle format and bundler.** `build` writes `dist/app.bundle`. CI runs the tests on macOS and Linux. *Built 2026-12-15. Tested on macOS and Linux arm64; CI has not run yet, because the repository is not on GitHub.*
+2. **Engine and runtime.** Also the first step that can read `app.config.ts`, so front ends with their own build command start here. The runtime serves a bundle's static files, and runs its endpoints in locked-down workers. Only as much HTTP as `dev` needs; phase 05 does the rest.
 3. **Executables.** `build --target` attaches the app.
 4. **`dev`.** Watching, reloading and errors in the browser.
 5. **`check`, `test` and `new`.** Type checking, a basic test runner and the template. Access rules, databases and test users arrive with phases 04, 06 and 07.
