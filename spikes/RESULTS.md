@@ -68,3 +68,68 @@ Tried once, with `deno_core`'s `quickjs` feature and a temporary `cmake`. It ran
 ### Not covered
 
 Time and memory limits (B), cost across processes and cores (C), and what happens after a V8 exploit (D). An endless loop in an endpoint still hangs this program.
+
+## B. Limits: partly passed, so app code needs its own process
+
+2026-12-15, same machine and versions. Limits: 500 ms per call, 64 MB of heap, 64 MB of buffers.
+
+Limits inside one process stop nearly everything, but not all of it. Some single calls to V8 built-ins cannot be interrupted, so **app code must run in a process we can kill**. This settles the main question of spike C.
+
+### Run it
+
+```
+cd spikes
+cargo test --release -p spike-limits
+cargo run --release -p spike-limits -- attack regex
+cargo run --release -p spike-limits -- soak 1000
+```
+
+### Pass checks
+
+| Check | Result |
+|---|---|
+| Every attack fails only its own request | **No.** 42 of 50 are contained. The other 8 need the process killed. |
+| The process survives 1,000 mixed attacks with stable memory | Pass, up to 5,000. Memory stays level at about 1.5 to 2.5 GB under constant attack. Excludes those 8. |
+| Good traffic on other threads sees no failures | Pass. 601,131 good requests beside 5,000 attacks, none failed, slowest 28 ms. |
+
+### What cannot be stopped
+
+V8 only notices a stop request at certain points, and some built-ins never reach one:
+
+```js
+Array.prototype.includes.call({ length: 2 ** 53 - 1 }, 1)
+```
+
+`includes`, `indexOf`, `lastIndexOf`, `reverse`, `copyWithin` and `join` were all still running when we killed them after 20 seconds, and would probably never finish. Filling or creating an array of 2^27 items or more does stop, but 4 to 6 seconds late. Replacing these built-ins with safe versions is not a fix, since we could not be sure of finding them all.
+
+A test checks that these still need killing, so a V8 improvement will show up.
+
+### What it took to contain the rest
+
+1. **The watchdog must keep firing.** After the first stop, `deno_core` formats the error, which can call the app's `Error.prepareStackTrace` and hang again.
+2. **The heap limit needs 4 GB of spare room while stopping.** V8 aborts the process if one allocation does not fit, and one string or array can exceed 1 GB. With only 64 MB spare, four attacks killed the process.
+3. **Buffers need their own budget**, through a custom allocator, as expected.
+4. **Resizable buffers skip that allocator.** They reached 8.5 GB in half a second. We now refuse them.
+5. **Our own `log` function was a hole.** It let an app use 10 GB. Every host function needs its own limit. Logs past 1 MB are now dropped and counted.
+6. **A stopped runtime is discarded**, never reused.
+
+### Numbers
+
+| Measure | Result |
+|---|---|
+| Added cost per call | about 1 µs (1.9 to 2.9 µs) |
+| Start a fresh runtime with limits | 0.80 ms p50 |
+| Time to stop an endless loop | 503 to 505 ms for a 500 ms limit |
+| Highest memory for one contained attack | about 1.3 GB, for a moment |
+| Highest memory with four attacks at once | about 4 GB |
+
+### What this changes
+
+- **Spike C:** running HTTP and app code together is ruled out. The questions left are how many runtimes share a worker process, and how to keep spare workers ready.
+- **Memory limits must also come from the operating system.** A 64 MB heap limit still allowed peaks over 1 GB, and `Intl` objects used about 700 MB outside the heap before the time limit stopped them. This joins spike D.
+- **One live runtime per thread.** V8 panicked with two open on one thread.
+- **Phase 04:** every host function needs a limit on size and on count.
+
+### Not covered
+
+Linux, the cost of separate processes, and limits on database or network work, which do not exist yet.

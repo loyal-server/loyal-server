@@ -13,7 +13,7 @@ We keep V8 because JS speed is a core goal and JS/TS is our only language. To co
 - `deno_core` also has a QuickJS backend. Spike A found it runs our endpoint but is not yet safe or stable enough to be a fallback.
 
 ### 2. V8 isolates are not a complete sandbox
-A V8 bug could give app code control of its process. The process that runs app code therefore needs OS-level restrictions too. Proposed answer: a small supervisor process starts and restarts a worker, and the worker, which runs JS, cannot start processes. This also leaves room for nested servers later. Spikes C and D in phase 02 test this, including whether HTTP, auth and databases should also live outside the JS process.
+A V8 bug could give app code control of its process. The process that runs app code therefore needs OS-level restrictions too. Proposed answer: a small supervisor process starts and restarts a worker, and the worker, which runs JS, cannot start processes. This also leaves room for nested servers later. Spike B showed that app code can also hang its process in ways only a kill can stop, so HTTP, auth and databases must live outside it (decision 25). Spikes C and D work out the details.
 
 ### 3. Attaching an app to a signed binary
 On macOS, changing a binary invalidates its signature, so the build must embed correctly and then re-sign. [libsui](https://github.com/denoland/sui), from Deno's team, is built for this. Spike E tests it on real output.

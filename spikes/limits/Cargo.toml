@@ -1,0 +1,12 @@
+[package]
+name = "spike-limits"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "Spike B: stop bad code without hurting other requests"
+
+[dependencies]
+deno_core = "=0.414.0"
+serde_json = "1"
+spike-engine = { path = "../engine" }
+tokio = { version = "1", features = ["rt", "time"] }

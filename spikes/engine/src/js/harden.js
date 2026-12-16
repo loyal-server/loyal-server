@@ -47,6 +47,22 @@
     configurable: true,
   });
 
+  // Resizable buffers reserve memory directly from the system, past the
+  // allocator that enforces our budget. Refuse them, and make sure the original
+  // constructor cannot be reached through `buffer.constructor`.
+  const { construct } = Reflect;
+  const FixedArrayBuffer = new Proxy(ArrayBuffer, {
+    construct(target, args, newTarget) {
+      const options = args[1];
+      if (typeof options === "object" && options !== null && options.maxByteLength !== undefined) {
+        throw new TypeError("resizable ArrayBuffers are not supported");
+      }
+      return construct(target, [args[0]], newTarget);
+    },
+  });
+  defineProperty(ArrayBuffer.prototype, "constructor", { value: FixedArrayBuffer });
+  defineProperty(globalThis, "ArrayBuffer", { value: FixedArrayBuffer });
+
   // `deno_core` runs async operations through `operation.call(...)`. If app code
   // could replace `call`, it would be handed the raw operation.
   defineProperty(Function.prototype, "call", { writable: false, configurable: false });

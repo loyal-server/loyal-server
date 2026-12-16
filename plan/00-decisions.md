@@ -28,6 +28,7 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 22 | Developers need **npm only to add npm packages**, with install scripts off | Install scripts run outside our sandbox. | 01, 03 |
 | 23 | The **admin dashboard is private by default**, reached through an SSH tunnel | Exposing it must be deliberate. | 01, 05, 09 |
 | 24 | Supported agent clients are **Claude and our own agent harness** | We follow the MCP standard, but problems in other clients do not block a release. | 02, 10 |
+| 25 | **App code runs in separate worker processes** that the server can kill | Some JS cannot be stopped any other way, as [spike B](../spikes/RESULTS.md#b-limits-partly-passed-so-app-code-needs-its-own-process) showed. Also limits what a V8 exploit can reach. | 02, 05, 06 |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 

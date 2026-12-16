@@ -53,6 +53,8 @@ Order: A, then B and C, then D. E and F are independent and can run at any time.
 
 ## B. Limits
 
+**Partly passed on 2026-12-15.** Limits inside the process contained 42 of 50 attacks. The other 8 can only be stopped by killing the process. See [the results](../spikes/RESULTS.md#b-limits-partly-passed-so-app-code-needs-its-own-process).
+
 **Build:** extend A to run several runtimes, one per thread, with steady good traffic on some while one receives each attack below.
 
 | Attack | Expected control |
@@ -77,6 +79,8 @@ The heap callback must raise the limit slightly while terminating, or V8 can abo
 
 ## C. Process layout
 
+**Spike B settled the main question:** some app code can only be stopped by killing its process, so HTTP and app code cannot share one. Together is measured only as a baseline. This spike now decides the details of Apart.
+
 A V8 exploit gains whatever its process holds. If HTTP, auth and JS share a process, that includes password hashes, agent tokens and the `fetch` allowlist itself. This spike measures what avoiding that costs.
 
 **Build** both, behind the same HTTP interface:
@@ -92,9 +96,12 @@ Endpoints to measure: return a constant, validate input and return it, run one S
 - Throughput, p50 and p99 latency, and memory per worker are recorded for every combination.
 - A layout, a concurrency rule and a reuse rule are chosen with the numbers beside them.
 
-**Proposed decision rule:** choose **Apart** unless it more than doubles p99 latency on the five-read endpoint. It is the only layout that keeps decision 3's promise after an exploit.
+**Also decide for Apart:**
+- **Runtimes per worker process.** Killing a worker fails every request in it. One runtime each is safest, and more saves memory. V8 allows only one live runtime per thread.
+- **Spare workers.** How many to keep started, and how long a replacement takes after a kill.
+- **When to kill.** Suggest when a worker misses its time limit by 250 ms.
 
-**If Apart is too slow:** try batching database calls or shared memory before falling back to Together.
+**If Apart more than doubles p99 latency on the five-read endpoint:** try batching database calls or shared memory. Going back to Together is no longer an option.
 
 ## D. OS sandbox
 
@@ -102,6 +109,7 @@ Endpoints to measure: return a constant, validate input and return it, run one S
 
 - **Linux files:** Landlock, allowing nothing in the Apart layout, or only the data folder in Together.
 - **Linux system calls:** seccomp, blocking program execution, new network sockets in Apart, and debugging other processes.
+- **Linux memory:** a cgroup limit per worker. Spike B saw over 1 GB used for a moment despite a 64 MB heap limit.
 - **macOS:** document what is practical. Treat macOS as a development platform if there is no supported equivalent.
 
 Watch for:

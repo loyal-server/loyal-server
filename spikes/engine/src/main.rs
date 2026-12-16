@@ -37,7 +37,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         "run" => {
             let mut engine = Engine::load(&bundle, snapshot).await?;
             let output = engine.call(&input).await;
-            for line in engine.logs.borrow().iter() {
+            for line in engine.logs.borrow().lines.iter() {
                 eprintln!("log: {line}");
             }
             println!("{}", output?);

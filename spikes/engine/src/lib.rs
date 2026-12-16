@@ -33,7 +33,36 @@ const ALLOWED_OPS: &[&str] = &[
     "op_get_shared_array_buffer_constructor",
 ];
 
-pub type Logs = Rc<RefCell<Vec<String>>>;
+pub type Logs = Rc<RefCell<LogBuffer>>;
+
+/// Log lines kept for one runtime. Past the limit, lines are dropped and
+/// counted, so logging cannot use up the server's memory.
+#[derive(Default)]
+pub struct LogBuffer {
+    pub lines: Vec<String>,
+    pub dropped: u64,
+    bytes: usize,
+}
+
+impl LogBuffer {
+    const MAX_BYTES: usize = 1024 * 1024;
+    /// Counted per line, so a flood of empty lines is limited too.
+    const LINE_COST: usize = 64;
+
+    fn push(&mut self, line: String) {
+        let cost = line.len() + Self::LINE_COST;
+        if self.bytes + cost > Self::MAX_BYTES {
+            self.dropped += 1;
+            return;
+        }
+        self.bytes += cost;
+        self.lines.push(line);
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
 pub type Error = Box<dyn std::error::Error>;
 
 #[op2(fast)]
@@ -97,12 +126,25 @@ pub struct Engine {
 impl Engine {
     /// Starts a runtime, locks it down, then loads the bundled endpoint.
     pub async fn load(bundle: &str, snapshot: Option<&'static [u8]>) -> Result<Self, Error> {
+        Self::load_with(bundle, snapshot, None, |_| {}).await
+    }
+
+    /// Like `load`, with V8 memory settings and a chance to install limits
+    /// before any app code runs. Loading runs app code too.
+    pub async fn load_with(
+        bundle: &str,
+        snapshot: Option<&'static [u8]>,
+        create_params: Option<v8::CreateParams>,
+        prepare: impl FnOnce(&mut JsRuntime),
+    ) -> Result<Self, Error> {
         let mut runtime = JsRuntime::new(RuntimeOptions {
             module_loader: Some(Rc::new(NoImports)),
             extensions: vec![host_extension()],
             startup_snapshot: snapshot,
+            create_params,
             ..Default::default()
         });
+        prepare(&mut runtime);
         let logs = Logs::default();
         runtime.op_state().borrow_mut().put(logs.clone());
 

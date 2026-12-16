@@ -230,3 +230,31 @@ async fn errors_in_background_work_fail_the_call() {
         assert!(result.contains("lost"), "{body}\n  {result}");
     }
 }
+
+/// We replace the `ArrayBuffer` constructor to refuse resizable buffers.
+#[tokio::test]
+async fn ordinary_buffers_still_work() {
+    let result = attack(
+        "const b = new ArrayBuffer(8); class Sub extends ArrayBuffer {}
+         let refused = false;
+         try { new b.constructor(0, { maxByteLength: 8 }); } catch { refused = true; }
+         return [b instanceof ArrayBuffer, b.byteLength, b.slice(2).byteLength, b.resizable, refused,
+           new Uint8Array(b).buffer === b, new Sub(4) instanceof Sub, ArrayBuffer.isView(new DataView(b)),
+           Object.prototype.toString.call(b), ArrayBuffer.name];",
+    )
+    .await;
+    assert_eq!(
+        result,
+        "returned: [true,8,6,false,true,true,true,true,\"[object ArrayBuffer]\",\"ArrayBuffer\"]"
+    );
+}
+
+#[tokio::test]
+async fn a_log_flood_is_dropped_and_counted() {
+    let bundle = "export default { handler({ log }) { for (let i = 0; i < 1e5; i++) log('x'.repeat(100)); return 1; } }";
+    let mut engine = Engine::load(bundle, None).await.unwrap();
+    engine.call(&json!({})).await.unwrap();
+    let logs = engine.logs.borrow();
+    assert!(logs.lines.len() > 1000 && logs.dropped > 1000);
+    assert_eq!(logs.lines.len() as u64 + logs.dropped, 100_000);
+}
