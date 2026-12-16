@@ -48,7 +48,11 @@ enum Command {
 
 fn main() -> ExitCode {
     // Workers take nothing from the attached app, only what the server sends.
-    let result = runtime::worker().unwrap_or_else(main_command);
+    let result = runtime::worker().unwrap_or_else(|| {
+        let result = main_command();
+        runtime::finish_log();
+        result
+    });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -155,5 +159,6 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
     // program.
     let text = format!("{title}{at}  http://{address}{hint}\n");
     let _ = std::io::stdout().write_all(text.as_bytes());
-    runtime::serve(listener, server).await
+    runtime::serve(listener, server).await;
+    Ok(())
 }

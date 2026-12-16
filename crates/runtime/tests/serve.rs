@@ -1110,3 +1110,96 @@ fn answers_only_its_own_address_and_pages() {
         "{error}"
     );
 }
+
+/// The log belongs to whoever started the program, and can go wrong in its own ways.
+#[test]
+fn goes_on_when_nobody_reads_the_log() {
+    let files = app(&[
+        ("fine", "return 1;"),
+        ("talks", "log('a'.repeat(200000)); return 1;"),
+        // Cannot be stopped from inside, so its worker is killed and replaced.
+        (
+            "stuck",
+            "return Array.prototype.includes.call({ length: 2 ** 53 - 1 }, 1);",
+        ),
+    ]);
+    let bundle = save(&files);
+    for is_closed in [true, false] {
+        let mut child = Command::new(RUNTIME)
+            .args(["serve", "--port", "0", "--workers", "1"])
+            .arg(bundle.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        stdout.read_line(&mut line).unwrap();
+        // Otherwise it stays open, with nobody reading.
+        let stderr = child.stderr.take().filter(|_| !is_closed);
+        let server = Server {
+            address: line.trim().rsplit_once("http://").unwrap().1.into(),
+            child,
+            log: Arc::default(),
+            _bundle: save(&files),
+        };
+        for _ in 0..2 {
+            assert_eq!(server.call("stuck", "").status, 503);
+            assert_eq!(server.call("fine", "").body, "1", "{is_closed}");
+        }
+        // Far more than the system and the server keep for a reader.
+        for _ in 0..120 {
+            assert_eq!(server.call("talks", "").body, "1", "{is_closed}");
+        }
+        let id = server.child.id().to_string();
+        let start = Instant::now();
+        assert!(Command::new("kill").arg(&id).status().unwrap().success());
+        let mut server = server;
+        assert!(server.child.wait().unwrap().success());
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
+        drop(stderr);
+    }
+}
+
+#[test]
+fn bodies_must_arrive_complete_and_fit() {
+    let fields = "input: { type: 'string' }, output: { type: 'string' }, limits: { bodyKB: 100 }";
+    let server = Server::start(&app_with(&[("a", fields, "return input;")]), &[]);
+    let send = |head: &str, body: &str, is_cut_off: bool| {
+        let mut stream = TcpStream::connect(&server.address).unwrap();
+        let json = "content-type: application/json\r\nconnection: close";
+        let _ = write!(
+            stream,
+            "POST /api/a HTTP/1.1\r\nhost: localhost\r\n{json}\r\n{head}\r\n\r\n{body}"
+        );
+        if is_cut_off {
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+        }
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer);
+        String::from_utf8(answer).unwrap()
+    };
+    let chunked = "transfer-encoding: chunked";
+    let large = format!("{:x}\r\n{}\r\n0\r\n\r\n", 200_000, "a".repeat(200_000));
+    for (head, body, expected) in [
+        ("content-length: 3", "\"a\"", "200"),
+        (chunked, "3\r\n\"a\"\r\n0\r\n\r\n", "200"),
+        // The client still sends when it is refused.
+        ("content-length: 5000000", &"a".repeat(5_000_000), "413"),
+        // Refused for what it says, before anything arrives.
+        ("content-length: 200000", "", "413"),
+        (chunked, &large, "413"),
+    ] {
+        let answer = send(head, body, false);
+        let status = answer.split(' ').nth(1).unwrap_or_default();
+        assert_eq!(status, expected, "{head}: {answer}");
+    }
+    // Nobody is left to get an answer, and the handler must not run.
+    send("content-length: 10", "\"a\"", true);
+    send(chunked, "3\r\n\"a", true);
+    assert_eq!(server.call("a", "\"b\"").body, "\"b\"");
+}

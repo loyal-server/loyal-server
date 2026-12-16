@@ -4,6 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,15 +28,26 @@ impl Drop for Dev {
     }
 }
 
+/// Below those that systems give to any connection, which could take it before
+/// the command does. Port 0 would do, but is only printed once it works.
+fn free_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let first = 20_000 + (std::process::id() % 10_000) as u16;
+    loop {
+        let port = first + NEXT.fetch_add(1, Ordering::Relaxed);
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 impl Dev {
     fn start(files: &[(&str, &str)]) -> Self {
         let project = TempDir::new().unwrap();
         for (name, text) in files {
             save(&project, name, text);
         }
-        // Free a moment ago. Port 0 would do, but is only printed once it works.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = port.local_addr().unwrap().port();
+        let port = free_port();
         let mut child = Command::new(env!("CARGO_BIN_EXE_script-server"))
             .args(["dev", "--port", &port.to_string()])
             .arg(project.path())

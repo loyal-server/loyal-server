@@ -61,9 +61,19 @@ browser: {
 |---|---|
 | Time to send the request's headers | 10 s |
 | Time to send the body | 10 s, as now |
-| Idle connection | 60 s |
+| Idle connection | 150 s |
 | Client that stops reading the answer | 30 s |
 | Open connections | 10,000, or less if the system allows fewer open files |
+| Headers of one request | 32 KB |
+| Request bodies in memory together | 256 MB, then 503. The process itself reached about 550 MB in a flood of 1 MB bodies |
+
+- The idle time was 60 s in the approved design. Caddy keeps connections to the server for 2 minutes, and loses a request if the server closes one just as Caddy uses it.
+- The server raises its own limit for open files as far as the system lets it, and uses at most half of them for connections. When all are in use, new ones wait, and the log says so.
+- A request can be refused before all of it has arrived. The server then reads and discards the rest for up to 10 s, because closing at once can lose the answer.
+
+### Log
+
+The server keeps up to 10,000 lines or 16 MB for a reader that is slow, then drops new lines and later logs how many. It never waits for the reader, and goes on if the log is closed.
 
 ### Rate limits
 
@@ -97,7 +107,7 @@ The separate listener for admin pages. There is nothing to serve on it yet.
 Each ends with something that runs:
 
 1. **Who may ask.** `PUBLIC_URL`, checks of host and origin, security headers, and `browser` in the config. *Built 2026-12-16. Tested on macOS, also in Chrome, and on Linux arm64. Not tried with a real Vue or Svelte project.*
-2. **Connections.** Time limits and the most that can be open, with tests for slow clients. Also, the server must go on when nobody reads its log any more: printing to a closed log now stops the task that does it, which can be one that runs workers.
+2. **Connections.** Time limits and the most that can be open, with tests for slow clients. Also, the server must go on when nobody reads its log any more: printing to a closed log now stops the task that does it, which can be one that runs workers. *Built 2026-12-16. Tested on macOS and Linux arm64, with a finished app on macOS: 200 connections that never finish their request are closed after 10 s, while others get answers at once. Static files stay at 130,000 requests/s.*
 3. **Rate limits** and trusted proxies.
 4. **Static files.** Compression and range requests.
 5. **Public environment values and health.**

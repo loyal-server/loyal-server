@@ -16,6 +16,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::Result;
 use crate::env::Env;
 use crate::load::{last_words, pair, spawn};
+use crate::log::log;
 use crate::queue::{Permit, Queue};
 use crate::wire::{Call, Connection, FromWorker, Reply, Requests, ToWorker};
 
@@ -265,7 +266,7 @@ impl Pool {
                         return;
                     };
                     if let Some(reason) = run(worker, &queue, &rules, calls).await {
-                        eprintln!("a worker was replaced: {reason}");
+                        log!("a worker was replaced: {reason}");
                     }
                 }
             }));
@@ -330,7 +331,7 @@ async fn keep_spare(starter: Starter, first: Worker, spares: mpsc::Sender<Worker
                 pause = Duration::from_millis(100);
             }
             Err(error) => {
-                eprintln!("a worker did not start: {error}");
+                log!("a worker did not start: {error}");
                 tokio::time::sleep(pause).await;
                 pause = (pause * 2).min(Duration::from_secs(10));
             }
@@ -369,7 +370,9 @@ async fn exchange(
 enum End {
     /// It has done its share and can go.
     Retired,
-    Broken(&'static str),
+    /// Its client learns of it when the sender is dropped. This must wait until the
+    /// worker takes no more calls, or the client's next one could end up there too.
+    Broken(&'static str, oneshot::Sender<Reply>),
 }
 
 /// Returns when the worker is gone, with the reason if it was not planned.
@@ -386,6 +389,7 @@ async fn run(
         let (queue, rules, calls) = (queue.clone(), rules.clone(), calls.clone());
         slots.spawn(serve(socket, queue, rules, calls, most, until));
     }
+    let mut unanswered = None;
     let reason = loop {
         break tokio::select! {
             biased;
@@ -393,7 +397,10 @@ async fn run(
                 // Every slot has finished its last call.
                 None => None,
                 Some(Ok(End::Retired)) => continue,
-                Some(Ok(End::Broken(reason))) => Some(reason.to_string()),
+                Some(Ok(End::Broken(reason, reply))) => {
+                    unanswered = Some(reply);
+                    Some(reason.to_string())
+                }
                 Some(Err(error)) => Some(error.to_string()),
             },
             status = worker.child.wait() => {
@@ -403,6 +410,7 @@ async fn run(
     };
     // Fails its unfinished calls, and takes no new ones.
     slots.shutdown().await;
+    drop(unanswered);
     // Also waits until it is gone.
     let _ = worker.child.kill().await;
     let reason = reason?;
@@ -453,8 +461,8 @@ async fn serve(
                 kept = answer.kept.then_some(endpoint);
                 let _ = reply.send(answer);
             }
-            Ok(Err(reason)) => return End::Broken(reason),
-            Err(_) => return End::Broken("a call could not be stopped in time"),
+            Ok(Err(reason)) => return End::Broken(reason, reply),
+            Err(_) => return End::Broken("a call could not be stopped in time", reply),
         }
     }
     End::Retired
@@ -503,7 +511,10 @@ mod tests {
         let (end, _) = tokio::join!(serving, theirs.write_all(bytes));
         let reason = match end {
             End::Retired => "retired",
-            End::Broken(reason) => reason,
+            End::Broken(reason, reply) => {
+                drop(reply);
+                reason
+            }
         };
         (reason, answer.await.is_ok())
     }

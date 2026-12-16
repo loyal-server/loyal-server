@@ -21,8 +21,10 @@ use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use url::{Host, Url};
 
+use crate::room::Room;
+
 use super::hosts::{Allowed, is_public};
-use super::{MAX_RECEIVED, Request, Response, Room, TOO_LARGE, leads_elsewhere};
+use super::{MAX_RECEIVED, Request, Response, TOO_BUSY, TOO_LARGE, leads_elsewhere};
 
 type Pending<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type Lookup = Box<dyn Fn(String) -> Pending<io::Result<Vec<IpAddr>>> + Send + Sync>;
@@ -210,7 +212,9 @@ async fn receive(mut body: Incoming, room: &mut Room) -> Result<Bytes, String> {
         if received.len() + data.len() > MAX_RECEIVED {
             return Err(TOO_LARGE.into());
         }
-        room.take(data.len())?;
+        if !room.take(data.len()) {
+            return Err(TOO_BUSY.into());
+        }
         received.extend_from_slice(&data);
     }
     Ok(received.into())

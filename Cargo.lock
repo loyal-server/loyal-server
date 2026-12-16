@@ -4013,6 +4013,7 @@ dependencies = [
  "percent-encoding",
  "rcgen",
  "regex",
+ "rustix 1.1.6",
  "sandbox",
  "serde",
  "serde_json",

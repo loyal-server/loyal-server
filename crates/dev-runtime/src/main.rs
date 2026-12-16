@@ -64,6 +64,7 @@ fn main() -> ExitCode {
                     let env = env.map_err(|error| error.to_string())?;
                     let env = serde_json::from_str(&env).map_err(|_| USAGE)?;
                     if !tests::run(app.as_ref(), tests.as_ref(), &env).await? {
+                        runtime::finish_log();
                         std::process::exit(1);
                     }
                     Ok(())
@@ -74,6 +75,7 @@ fn main() -> ExitCode {
         });
         // Otherwise it would wait for the thread that reads our input.
         tokio.shutdown_background();
+        runtime::finish_log();
         result
     });
     match result {

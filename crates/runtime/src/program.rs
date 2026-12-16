@@ -8,6 +8,7 @@ use serde_json::value::RawValue;
 
 use crate::env::Env;
 use crate::load::Loaded;
+use crate::log::log;
 use crate::pool::{Options, Pool, Refused, Rules, Terms};
 use crate::positions::Positions;
 use crate::queue::Permit;
@@ -96,10 +97,10 @@ impl Program {
             printable(&self.positions.translate(&text))
         };
         for line in reply.logs {
-            eprintln!("{name}: {}", translate(&line));
+            log!("{name}: {}", translate(&line));
         }
         if reply.logs_dropped > 0 {
-            eprintln!("{name}: {} more log lines were dropped", reply.logs_dropped);
+            log!("{name}: {} more log lines were dropped", reply.logs_dropped);
         }
         match reply.outcome {
             Outcome::Done(output) => Ok(output),

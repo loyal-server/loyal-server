@@ -6,21 +6,26 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app_bundle::Bundle;
-use axum::Router;
-use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{Request, State};
+use axum::body::Body;
+use axum::extract::Request;
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::{Method, Response, StatusCode};
+use http_body_util::BodyExt;
+use hyper::body::Body as _;
 use serde_json::json;
 use serde_json::value::RawValue;
+use tokio::sync::Semaphore;
 
 use crate::address::{Address, Foreign};
 use crate::app::{App, Endpoint};
+use crate::connection::{self, Limits};
 use crate::env::Env;
 use crate::fetch::{Fetcher, Outside};
+use crate::log::log;
 use crate::pool::{Asks, Options, QUEUE_TIME, Rules};
 use crate::program::{Failure, Program};
 use crate::queue::Gate;
+use crate::room::Room;
 use crate::schema::{Invalid, Schema};
 use crate::text::printable;
 use crate::{Result, query, site};
@@ -29,8 +34,8 @@ use crate::{Result, query, site};
 /// not have to contain a list of all endpoints.
 const CALL: &str = "/_app/call/";
 const BODY_TIME: Duration = Duration::from_secs(10);
-/// How long unfinished requests get when the server stops.
-const STOP_TIME: Duration = Duration::from_secs(10);
+/// Bytes of input that all calls together can hold.
+const MAX_BODIES: usize = 256 * 1024 * 1024;
 
 /// How a request names its endpoint.
 #[derive(Clone, Copy, PartialEq)]
@@ -47,6 +52,7 @@ pub struct Endpoints {
     program: Program,
     /// One for each endpoint.
     gates: Vec<Gate>,
+    bodies: Arc<Semaphore>,
 }
 
 impl Endpoints {
@@ -81,6 +87,7 @@ impl Endpoints {
             app,
             program,
             gates,
+            bodies: Arc::new(Semaphore::new(MAX_BODIES)),
         })
     }
 
@@ -105,24 +112,17 @@ pub struct Server {
 pub struct Detail(pub String);
 
 /// Runs until the process is asked to stop.
-pub async fn serve(listener: tokio::net::TcpListener, server: Server) -> Result<()> {
-    let app = Router::new().fallback(answer).with_state(server);
-    let (stop, mut stopping) = tokio::sync::watch::channel(false);
+pub async fn serve(listener: tokio::net::TcpListener, server: Server) {
+    let (stop, stopping) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         asked_to_stop().await;
         let _ = stop.send(true);
     });
-    let mut also_stopping = stopping.clone();
-    let serving = axum::serve(listener, app).with_graceful_shutdown(async move {
-        let _ = stopping.wait_for(|stop| *stop).await;
-    });
-    tokio::select! {
-        result = serving.into_future() => result.map_err(|error| error.to_string()),
-        () = async {
-            let _ = also_stopping.wait_for(|stop| *stop).await;
-            tokio::time::sleep(STOP_TIME).await;
-        } => Ok(()),
-    }
+    let answer = move |request| {
+        let server = server.clone();
+        async move { server.answer(request).await }
+    };
+    connection::serve(listener, Limits::for_this_system(), stopping, answer).await;
 }
 
 async fn asked_to_stop() {
@@ -148,10 +148,6 @@ fn json_response(status: StatusCode, body: String) -> Response<Body> {
     // Answers can depend on the user.
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
-}
-
-async fn answer(State(server): State<Server>, request: Request) -> Response<Body> {
-    server.answer(request).await
 }
 
 impl Server {
@@ -187,7 +183,7 @@ fn refuse(address: &Address, foreign: Foreign) -> Response<Body> {
     static FIRST: std::sync::Once = std::sync::Once::new();
     if foreign == Foreign::Host {
         FIRST.call_once(|| {
-            eprintln!(
+            log!(
                 "refused a request for another host name. The app answers only at {}. A proxy must pass on the Host header. Later ones are not logged",
                 match address {
                     Address::Local => "localhost, until PUBLIC_URL is set".into(),
@@ -257,6 +253,14 @@ fn wrong_method(allowed: &str) -> Response<Body> {
     response
 }
 
+fn busy() -> Response<Body> {
+    let message = "The server is busy. Try again soon";
+    let mut response = error(StatusCode::SERVICE_UNAVAILABLE, "busy", message);
+    let retry = HeaderValue::from_static("1");
+    response.headers_mut().insert(header::RETRY_AFTER, retry);
+    response
+}
+
 fn is_json(headers: &HeaderMap) -> bool {
     let kind = headers.get(header::CONTENT_TYPE);
     let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
@@ -268,15 +272,48 @@ async fn body(
     request: Request,
     way: Way,
     most_kb: usize,
-) -> std::result::Result<Bytes, Response<Body>> {
+    room: &mut Room,
+) -> std::result::Result<Vec<u8>, Response<Body>> {
     let is_json = is_json(request.headers());
-    let reading = to_bytes(request.into_body(), most_kb * 1024);
-    let body = match tokio::time::timeout(BODY_TIME, reading).await {
-        Ok(Ok(body)) => body,
-        Ok(Err(_)) => {
-            let message = format!("The request is larger than {most_kb} kB, or was cut off");
-            return Err(error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", &message));
+    let too_large = || {
+        let message = format!("The request is larger than {most_kb} kB");
+        error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", &message)
+    };
+    let most = most_kb * 1024;
+    let mut rest = request.into_body();
+    if rest.size_hint().lower() > most as u64 {
+        return Err(too_large());
+    }
+    // No more than this will come.
+    let end = (rest.size_hint().upper()).map_or(most, |upper| most.min(upper as usize));
+    let reading = async {
+        let mut body: Vec<u8> = Vec::new();
+        while let Some(frame) = rest.frame().await {
+            let Ok(frame) = frame else {
+                let message = "The request was cut off";
+                return Err(error(StatusCode::BAD_REQUEST, "cut_off", message));
+            };
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            if body.len() + data.len() > most {
+                return Err(too_large());
+            }
+            let (needed, has) = (body.len() + data.len(), body.capacity());
+            if needed > has {
+                // Counts what the buffer takes, not only what is in it.
+                let size = needed.max((has * 2).min(end));
+                if !room.take(size - has) {
+                    return Err(busy());
+                }
+                body.reserve_exact(size - body.len());
+            }
+            body.extend_from_slice(&data);
         }
+        Ok(body)
+    };
+    let body = match tokio::time::timeout(BODY_TIME, reading).await {
+        Ok(body) => body?,
         Err(_) => {
             let message = "The request took too long to arrive";
             return Err(error(StatusCode::REQUEST_TIMEOUT, "too_slow", message));
@@ -356,7 +393,9 @@ fn output(schema: Option<&Schema>, output: &str) -> std::result::Result<String, 
 async fn call(endpoints: &Endpoints, index: usize, way: Way, request: Request) -> Response<Body> {
     let endpoint = &endpoints.app.endpoints[index];
     let query = request.uri().query().unwrap_or_default().to_string();
-    let body = match body(request, way, endpoint.limits.body_kb).await {
+    // Held until the call is over, since a copy of the input waits with it.
+    let mut room = Room::new(&endpoints.bodies);
+    let body = match body(request, way, endpoint.limits.body_kb, &mut room).await {
         Ok(body) => body,
         Err(response) => return response,
     };
@@ -391,7 +430,7 @@ async fn call(endpoints: &Endpoints, index: usize, way: Way, request: Request) -
         Err(failure) => failure,
     };
     // The log gets the reason, and the client only an outline.
-    eprintln!("{name} {failure}");
+    log!("{name} {failure}");
     let internal = StatusCode::INTERNAL_SERVER_ERROR;
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
     let (status, code, message) = match failure {

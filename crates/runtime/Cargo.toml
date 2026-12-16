@@ -23,12 +23,13 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive", "string"] }
 engine.workspace = true
 http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 mime_guess = { version = "2", default-features = false }
 oxc_sourcemap = "11"
 percent-encoding = "2"
 regex = "1"
+rustix = { version = "1", features = ["process"] }
 sandbox.workspace = true
 serde = { version = "1", features = ["derive"] }
 # JavaScript reads numbers exactly, and forms show fields in their order.

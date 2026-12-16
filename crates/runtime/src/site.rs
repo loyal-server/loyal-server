@@ -6,6 +6,8 @@ use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::{Response, StatusCode};
 use percent_encoding::percent_decode_str;
 
+use crate::log::log;
+
 /// `None` if there is no such file.
 pub fn find(bundle: &Bundle, url: &str) -> Option<String> {
     let path = percent_decode_str(url).decode_utf8().ok()?;
@@ -26,7 +28,7 @@ pub fn page(bundle: &Bundle) -> Option<String> {
 /// `path` must come from [`find`] or [`page`].
 pub fn respond(bundle: &Bundle, path: &str, headers: &HeaderMap) -> Response<Body> {
     let (Some(hash), Ok(Some(bytes))) = (bundle.hash(path), bundle.get(path)) else {
-        eprintln!("{path} cannot be read from the bundle");
+        log!("{path} cannot be read from the bundle");
         return crate::http::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",

@@ -214,6 +214,7 @@ impl Problems {
 /// code would mean two things.
 const OWN_ERRORS: &[&str] = &[
     "busy",
+    "cut_off",
     "internal",
     "invalid_input",
     "invalid_json",

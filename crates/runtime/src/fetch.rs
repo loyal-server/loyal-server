@@ -19,19 +19,21 @@ use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use serde_json::value::to_raw_value;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use url::Url;
 
 pub use hosts::Allowed;
 use network::Network;
 
 use crate::pool::Given;
+use crate::room::Room;
 use crate::wire::MAX_ANSWER;
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_SENT: usize = 1024 * 1024;
 const MAX_RECEIVED: usize = 8 * 1024 * 1024;
 const TOO_LARGE: &str = "the answer is larger than 8 MB";
+const TOO_BUSY: &str = "the server is busy with too many large answers";
 /// Bytes that all calls together can have on the way, so that many large answers
 /// cannot use up the server's memory.
 const MAX_HELD: usize = 128 * 1024 * 1024;
@@ -221,25 +223,6 @@ fn leads_elsewhere(response: &Response) -> bool {
     is_redirect && response.headers.contains_key(header::LOCATION)
 }
 
-/// The part of `MAX_HELD` that one request uses.
-struct Room {
-    all: Arc<Semaphore>,
-    held: Option<OwnedSemaphorePermit>,
-}
-
-impl Room {
-    /// Never waits, since requests that each wait for the others would stay.
-    fn take(&mut self, bytes: usize) -> Result<(), String> {
-        let more = (self.all.clone()).try_acquire_many_owned(bytes as u32);
-        let more = more.map_err(|_| "the server is busy with too many large answers")?;
-        match &mut self.held {
-            Some(held) => held.merge(more),
-            None => self.held = Some(more),
-        }
-        Ok(())
-    }
-}
-
 type Pending<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// Who answers requests that are allowed.
@@ -275,10 +258,7 @@ impl Fetcher {
 
     /// Takes a [`Question`] and gives an [`Answer`] or an `error`, all as JSON.
     pub async fn answer(&self, question: &str) -> Given {
-        let mut room = Room {
-            all: self.room.clone(),
-            held: None,
-        };
+        let mut room = Room::new(&self.room);
         let failed =
             |error: String| to_raw_value(&json!({ "error": error })).expect("is plain data");
         let json = match self.run(question, &mut room).await {
@@ -297,7 +277,9 @@ impl Fetcher {
     }
 
     async fn run(&self, question: &str, room: &mut Room) -> Result<Answer, String> {
-        room.take(question.len())?;
+        if !room.take(question.len()) {
+            return Err(TOO_BUSY.into());
+        }
         let mut request = Request::parse(question, &self.agent)?;
         for _ in 0..=MAX_REDIRECTS {
             let allowed = hosts::find(&self.allowed, &request.url)?;
