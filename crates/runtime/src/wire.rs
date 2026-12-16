@@ -25,6 +25,8 @@ pub enum ToWorker {
     Call(Call),
     /// To the request with this number.
     Answer(u32, Box<RawValue>),
+    /// Make a fresh runtime for the next call, and say when it is ready.
+    Prepare,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,7 +56,7 @@ pub enum Requests {
 
 #[derive(Serialize, Deserialize)]
 pub enum FromWorker {
-    /// The app is loaded and the runtime waits for a call.
+    /// A fresh runtime waits for a call.
     Ready,
     /// With a number that its answer must have.
     Request(u32, Box<RawValue>),

@@ -10,7 +10,7 @@ use engine::Limits;
 use sandbox::Handover;
 use serde_json::value::RawValue;
 use tokio::process::Child;
-use tokio::sync::{Mutex, OwnedSemaphorePermit, mpsc, oneshot, watch};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::Result;
@@ -145,6 +145,11 @@ impl Default for Terms {
 /// Workers refuse to send more than this at the same time.
 const MAX_REQUESTS: usize = 16;
 
+/// How many fresh runtimes are made at the same time, in all workers. That takes
+/// much more work than most calls. If every runtime did it at once, the system
+/// would let some of them wait for a long time.
+type Preparing = Arc<Semaphore>;
+
 struct Job {
     call: Call,
     /// Told when a runtime has taken the call.
@@ -262,7 +267,10 @@ impl Pool {
         let mut tasks = vec![tokio::spawn(keep_spare(starter, first, send))];
         let (send, running) = watch::channel(0);
         let send = Arc::new(send);
+        let processors = std::thread::available_parallelism().map_or(1, |count| count.get());
+        let preparing = Arc::new(Semaphore::new(processors));
         for place in 0..options.workers() {
+            let preparing = preparing.clone();
             let send = send.clone();
             let (spares, queue, rules) = (spares.clone(), queue.clone(), rules.clone());
             // Spread out, so that workers are not all replaced at once.
@@ -272,7 +280,9 @@ impl Pool {
                     let Some(worker) = spares.lock().await.recv().await else {
                         return;
                     };
-                    if let Some(reason) = run(worker, &queue, &rules, calls, &send).await {
+                    if let Some(reason) =
+                        run(worker, &queue, &rules, calls, &preparing, &send).await
+                    {
                         log!("a worker was replaced: {reason}");
                     }
                 }
@@ -396,6 +406,7 @@ async fn run(
     queue: &Arc<Queue<Job>>,
     rules: &Rules,
     most: u64,
+    preparing: &Preparing,
     running: &watch::Sender<usize>,
 ) -> Option<String> {
     let calls = Arc::new(AtomicU64::new(0));
@@ -403,7 +414,8 @@ async fn run(
     let mut slots = JoinSet::new();
     for socket in std::mem::take(&mut worker.sockets) {
         let (queue, rules, calls) = (queue.clone(), rules.clone(), calls.clone());
-        slots.spawn(serve(socket, queue, rules, calls, most, until));
+        let preparing = preparing.clone();
+        slots.spawn(serve(socket, queue, rules, calls, most, until, preparing));
     }
     running.send_modify(|count| *count += 1);
     let mut unanswered = None;
@@ -446,6 +458,15 @@ async fn run(
     }
 }
 
+async fn prepare(worker: &mut Connection) -> std::result::Result<(), &'static str> {
+    let ready = async {
+        worker.send(&ToWorker::Prepare).await.ok()?;
+        matches!(worker.receive().await, Ok(FromWorker::Ready)).then_some(())
+    };
+    let ready = tokio::time::timeout(START_TIME, ready).await;
+    ready.ok().flatten().ok_or("it made no fresh runtime")
+}
+
 /// Feeds one runtime, one call at a time.
 async fn serve(
     mut socket: Connection,
@@ -454,9 +475,19 @@ async fn serve(
     calls: Arc<AtomicU64>,
     most: u64,
     until: Instant,
+    preparing: Preparing,
 ) -> End {
     let mut kept = None;
+    let mut is_ready = true;
     while calls.load(Ordering::Relaxed) < most {
+        if !is_ready {
+            let _turn = preparing.acquire().await.expect("is never closed");
+            if let Err(reason) = prepare(&mut socket).await {
+                // No call is lost.
+                return End::Broken(reason, oneshot::channel().0);
+            }
+            is_ready = true;
+        }
         let Some(job) = queue.pull(kept, until).await else {
             return End::Retired;
         };
@@ -477,6 +508,7 @@ async fn serve(
             Ok(Ok(answer)) => {
                 // If this is a lie, the next call only takes a little longer.
                 kept = answer.kept.then_some(endpoint);
+                is_ready = answer.kept;
                 let _ = reply.send(answer);
             }
             Ok(Err(reason)) => return End::Broken(reason, reply),
@@ -524,6 +556,7 @@ mod tests {
             Arc::default(),
             1,
             until,
+            Arc::new(Semaphore::new(1)),
         );
         // The worker may be cut off before it has sent everything.
         let (end, _) = tokio::join!(serving, theirs.write_all(bytes));
@@ -573,5 +606,69 @@ mod tests {
         let silent = ("a call could not be stopped in time", false);
         assert_eq!(end(&[]).await, silent);
         assert_eq!(end(&[0, 0, 0, 9, b'{']).await, silent);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn calls_wait_for_a_fresh_runtime() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let mut worker = Connection::new(theirs);
+        let queue = Arc::new(Queue::new(2));
+        let preparing = Arc::new(Semaphore::new(1));
+        let until = Instant::now() + MAX_AGE;
+        let serving = tokio::spawn(serve(
+            Connection::new(ours),
+            queue.clone(),
+            Rules::default(),
+            Arc::default(),
+            10,
+            until,
+            preparing.clone(),
+        ));
+        let job = || {
+            let (started, starting) = oneshot::channel();
+            let (reply, answer) = oneshot::channel();
+            let call = Call {
+                endpoint: 0,
+                input: RawValue::NULL.to_owned(),
+                time: Duration::from_secs(5),
+                memory: 64 << 20,
+                reuse: false,
+                requests: Requests::None,
+                env: Box::default(),
+            };
+            let permit = None;
+            let job = Job {
+                call,
+                started,
+                reply,
+                permit,
+            };
+            (job, starting, answer)
+        };
+        let (first, _first, answer) = job();
+        let (second, mut starting, _second) = job();
+        // Others are making theirs.
+        let turn = preparing.clone().acquire_owned().await.unwrap();
+        let _places = [queue.push(first, None), queue.push(second, None)];
+        assert!(matches!(worker.receive().await, Ok(ToWorker::Call(_))));
+        let reply = Reply {
+            outcome: crate::wire::Outcome::Done(RawValue::NULL.to_owned()),
+            logs: Vec::new(),
+            logs_dropped: 0,
+            kept: false,
+        };
+        worker.send(&FromWorker::Reply(reply)).await.unwrap();
+        assert!(answer.await.is_ok());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(starting.try_recv().is_err());
+        drop(turn);
+        assert!(matches!(worker.receive().await, Ok(ToWorker::Prepare)));
+        assert!(starting.try_recv().is_err());
+        assert_eq!(preparing.available_permits(), 0);
+        // It never does, so it is given up, and the call goes to another worker.
+        let end = serving.await.unwrap();
+        assert!(matches!(end, End::Broken("it made no fresh runtime", _)));
+        assert!(queue.pull(None, until).await.is_some());
+        assert_eq!(preparing.available_permits(), 1);
     }
 }

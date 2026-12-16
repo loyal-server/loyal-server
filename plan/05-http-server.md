@@ -110,6 +110,21 @@ The server keeps up to 10,000 lines or 16 MB for a reader that is slow, then dro
 - `/_app/health` says whether the process answers, and `/_app/ready` whether a worker can take calls. Neither shows anything else.
 - Both answer at any host name, because Docker, load balancers and others ask at the server's own address. `ready` waits up to 2 s while workers are being replaced, and then says 503.
 
+### Speed
+
+`cargo run --release -p bench -- new-runtime [old-runtime]` measures one runtime, or compares two. Fixed targets do not work, since computers differ too much and change from minute to minute. So both builds run on the same one, taking turns, and the new one fails if it has less than 85% of the old speed, or if its slowest 1% take more than 1.5 times as long. Comparing a build with itself showed differences of up to 8%.
+
+On 2026-12-16, with the load made on the same computer:
+
+| Test | Mac, 14 cores | Linux arm64 VM on it, 6 cores |
+|---|---|---|
+| Static file, 64 clients | 167,000/s, 99% below 0.5 ms | 336,000/s, 0.4 ms |
+| Call, 2 clients | 8,400/s, 0.3 ms | 4,400/s, 1.2 ms |
+| Call, 64 clients, all cores busy | 12,500/s, 8 ms | 4,800/s, 16 ms |
+| Call with `reuse`, 64 clients | 101,000/s, 1.4 ms | 81,000/s, 1.9 ms |
+
+- With all cores busy, 1% of calls on a Mac used to take 124 ms. Every thread made its next fresh runtime at once, and macOS let some of them wait. Now as many are made at a time as there are processors, and calls go only to runtimes that are ready. This costs up to 10% of the highest speed on a Mac. On Linux, there was no such wait, and nothing changed.
+
 ## Moved to phase 09
 
 The separate listener for admin pages. There is nothing to serve on it yet.
@@ -123,11 +138,11 @@ Each ends with something that runs:
 3. **Rate limits** and trusted proxies. *Built 2026-12-16. Tested on macOS and Linux arm64, and with the example app behind Caddy 2.6 and nginx 1.24 with HTTPS.*
 4. **Static files.** Compression and range requests. *Built 2026-12-16. Tested on macOS and Linux arm64, and with curl and the media player that Safari uses. Not tried in Safari itself.*
 5. **Public environment values and health.** *Built 2026-12-16. Tested on macOS, also in Chrome, and on Linux arm64.*
-6. **Benchmarks in CI**, with targets from spike C.
+6. **Benchmarks** that compare a change with the commit before, also in CI. *Built 2026-12-16. Tried on macOS and Linux arm64. The CI job has never run.*
 
 ## Done when
 
-- Benchmarks for static files and a simple endpoint are recorded and run in CI to catch regressions.
+- Benchmarks for static files and a simple endpoint are recorded and run in CI to catch regressions. *The job exists, but has never run, as below.*
 - A crashed worker restarts without manual action.
 - Spike D's probes run in CI on Linux x64 and arm64, and all are blocked. The workflow exists, but has never run: the repository is not on GitHub, and nothing has been tested on Linux x64.
 - Overload, slow clients, oversized bodies and requests from other sites are covered by tests.

@@ -27,3 +27,20 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  # Both builds run on the same machine, since no two are equally fast.
+  speed:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # With the commit before.
+          fetch-depth: 2
+      - run: cargo build --release --locked -p bench -p script-server-runtime
+      - run: cp target/release/bench target/release/script-server-runtime "$RUNNER_TEMP"
+      - run: git checkout HEAD^1
+      - run: cargo build --release --locked -p script-server-runtime
+      - run: '"$RUNNER_TEMP/bench" "$RUNNER_TEMP/script-server-runtime" target/release/script-server-runtime'

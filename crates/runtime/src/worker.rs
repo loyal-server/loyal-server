@@ -120,7 +120,7 @@ fn serve(snapshot: &'static [u8], socket: UnixStream) -> Result<()> {
         socket.set_nonblocking(true).map_err(gone)?;
         let socket = tokio::net::UnixStream::from_std(socket).map_err(gone)?;
         let mut server = Connection::new(socket);
-        let mut ready = start()?;
+        let mut ready = Some(start()?);
         server.send(&FromWorker::Ready).await.map_err(gone)?;
         // The socket closes when the server retires this worker.
         while let Ok(message) = server.receive().await {
@@ -128,20 +128,24 @@ fn serve(snapshot: &'static [u8], socket: UnixStream) -> Result<()> {
                 ToWorker::Call(call) => call,
                 // To a request whose call did not wait for it.
                 ToWorker::Answer(..) => continue,
+                ToWorker::Prepare => {
+                    if ready.is_none() {
+                        ready = Some(start()?);
+                    }
+                    server.send(&FromWorker::Ready).await.map_err(gone)?;
+                    continue;
+                }
             };
             let begun = Instant::now();
-            if !ready.fits(&call) {
-                // A thread can have only one at a time.
-                drop(ready);
-                ready = Ready::start(snapshot, call.memory)?;
-            }
-            let (reply, kept) = run(ready, call, begun, &mut server).await.map_err(gone)?;
-            server.send(&FromWorker::Reply(reply)).await.map_err(gone)?;
-            // Started after answering, so that nobody waits for it.
-            ready = match kept {
-                Some(kept) => kept,
-                None => start()?,
+            let fitting = ready.take().filter(|ready| ready.fits(&call));
+            // A thread can have only one at a time, and the other is gone now.
+            let fitting = match fitting {
+                Some(fitting) => fitting,
+                None => Ready::start(snapshot, call.memory)?,
             };
+            let (reply, kept) = run(fitting, call, begun, &mut server).await.map_err(gone)?;
+            server.send(&FromWorker::Reply(reply)).await.map_err(gone)?;
+            ready = kept;
         }
         Ok(())
     })
