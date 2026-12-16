@@ -1,0 +1,36 @@
+# Decisions
+
+Settled on 2026-12-15. Changing one of these means revisiting the phases listed beside it.
+
+| # | Decision | Why | Affects |
+|---|---|---|---|
+| 1 | Endpoints run on **V8 through `deno_core`** | JIT speed, with the event loop and module loading already built. It exposes only the host functions we add. | 02-05 |
+| 2 | Builds **attach the app to a prebuilt runtime binary** | Fast builds, no Rust toolchain for users, and everyone runs the same tested runtime. | 02, 03, 11 |
+| 3 | Threat model: **the developer is trusted, their npm dependencies may not be** | Sets the sandbox goal: limit what a bad package or exploited endpoint can reach. Hosting strangers' code is out of scope. | 02, 04, 05 |
+| 4 | Scale target: **one machine, many cores** | Fits SQLite, which allows one writer at a time per database file. | 05, 06 |
+| 5 | Nested servers are **child processes; the root proxies to them** | Each child keeps its own databases, limits and crash boundary. After v1. | [later](later/nesting.md) |
+| 6 | Outbound `fetch` is **limited to hosts declared in app config** | A bad dependency cannot send data to an arbitrary host. | 04 |
+| 7 | npm packages must be **pure JS**. Node built-ins and native addons fail the build | Avoids a Node compatibility layer. | 03 |
+| 8 | Front end: **any framework, static output, no SSR in v1** | Keeps the project to a server, not a UI framework. | 03, 05 |
+| 9 | The Tauri app is a **client for a remote server** | One source of truth for data and auth. After v1. | [later](later/tauri-client.md) |
+| 10 | **Each environment is a separate instance** with its own databases, secrets and dashboard | A staging bug cannot touch production data. | 01, 06, 09 |
+| 11 | The **same built executable** is promoted from staging to production | What was tested is what ships. Environment values must be read at startup, never baked in. | 01, 03 |
+| 12 | Auth in v1: **email + password, passkeys, OAuth/OIDC, API tokens** | | 07 |
+| 13 | **MCP ships in v1** | Endpoint definitions already describe tools for agents. | 04, 10 |
+| 14 | v1 is a **public open source release** | Naming, license, docs, stable APIs and a security policy are v1 work. | 11 |
+| 15 | The differentiator is **agent access that app users control** | The closest competitor's MCP work serves administrators. See [risks.md](risks.md). | 04, 07, 10 |
+| 16 | **Nested servers and the Tauri client are not in v1** | Nothing else depends on them, and it makes room for decision 15. | 11 |
+| 17 | The **admin MCP is read-only**. Agents get admin write access only through the Tauri app, when that ships | A leaked token or misled agent cannot change a server. | 10, [later](later/tauri-client.md) |
+| 18 | **Per-action approvals are not in v1** | Scopes, read-only defaults and revocation come first. | [later](later/agent-approvals.md) |
+| 19 | **A short outage during upgrades is acceptable** in v1 | Avoiding it means running two versions against one database. | 01, 05 |
+| 20 | Agent access lasts **90 days by default**; the user can change it | Forgotten connections end on their own. | 01, 10 |
+| 21 | Migrations **not marked safe count as unsafe** to roll back | A forgotten marker causes a refusal, not damaged data. | 01, 06 |
+| 22 | Developers need **npm only to add npm packages**, with install scripts off | Install scripts run outside our sandbox. | 01, 03 |
+| 23 | The **admin dashboard is private by default**, reached through an SSH tunnel | Exposing it must be deliberate. | 01, 05, 09 |
+| 24 | Supported agent clients are **Claude and our own agent harness** | We follow the MCP standard, but problems in other clients do not block a release. | 02, 10 |
+
+Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
+
+## Out of scope for v1
+
+Nested servers, the Tauri client, per-action agent approvals, admin write access for agents, multi-tenant hosting of untrusted code, multi-machine clustering, server-side rendering, Node compatibility, a dashboard spanning environments.
