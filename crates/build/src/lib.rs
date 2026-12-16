@@ -1,18 +1,21 @@
 //! Turns a project folder into the files of an app bundle.
 //!
 //! Nothing here runs app code. The result depends only on the project's files,
-//! so the same project gives the same bytes on any computer.
+//! so the same project gives the same bytes on any computer. The exception is a
+//! front end with a build command of its own.
 
 mod assets;
 mod bundler;
 mod client;
+mod folder;
 mod html;
+mod own_client;
 mod server;
 mod styles;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What app code imports for `defineApp` and `defineEndpoint`.
 const LIBRARY: &str = "script-server";
@@ -46,27 +49,29 @@ pub enum Mode {
 
 pub type Files = BTreeMap<String, Vec<u8>>;
 
-/// Builds both halves, and reports the problems of both.
-pub async fn build(project: &Path, mode: Mode) -> Result<Files, Problems> {
+fn absolute(project: &Path) -> Result<PathBuf, Problems> {
     let project = project
         .canonicalize()
         .map_err(|error| Problems::one(format!("{}: {error}", project.display())))?;
     if project.to_str().is_none() {
         return Err(Problems::one("the project's path must be valid Unicode"));
     }
-    let server = server::build(&project, mode).await;
-    let client = client::build(&project, mode).await;
-    match (server, client) {
-        (Ok(mut files), Ok(client)) => {
-            files.extend(client);
-            Ok(files)
-        }
-        (Err(mut problems), Err(client)) => {
-            problems.0.extend(client.0);
-            Err(problems)
-        }
-        (Err(problems), _) | (_, Err(problems)) => Err(problems),
-    }
+    Ok(project)
+}
+
+/// The config and endpoints.
+pub async fn server(project: &Path, mode: Mode) -> Result<Files, Problems> {
+    server::build(&absolute(project)?, mode).await
+}
+
+/// The front end in `client/`, if there is one.
+pub async fn client(project: &Path, mode: Mode) -> Result<Files, Problems> {
+    client::build(&absolute(project)?, mode).await
+}
+
+/// A front end that `command` builds into the folder `output`.
+pub fn own_client(project: &Path, command: &str, output: &str) -> Result<Files, Problems> {
+    own_client::build(&absolute(project)?, command, output).map_err(Problems::one)
 }
 
 /// How a file is named in messages.

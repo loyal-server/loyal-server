@@ -1,3 +1,5 @@
+mod runtime;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -37,7 +39,13 @@ async fn main() -> ExitCode {
 
 async fn build(project: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
-    let files = app_build::build(project, Mode::Production).await?;
+    let mut files = app_build::server(project, Mode::Production).await?;
+    // Whether the front end has a build of its own is up to the app's config.
+    let app = runtime::describe(&files)?;
+    files.extend(match &app.client {
+        Some(client) => app_build::own_client(project, &client.command, &client.output)?,
+        None => app_build::client(project, Mode::Production).await?,
+    });
     let bundle = app_bundle::pack(&files)?;
     let folder = project.join("dist");
     let output = folder.join("app.bundle");
@@ -47,6 +55,11 @@ async fn build(project: &Path) -> Result<(), Box<dyn std::error::Error>> {
         println!("  {path:<44} {:>10}", size(bytes.len()));
     }
     let id = app_bundle::Bundle::open(&bundle)?.id()[..12].to_string();
+    println!();
+    println!("{} {}", app.name, app.version);
+    for endpoint in &app.endpoints {
+        println!("  {:<6} {}", endpoint.method, endpoint.path);
+    }
     println!();
     println!("{}  {}", output.display(), size(bundle.len()));
     println!("content {id}, built in {} ms", start.elapsed().as_millis());

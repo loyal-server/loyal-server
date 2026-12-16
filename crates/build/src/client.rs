@@ -15,12 +15,10 @@ use rolldown_plugin::{
 use crate::assets::{self, Assets};
 use crate::bundler::{self, Importers};
 use crate::styles::Styles;
-use crate::{CONFIG, ENDPOINTS, Files, Mode, Problems, html, short};
+use crate::{CONFIG, ENDPOINTS, Files, Mode, Problems, folder, html, short};
 
 const PAGE: &str = "client/index.html";
 const PUBLIC: &str = "client/public";
-/// Paths that the server answers itself.
-const RESERVED: &[&str] = &["_app", "auth", "mcp", ".well-known"];
 
 impl Plugin for Styles {
     fn name(&self) -> Cow<'static, str> {
@@ -53,39 +51,6 @@ impl Plugin for Styles {
     fn register_hook_usage(&self) -> HookUsage {
         HookUsage::Load
     }
-}
-
-/// Files that are served as they are.
-fn copy_public(folder: &Path, url: &str, files: &mut Files) -> Result<(), String> {
-    let failed = |error: std::io::Error| format!("{PUBLIC}{url}: {error}");
-    for entry in std::fs::read_dir(folder).map_err(failed)? {
-        let entry = entry.map_err(failed)?;
-        let name = entry.file_name();
-        let name = name
-            .to_str()
-            .ok_or_else(|| format!("{PUBLIC}{url}/{name:?} is not valid Unicode"))?;
-        let path = format!("{url}/{name}");
-        let kind = entry.file_type().map_err(failed)?;
-        if name == ".DS_Store" {
-            continue;
-        }
-        if url.is_empty() && RESERVED.contains(&name) {
-            return Err(format!("{PUBLIC}{path}: the server uses /{name} itself"));
-        }
-        if path == "/index.html" {
-            return Err(format!("{PUBLIC}{path} would replace {PAGE}"));
-        }
-        if kind.is_dir() {
-            copy_public(&entry.path(), &path, files)?;
-        } else if kind.is_file() {
-            let bytes = std::fs::read(entry.path()).map_err(failed)?;
-            files.insert(format!("{}{}", app_bundle::CLIENT, &path[1..]), bytes);
-        } else {
-            // Could lead anywhere on this computer.
-            return Err(format!("{PUBLIC}{path} is a link, not a file"));
-        }
-    }
-    Ok(())
 }
 
 /// Later style rules win, so style sheets must keep the order in which the
@@ -122,7 +87,11 @@ pub async fn build(project: &Path, mode: Mode) -> Result<Files, Problems> {
     let html = std::fs::read_to_string(&page).map_err(|error| in_page(error.to_string()))?;
     let links = html::links(&html).map_err(in_page)?;
     if project.join(PUBLIC).is_dir() {
-        copy_public(&project.join(PUBLIC), "", &mut files).map_err(Problems::one)?;
+        folder::copy(&project.join(PUBLIC), PUBLIC, &mut files).map_err(Problems::one)?;
+        if files.contains_key(&format!("{}index.html", app_bundle::CLIENT)) {
+            let problem = format!("{PUBLIC}/index.html would replace {PAGE}");
+            return Err(Problems::one(problem));
+        }
     }
 
     let assets = Assets::default();

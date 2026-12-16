@@ -160,6 +160,12 @@ impl<'a> Bundle<'a> {
         self.entries.keys().map(String::as_str)
     }
 
+    /// Of a file's content, as hex.
+    pub fn hash(&self, path: &str) -> Option<&str> {
+        self.entries.get(path).map(|entry| entry.sha256.as_str())
+    }
+
+    /// `None` if there is no such file.
     pub fn get(&self, path: &str) -> Result<Option<&'a [u8]>, Error> {
         let Some(entry) = self.entries.get(path) else {
             return Ok(None);

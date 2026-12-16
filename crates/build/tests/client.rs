@@ -1,7 +1,7 @@
 mod common;
 
-use app_build::{Mode, build};
-use common::{Project, find};
+use app_build::{Mode, own_client};
+use common::{Project, build, find};
 
 const PAGE: &str = "<!doctype html><html><head><title>x</title></head><body><script type=\"module\" src=\"./main.ts\"></script></body></html>";
 
@@ -256,19 +256,6 @@ async fn mistakes_are_explained() {
 }
 
 #[tokio::test]
-async fn problems_of_both_halves_are_shown_together() {
-    let project = Project::new(&[
-        ("endpoints/x.ts", "import 'fs'; export default {};"),
-        ("client/index.html", "<p>no head</p>"),
-    ]);
-    let error = project.problems().await;
-    assert!(
-        error.contains("needs \"fs\"") && error.contains("<head>"),
-        "{error}"
-    );
-}
-
-#[tokio::test]
 async fn several_mistakes_are_shown_at_once() {
     let project = Project::new(&[
         ("client/index.html", PAGE),
@@ -363,4 +350,38 @@ async fn an_app_may_have_no_front_end() {
         .files()
         .await;
     assert!(files.keys().all(|path| path.starts_with("server/")));
+}
+
+#[test]
+fn a_front_end_can_have_its_own_build() {
+    let project = Project::new(&[("src/page.html", "<p>hi"), ("old/index.html", "old")]);
+    let make = "mkdir -p out/assets && cp src/page.html out/index.html \
+        && echo 1 > out/assets/a.js && echo 2 > out/assets/a.js.map && echo 3 > out/.env";
+    let files = own_client(&project.0, make, "out").unwrap();
+    let names: Vec<_> = files.keys().map(String::as_str).collect();
+    let expected = [
+        "client-maps/assets/a.js.map",
+        "client/assets/a.js",
+        "client/index.html",
+    ];
+    assert_eq!(names, expected);
+
+    let problem = |command: &str, output: &str| {
+        own_client(&project.0, command, output)
+            .expect_err("should not build")
+            .to_string()
+    };
+    assert!(problem("exit 3", "old").contains("\"exit 3\" failed"));
+    assert!(problem("true", "missing").contains("did not create missing"));
+    assert!(problem("true", "src").contains("src has no index.html"));
+    // Publishing these would publish the server's code, or someone's home.
+    for output in [".", "..", "old/..", "/", "../"] {
+        let problem = problem("true", output);
+        assert!(problem.contains("must be a folder inside"), "{problem}");
+    }
+    std::os::unix::fs::symlink("/etc", project.0.join("link")).unwrap();
+    assert!(problem("true", "link").contains("must be a folder inside"));
+    std::os::unix::fs::symlink("/etc/passwd", project.0.join("old/users")).unwrap();
+    assert!(problem("true", "old").contains("old/users is a link"));
+    assert!(problem("mkdir -p app/auth", "app").contains("the server uses /auth"));
 }

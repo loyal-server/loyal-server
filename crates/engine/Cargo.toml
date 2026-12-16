@@ -1,0 +1,21 @@
+[package]
+name = "engine"
+description = "Runs app code on V8 with only our own host functions, and limits it"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Exact, because a new version can expose new functions to app code. Upgrade by
+# running the tests and reviewing every change to tests/surface.txt.
+[dependencies]
+deno_core = "=0.414.0"
+deno_error = "*"
+getrandom = "0.3"
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros"] }

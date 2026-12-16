@@ -12,6 +12,8 @@ publish = false
 [workspace.dependencies]
 app-build = { path = "crates/build" }
 app-bundle = { path = "crates/bundle" }
+engine = { path = "crates/engine" }
+sandbox = { path = "crates/sandbox" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

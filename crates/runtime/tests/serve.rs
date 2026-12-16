@@ -1,0 +1,427 @@
+//! Runs the real program with small apps, and talks to it over HTTP.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use app_build::{Files, Mode};
+use app_bundle::{Bundle, SERVER, pack};
+use tempfile::{NamedTempFile, TempDir};
+
+const RUNTIME: &str = env!("CARGO_BIN_EXE_script-server-runtime");
+
+struct Server {
+    child: Child,
+    address: String,
+    log: Arc<Mutex<String>>,
+    _bundle: NamedTempFile,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Answer {
+    status: u16,
+    head: String,
+    body: String,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.head.lines().find_map(|line| {
+            let (found, value) = line.split_once(": ")?;
+            found.eq_ignore_ascii_case(name).then_some(value)
+        })
+    }
+}
+
+fn save(files: &Files) -> NamedTempFile {
+    let mut file = NamedTempFile::new().unwrap();
+    file.write_all(&pack(files).unwrap()).unwrap();
+    file
+}
+
+impl Server {
+    fn start(files: &Files, arguments: &[&str]) -> Self {
+        let bundle = save(files);
+        let mut child = Command::new(RUNTIME)
+            .args(["serve", "--port", "0"])
+            .args(arguments)
+            .arg(bundle.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let log = Arc::new(Mutex::new(String::new()));
+        let (copy, stderr) = (log.clone(), child.stderr.take().unwrap());
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                *copy.lock().unwrap() += &format!("{line}\n");
+            }
+        });
+        let mut line = String::new();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        stdout.read_line(&mut line).unwrap();
+        let address = line.trim().rsplit_once("http://");
+        let address = address.unwrap_or_else(|| panic!("{}", log.lock().unwrap()));
+        Self {
+            address: address.1.into(),
+            child,
+            log,
+            _bundle: bundle,
+        }
+    }
+
+    fn send(&self, request: &str, headers: &str, body: &str) -> Answer {
+        let mut stream = TcpStream::connect(&self.address).unwrap();
+        let timeout = Some(Duration::from_secs(30));
+        stream.set_read_timeout(timeout).unwrap();
+        let length = body.len();
+        write!(
+            stream,
+            "{request} HTTP/1.1\r\nhost: x\r\nconnection: close\r\ncontent-length: {length}\r\n{headers}\r\n{body}"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").expect("an answer");
+        Answer {
+            status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+            head: head.into(),
+            body: body.into(),
+        }
+    }
+
+    fn get(&self, path: &str) -> Answer {
+        self.send(&format!("GET {path}"), "", "")
+    }
+
+    fn call(&self, name: &str, input: &str) -> Answer {
+        let json = "content-type: application/json\r\n";
+        self.send(&format!("POST /api/{name}"), json, input)
+    }
+
+    /// Waits, since the log can arrive after the answer.
+    fn expect_log(&self, text: &str) {
+        let start = Instant::now();
+        while !self.log.lock().unwrap().contains(text) {
+            let log = self.log.lock().unwrap().clone();
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "no {text:?} in:\n{log}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// An app whose endpoints are `POST /api/<name>`.
+fn app(handlers: &[(&str, &str)]) -> Files {
+    let endpoints: String = (handlers.iter())
+        .map(|(name, body)| {
+            format!(
+                "['{name}.js', {{ name: '{name}', path: '/api/{name}', access: 'public',
+                  async handler({{ input, log, sleep }}) {{ {body} }} }}],\n"
+            )
+        })
+        .collect();
+    module(&format!(
+        "let count = 0; const started = Math.random();
+         export default {{ config: {{ name: 'test', version: '1' }}, endpoints: [{endpoints}] }};"
+    ))
+}
+
+fn module(code: &str) -> Files {
+    Files::from([(SERVER.to_string(), code.into())])
+}
+
+#[test]
+fn serves_static_files() {
+    let mut files = app(&[]);
+    for (path, text) in [
+        ("client/index.html", "<p>page"),
+        ("client/docs/index.html", "<p>docs"),
+        ("client/a b.txt", "text"),
+        ("client/_app/main-123.js", "run()"),
+        ("client-maps/_app/main-123.js.map", "secret"),
+    ] {
+        files.insert(path.into(), text.into());
+    }
+    let server = Server::start(&files, &[]);
+
+    let page = server.get("/");
+    assert_eq!((page.status, page.body.as_str()), (200, "<p>page"));
+    assert_eq!(
+        page.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(page.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(page.header("cache-control"), Some("no-cache"));
+    let tag = format!(
+        "if-none-match: \"x\", W/{}\r\n",
+        page.header("etag").unwrap()
+    );
+    let same = server.send("GET /", &tag, "");
+    assert_eq!((same.status, same.body.as_str()), (304, ""));
+
+    let script = server.get("/_app/main-123.js");
+    assert_eq!(
+        script.header("content-type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert!(
+        script
+            .header("cache-control")
+            .unwrap()
+            .contains("immutable")
+    );
+    assert_eq!(server.get("/docs/").body, "<p>docs");
+    assert_eq!(server.get("/a%20b.txt?x=1").body, "text");
+
+    let head = server.send("HEAD /", "", "");
+    assert_eq!((head.status, head.body.as_str()), (200, ""));
+    assert_eq!(head.header("content-length"), Some("7"));
+    let post = server.send("POST /", "", "");
+    assert_eq!(
+        (post.status, post.header("allow")),
+        (405, Some("GET, HEAD"))
+    );
+
+    // Views inside the front end get its page. Missing files do not.
+    let html = "accept: text/html,*/*\r\n";
+    assert_eq!(server.send("GET /orders/5", html, "").body, "<p>page");
+    assert_eq!(server.send("GET /_app/old.js", html, "").status, 404);
+    for path in [
+        "/missing.js",
+        "/../server/app.js",
+        "/%2e%2e/server/app.js",
+        "/..%2fserver%2fapp.js",
+        "/_app/main-123.js.map",
+        "/%ff",
+        "//index.html",
+    ] {
+        assert_eq!(server.get(path).status, 404, "{path}");
+    }
+}
+
+#[test]
+fn runs_endpoints() {
+    let server = Server::start(
+        &app(&[
+            ("echo", "return input;"),
+            ("count", "return [++count, started];"),
+            ("random", "return Math.random();"),
+            ("nothing", ""),
+            (
+                "deep",
+                "let a = []; for (let i = 0; i < 2000; i++) a = [a]; return a;",
+            ),
+            ("large", "return 'x'.repeat(9e6);"),
+            ("wait", "await sleep(300); return 1;"),
+        ]),
+        &["--workers", "1"],
+    );
+    let echo = server.call("echo", r#"{"a":[1,"é\u0000"]}"#);
+    assert_eq!(
+        (echo.status, echo.body.as_str()),
+        (200, r#"{"a":[1,"é\u0000"]}"#)
+    );
+    assert_eq!(echo.header("cache-control"), Some("no-store"));
+    assert_eq!(server.call("echo", "").body, "null");
+    assert_eq!(server.call("nothing", "").body, "null");
+
+    // Every call starts from the loaded app, and nothing is left of the last.
+    let first = server.call("count", "").body;
+    assert!(first.starts_with("[1,"), "{first}");
+    assert_eq!(server.call("count", "").body, first);
+    assert_ne!(
+        server.call("random", "").body,
+        server.call("random", "").body
+    );
+
+    let deep = server.call("deep", "");
+    assert_eq!((deep.status, deep.body.len()), (200, 4002));
+    assert_eq!(server.call("large", "").status, 500);
+    server.expect_log("large failed: the result is larger than 8 MB");
+
+    // Calls in one worker run side by side.
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        for _ in 0..10 {
+            scope.spawn(|| assert_eq!(server.call("wait", "").body, "1"));
+        }
+    });
+    assert!(
+        start.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        start.elapsed()
+    );
+
+    let json = "content-type: application/json\r\n";
+    assert_eq!(server.call("echo", "{").status, 400);
+    assert_eq!(server.call("echo", "1 2").status, 400);
+    assert_eq!(server.send("POST /api/echo", "", "{}").status, 415);
+    let text = "content-type: text/plain\r\n";
+    assert_eq!(server.send("POST /api/echo", text, "{}").status, 415);
+    let get = server.get("/api/echo");
+    assert_eq!((get.status, get.header("allow")), (405, Some("POST")));
+    assert_eq!(server.send("POST /api/other", json, "{}").status, 404);
+    let long = format!("\"{}\"", "x".repeat(1024 * 1024));
+    assert_eq!(server.call("echo", &long).status, 413);
+}
+
+#[test]
+fn errors_stay_in_the_log_and_name_the_source() {
+    let project = TempDir::new().unwrap();
+    let write = |name: &str, text: &str| {
+        let file = project.path().join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write(
+        "app.config.ts",
+        "export default { name: 'a', version: '1' };",
+    );
+    write(
+        "lib/check.ts",
+        "type Unused = {\n  a: 1;\n};\nexport function check(x: string): void {\n  throw new Error(`secret ${x}`);\n}\n",
+    );
+    write(
+        "endpoints/a.ts",
+        "import { check } from '../lib/check';\n\nexport default {\n  name: 'a', path: '/api/a', access: 'public',\n  handler({ input, log }: any) {\n    log('one\\ntwo \\u001b[31m');\n    check(input);\n  },\n};\n",
+    );
+    let files = build(project.path());
+    let server = Server::start(&files, &[]);
+    let answer = server.call("a", "\"\\u001b[2J\"");
+    assert_eq!(answer.status, 500);
+    assert!(!answer.body.contains("secret"), "{}", answer.body);
+    server.expect_log("a: one\n    two \\u{1b}[31m\n");
+    server.expect_log("a failed: Error: secret \\u{1b}[2J\n");
+    server.expect_log("lib/check.ts:5:9");
+    server.expect_log("endpoints/a.ts:7:5");
+    assert!(!server.log.lock().unwrap().contains("host:setup"));
+}
+
+fn build(project: &Path) -> Files {
+    let tokio = tokio::runtime::Runtime::new().unwrap();
+    tokio
+        .block_on(app_build::server(project, Mode::Production))
+        .unwrap()
+}
+
+#[test]
+fn misbehaving_endpoints_do_not_hurt_others() {
+    let server = Server::start(
+        &app(&[
+            ("ok", "return 1;"),
+            ("loop", "while (true) {}"),
+            ("memory", "const a = []; while (true) a.push({ a });"),
+            // V8 cannot interrupt this one.
+            (
+                "stuck",
+                "return Array.prototype.includes.call({ length: 2 ** 53 - 1 }, 1);",
+            ),
+        ]),
+        &["--workers", "2"],
+    );
+    std::thread::scope(|scope| {
+        let looped = scope.spawn(|| server.call("loop", ""));
+        let memory = scope.spawn(|| server.call("memory", ""));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            assert_eq!(server.call("ok", "").body, "1");
+        }
+        assert_eq!(looped.join().unwrap().status, 504);
+        assert_eq!(memory.join().unwrap().status, 500);
+    });
+    server.expect_log("loop was stopped: it took too long");
+    server.expect_log("memory was stopped: it used too much memory");
+
+    let start = Instant::now();
+    let stuck = server.call("stuck", "");
+    assert_eq!(
+        (stuck.status, stuck.header("retry-after")),
+        (503, Some("1"))
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(7),
+        "{:?}",
+        start.elapsed()
+    );
+    server.expect_log("a worker was replaced: a call could not be stopped in time");
+    for _ in 0..50 {
+        assert_eq!(server.call("ok", "").body, "1");
+    }
+}
+
+#[test]
+fn finishes_running_requests_before_stopping() {
+    let mut server = Server::start(&app(&[("wait", "await sleep(1000); return 1;")]), &[]);
+    let id = server.child.id().to_string();
+    let answer = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| server.call("wait", ""));
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(
+            Command::new("kill")
+                .args(["-INT", &id])
+                .status()
+                .unwrap()
+                .success()
+        );
+        waiting.join().unwrap()
+    });
+    assert_eq!((answer.status, answer.body.as_str()), (200, "1"));
+    assert!(server.child.wait().unwrap().success());
+    assert_eq!(*server.log.lock().unwrap(), "");
+}
+
+/// What the program prints when it cannot start.
+fn refusal(files: &Files) -> String {
+    let bundle = save(files);
+    let output: Output = Command::new(RUNTIME)
+        .args(["serve", "--port", "0"])
+        .arg(bundle.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty(), "{output:?}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn refuses_to_start_without_a_working_app() {
+    assert!(refusal(&Files::new()).contains("no server code"));
+    let error = refusal(&module("\nthrow new Error('top');"));
+    assert!(
+        error.contains("the app did not load: Error: top"),
+        "{error}"
+    );
+    assert!(error.contains("app.js:2:7"), "{error}");
+    let error = refusal(&module(
+        "export default { config: {}, endpoints: [['a.ts', {}]] };",
+    ));
+    assert!(error.contains("app.config.ts: \"name\" must be"), "{error}");
+    assert!(error.contains("a.ts: \"access\" must be"), "{error}");
+    let error = refusal(&module("while (true) {}"));
+    assert!(error.contains("did not load within"), "{error}");
+}
+
+#[test]
+fn describes_an_app() {
+    let bundle = save(&app(&[("a", "")]));
+    Bundle::open(&std::fs::read(bundle.path()).unwrap()).unwrap();
+    let output = Command::new(RUNTIME)
+        .arg("describe")
+        .arg(bundle.path())
+        .output()
+        .unwrap();
+    let app: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(app["endpoints"][0]["path"], "/api/a");
+}

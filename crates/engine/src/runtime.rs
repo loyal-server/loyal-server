@@ -1,0 +1,180 @@
+//! A fresh copy of a loaded app, with limits.
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Instant;
+
+use deno_core::{JsRuntime, PollEventLoopOptions, RuntimeOptions, scope, v8};
+
+pub use crate::host::Logs;
+use crate::host::{self, NoImports, SharedLogs};
+use crate::snapshot::{ALLOWED_GLOBALS, HELD, call, get, items};
+use crate::watchdog::Watchdog;
+use crate::{AppError, Failure, Limits, MB, buffers};
+
+/// Extra heap allowed once a runtime is being stopped. It must fit the largest
+/// single string or array V8 can create, because V8 aborts the whole process
+/// when one allocation does not fit.
+const UNWIND_ROOM: usize = 4096 * MB;
+
+/// Why a runtime was told to stop. The first reason wins.
+#[derive(Default)]
+pub(crate) struct StopReason(AtomicU8);
+
+impl StopReason {
+    pub const TIME: u8 = 1;
+    pub const MEMORY: u8 = 2;
+
+    pub fn set(&self, reason: u8) {
+        let _ = (self.0).compare_exchange(0, reason, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn failure(&self) -> Option<Failure> {
+        match self.0.load(Ordering::SeqCst) {
+            Self::TIME => Some(Failure::Time),
+            Self::MEMORY => Some(Failure::Memory),
+            _ => None,
+        }
+    }
+}
+
+/// Must be used inside a Tokio runtime, and by one thread. A thread can have one
+/// at a time.
+pub struct Runtime {
+    runtime: JsRuntime,
+    app: v8::Global<v8::Value>,
+    invoke: v8::Global<v8::Function>,
+    logs: SharedLogs,
+    limits: Limits,
+    isolate: v8::IsolateHandle,
+    stop: Arc<StopReason>,
+}
+
+impl Runtime {
+    pub fn start(snapshot: &'static [u8], limits: Limits) -> Result<Self, Failure> {
+        let params = v8::CreateParams::default()
+            .heap_limits(0, limits.heap)
+            .array_buffer_allocator(buffers::allocator(limits.buffers))
+            .allow_atomics_wait(false);
+        let mut runtime = JsRuntime::new(RuntimeOptions {
+            module_loader: Some(Rc::new(NoImports)),
+            extensions: vec![host::extension()],
+            startup_snapshot: Some(snapshot),
+            create_params: Some(params),
+            ..Default::default()
+        });
+        let stop = Arc::new(StopReason::default());
+        let isolate = runtime.v8_isolate().thread_safe_handle();
+        {
+            let (stop, isolate) = (stop.clone(), isolate.clone());
+            runtime.add_near_heap_limit_callback(move |current, _| {
+                stop.set(StopReason::MEMORY);
+                isolate.terminate_execution();
+                current + UNWIND_ROOM
+            });
+        }
+        let logs = SharedLogs::default();
+        runtime.op_state().borrow_mut().put(logs.clone());
+        let (app, invoke) = unpack(&mut runtime).map_err(Failure::App)?;
+        Ok(Self {
+            runtime,
+            app,
+            invoke,
+            logs,
+            limits,
+            isolate,
+            stop,
+        })
+    }
+
+    /// Calls the handler of one endpoint with JSON, and returns its JSON result.
+    ///
+    /// Consumes the runtime, so that nothing one request leaves behind can reach
+    /// the next.
+    pub async fn call(mut self, endpoint: u32, input: &str) -> (Result<String, Failure>, Logs) {
+        let deadline = Instant::now() + self.limits.time;
+        // The watchdog stops code that never yields. The timeout stops code
+        // that yields but never finishes.
+        let armed = Watchdog::global().arm(deadline, self.isolate.clone(), self.stop.clone());
+        let result = tokio::time::timeout_at(deadline.into(), self.run(endpoint, input)).await;
+        drop(armed);
+        if result.is_err() {
+            self.stop.set(StopReason::TIME);
+        }
+        // A stop can also make the call end with an error of its own.
+        let result = match (self.stop.failure(), result) {
+            (Some(failure), _) => Err(failure),
+            (None, Ok(result)) => result.map_err(Failure::App),
+            (None, Err(_)) => Err(Failure::Time),
+        };
+        (result, self.logs.take())
+    }
+
+    async fn run(&mut self, endpoint: u32, input: &str) -> Result<String, AppError> {
+        let arguments = {
+            scope!(scope, &mut self.runtime);
+            let index = v8::Integer::new_from_unsigned(scope, endpoint);
+            let input = v8::String::new(scope, input).ok_or("the input is too large")?;
+            [
+                self.app.clone(),
+                v8::Global::new(scope, v8::Local::<v8::Value>::from(index)),
+                v8::Global::new(scope, v8::Local::<v8::Value>::from(input)),
+            ]
+        };
+        let call = self.runtime.call_with_args(&self.invoke, &arguments);
+        let output = self
+            .runtime
+            .with_event_loop_promise(call, PollEventLoopOptions::default())
+            .await?;
+        scope!(scope, &mut self.runtime);
+        Ok(v8::Local::new(scope, output).to_rust_string_lossy(scope))
+    }
+}
+
+type App = (v8::Global<v8::Value>, v8::Global<v8::Function>);
+
+/// Takes back what the snapshot holds, and leaves only what app code may see.
+fn unpack(runtime: &mut JsRuntime) -> Result<App, AppError> {
+    let held = get(runtime, HELD)?;
+    let [app, put_back, invoke] = items(runtime, &held)?;
+    let invoke = {
+        scope!(scope, runtime);
+        let context = scope.get_current_context();
+        context.set_allow_generation_from_strings(false);
+        let invoke = v8::Local::new(scope, invoke).try_cast::<v8::Function>();
+        v8::Global::new(scope, invoke.map_err(|_| "incomplete snapshot")?)
+    };
+    // What we left there, and what V8 added. The app's own come back after.
+    let allowed: Vec<String> = serde_json::from_str(ALLOWED_GLOBALS).expect("is a list of names");
+    let mut extra = global_names(runtime)?;
+    extra.retain(|name| !allowed.contains(name));
+    for name in extra {
+        scope!(scope, runtime);
+        let key = v8::String::new(scope, &name).expect("is short");
+        let global = scope.get_current_context().global(scope);
+        if global.delete(scope, key.into()) != Some(true) {
+            return Err(format!("cannot remove the global \"{name}\"")
+                .as_str()
+                .into());
+        }
+    }
+    call(runtime, &put_back, None)?;
+    Ok((app, invoke))
+}
+
+fn global_names(runtime: &mut JsRuntime) -> Result<Vec<String>, AppError> {
+    scope!(scope, runtime);
+    let global = scope.get_current_context().global(scope);
+    let options = v8::GetPropertyNamesArgsBuilder::new()
+        .mode(v8::KeyCollectionMode::OwnOnly)
+        .property_filter(v8::PropertyFilter::ALL_PROPERTIES | v8::PropertyFilter::SKIP_SYMBOLS)
+        .key_conversion(v8::KeyConversionMode::ConvertToString)
+        .build();
+    let keys = global
+        .get_own_property_names(scope, options)
+        .ok_or("unreadable global object")?;
+    Ok((0..keys.length())
+        .filter_map(|i| Some(keys.get_index(scope, i)?.to_rust_string_lossy(scope)))
+        .collect())
+}

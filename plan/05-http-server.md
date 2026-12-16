@@ -10,6 +10,10 @@
 - Security defaults: body limits, timeouts, rate limits, CSRF protection, strict security headers.
 - Health and readiness checks, and graceful shutdown.
 
+## Already built
+
+Phase 03 step 2 built the worker pool, loading at startup, replacing workers, the queue, static files with cache headers, body limits and graceful shutdown. Still missing: precompression, range requests, limits per endpoint, rate limits, limits on slow or idle connections, security headers beyond `nosniff`, and checks of the `Host` and `Origin` headers.
+
 ## Approach
 
 - Use an established Rust HTTP stack rather than writing one.

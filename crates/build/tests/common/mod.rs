@@ -1,10 +1,16 @@
 //! Small projects written to a temporary folder, with made-up packages.
 #![allow(dead_code, reason = "each test binary uses part of this")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use app_build::{Files, Mode, build};
+use app_build::{Files, Mode, Problems};
+
+pub async fn build(project: &Path, mode: Mode) -> Result<Files, Problems> {
+    let mut files = app_build::server(project, mode).await?;
+    files.extend(app_build::client(project, mode).await?);
+    Ok(files)
+}
 
 pub struct Project(pub PathBuf);
 

@@ -12,4 +12,7 @@ workspace = true
 app-build.workspace = true
 app-bundle.workspace = true
 clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

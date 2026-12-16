@@ -65,6 +65,8 @@ Vue, Svelte and Tailwind need compilers that run on Node. These projects name th
 client: { command: "npm run build", output: "client/dist" },
 ```
 
+The command runs in the project's folder. Everything in the output folder becomes public, except source maps and files whose names start with a dot. It must be inside the project and contain `index.html`. We cannot check this front end for imports of server code.
+
 ### Rules for front ends
 
 - `client/index.html` is the start. The scripts, style sheets and images it names are built, and their links replaced.
@@ -78,6 +80,8 @@ client: { command: "npm run build", output: "client/dist" },
 - Missing imports are errors.
 - Source maps are stored in the bundle for readable errors, and never served to browsers.
 - The same source, packages and CLI version give the same bundle.
+- The runtime refuses config and endpoint fields it does not know. Ignoring one could mean ignoring a rule the developer relies on.
+- `access` is required, so nothing becomes public by accident. Until phase 07 adds users, the only accepted value is `"public"`.
 
 ### Attaching
 
@@ -96,6 +100,7 @@ Product code starts in a new Cargo workspace at the top of the repository. It do
 | `build` | Rolldown, Lightning CSS and the rules above |
 | `cli` | The commands |
 | `engine` | All use of `deno_core` (risk 1) |
+| `sandbox` | Starts worker processes and locks them down |
 | `runtime` | The server process and its workers |
 
 ## Steps
@@ -103,9 +108,9 @@ Product code starts in a new Cargo workspace at the top of the repository. It do
 Each ends with something that runs:
 
 1. **Workspace, bundle format and bundler.** `build` writes `dist/app.bundle`. CI runs the tests on macOS and Linux. *Built 2026-12-15. Tested on macOS and Linux arm64; CI has not run yet, because the repository is not on GitHub.*
-2. **Engine and runtime.** Also the first step that can read `app.config.ts`, so front ends with their own build command start here. The runtime serves a bundle's static files, and runs its endpoints in locked-down workers. Only as much HTTP as `dev` needs; phase 05 does the rest.
+2. **Engine and runtime.** Also the first step that can read `app.config.ts`, so front ends with their own build command start here. The runtime serves a bundle's static files, and runs its endpoints in locked-down workers. Only as much HTTP as `dev` needs; phase 05 does the rest. *Built 2026-12-15. Tested on macOS and Linux arm64.*
 3. **Executables.** `build --target` attaches the app.
-4. **`dev`.** Watching, reloading and errors in the browser.
+4. **`dev`.** Watching, reloading and errors in the browser. It must check the `Host` header, or any website could reach the dev server through its own domain name.
 5. **`check`, `test` and `new`.** Type checking, a basic test runner and the template. Access rules, databases and test users arrive with phases 04, 06 and 07.
 
 ## Done when
