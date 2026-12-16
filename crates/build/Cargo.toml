@@ -12,8 +12,11 @@ workspace = true
 # may use them.
 [dependencies]
 app-bundle.workspace = true
+brotli = "9"
+flate2 = "1"
 lightningcss = { version = "=1.0.0-alpha.72", default-features = false, features = ["bundler"] }
 lol_html = "3"
+mime_guess = { version = "2", default-features = false }
 oxc_resolver = "11"
 rolldown = "=1.5.0"
 rolldown_common = "=1.5.0"

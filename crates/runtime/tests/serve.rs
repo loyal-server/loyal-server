@@ -1256,3 +1256,69 @@ fn each_client_has_its_own_limit() {
     assert_eq!(statuses(&server, &from("1.1.1.1, 10.0.0.5")), limited);
     assert_eq!(statuses(&server, &from("1.1.1.2, 10.0.0.5")), limited);
 }
+
+#[test]
+fn sends_packed_files_and_parts() {
+    let mut files = app(&[]);
+    for (path, text) in [
+        ("client/index.html", "0123456789"),
+        ("client-br/index.html", "brotli"),
+        ("client-gz/index.html", "gzip"),
+        ("client/a.mp4", "0123456789"),
+    ] {
+        files.insert(path.into(), text.into());
+    }
+    let server = Server::start(&files, &[]);
+    let get = |headers: &str| server.send("GET /", headers, "");
+    let tag = |answer: &Answer| answer.header("etag").unwrap().to_string();
+
+    let plain = get("");
+    assert_eq!(plain.body, "0123456789");
+    assert_eq!(plain.header("vary"), Some("accept-encoding"));
+    assert_eq!(plain.header("content-encoding"), None);
+    let brotli = get("accept-encoding: gzip, deflate, br\r\n");
+    assert_eq!(brotli.body, "brotli");
+    assert_eq!(brotli.header("content-encoding"), Some("br"));
+    assert_eq!(brotli.header("vary"), Some("accept-encoding"));
+    assert_eq!(
+        brotli.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    let gzip = get("accept-encoding: gzip\r\n");
+    assert_eq!(gzip.body, "gzip");
+    assert!(tag(&plain) != tag(&brotli) && tag(&brotli) != tag(&gzip));
+    let known = format!("accept-encoding: br\r\nif-none-match: {}\r\n", tag(&brotli));
+    assert_eq!(get(&known).status, 304);
+    let other = format!("if-none-match: {}\r\n", tag(&brotli));
+    assert_eq!(get(&other).body, "0123456789");
+    assert_eq!(server.get("/a.mp4").header("vary"), None);
+    assert_eq!(server.get("/a.mp4").header("accept-ranges"), Some("bytes"));
+    for path in ["/client-br/index.html", "/../client-br/index.html"] {
+        assert_eq!(server.get(path).status, 404);
+    }
+
+    // As Safari asks before it plays a video.
+    let part = server.send("GET /a.mp4", "range: bytes=0-1\r\n", "");
+    assert_eq!((part.status, part.body.as_str()), (206, "01"));
+    assert_eq!(part.header("content-range"), Some("bytes 0-1/10"));
+    assert_eq!(part.header("content-length"), Some("2"));
+    let outside = server.send("GET /a.mp4", "range: bytes=10-\r\n", "");
+    assert_eq!((outside.status, outside.body.as_str()), (416, ""));
+    assert_eq!(outside.header("content-range"), Some("bytes */10"));
+    let head = server.send("HEAD /a.mp4", "range: bytes=0-1\r\n", "");
+    assert_eq!(
+        (head.status, head.header("content-length")),
+        (200, Some("10"))
+    );
+    // Parts are of the file itself, and only while it is the same.
+    let rest = "accept-encoding: br\r\nrange: bytes=8-\r\n";
+    assert_eq!(get(rest).body, "89");
+    let same = format!("{rest}if-range: {}\r\n", tag(&plain));
+    assert_eq!((get(&same).status, get(&same).body.as_str()), (206, "89"));
+    let changed = format!("{rest}if-range: {}\r\n", tag(&brotli));
+    let all = get(&changed);
+    assert_eq!((all.status, all.body.as_str()), (200, "0123456789"));
+    let known = format!("{rest}if-none-match: {}\r\n", tag(&plain));
+    let known = get(&known);
+    assert_eq!((known.status, known.header("content-range")), (304, None));
+}

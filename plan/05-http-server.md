@@ -92,9 +92,10 @@ The server keeps up to 10,000 lines or 16 MB for a reader that is slow, then dro
 
 ### Static files
 
-- `build` compresses text files with Brotli and gzip, where that makes them smaller. Nothing is compressed while serving.
+- `build` compresses text, scripts, JSON, SVG, WASM and uncompressed fonts with Brotli and gzip, where that makes them smaller. Nothing is compressed while serving. The executable holds all three forms.
+- `dev` does not compress, since nothing is gained on one computer.
 - Answers of endpoints are not compressed, because their size could then reveal secrets in them.
-- Range requests work, which Safari needs for video.
+- Range requests work, which Safari needs for video, and downloads can be resumed. Parts are always of the uncompressed file. A request for several parts at once gets the whole file, which the standard allows: otherwise a small request could ask for a huge answer.
 
 ### Public environment values
 
@@ -117,8 +118,8 @@ Each ends with something that runs:
 1. **Who may ask.** `PUBLIC_URL`, checks of host and origin, security headers, and `browser` in the config. *Built 2026-12-16. Tested on macOS, also in Chrome, and on Linux arm64. Not tried with a real Vue or Svelte project.*
 2. **Connections.** Time limits and the most that can be open, with tests for slow clients. Also, the server must go on when nobody reads its log any more: printing to a closed log now stops the task that does it, which can be one that runs workers. *Built 2026-12-16. Tested on macOS and Linux arm64, with a finished app on macOS: 200 connections that never finish their request are closed after 10 s, while others get answers at once. Static files stay at 130,000 requests/s.*
 3. **Rate limits** and trusted proxies. *Built 2026-12-16. Tested on macOS and Linux arm64, and with the example app behind Caddy 2.6 and nginx 1.24 with HTTPS.*
-4. **Static files.** Compression and range requests.
-5. **Public environment values and health.**
+4. **Static files.** Compression and range requests. *Built 2026-12-16. Tested on macOS and Linux arm64, and with curl and the media player that Safari uses. Not tried in Safari itself.*
+5. **Public environment values and health.** The values change the page when the server starts, so its compressed copies have to be made again then.
 6. **Benchmarks in CI**, with targets from spike C.
 
 ## Done when

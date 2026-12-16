@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use app_build::{Files, Mode, Need, Problems};
-use app_bundle::{ABOUT, About, Bundle};
+use app_bundle::{ABOUT, About, Bundle, CLIENT, CLIENT_BROTLI, CLIENT_GZIP};
 use app_executable::Target;
 use clap::{Parser, Subcommand};
 
@@ -200,11 +200,19 @@ async fn build(project: &Path, mut targets: Vec<Target>) -> Result<()> {
         version: app.version.clone(),
     };
     files.insert(ABOUT.into(), serde_json::to_vec(&about)?);
+    app_build::compress(&mut files);
     let bundle = app_bundle::pack(&files)?;
     let id = Bundle::open(bundle.clone())?.id()[..12].to_string();
 
     for (path, bytes) in &files {
-        println!("  {path:<44} {:>10}", size(bytes.len()));
+        if path.starts_with(CLIENT_BROTLI) || path.starts_with(CLIENT_GZIP) {
+            continue;
+        }
+        let packed = path.strip_prefix(CLIENT);
+        let packed = packed.and_then(|name| files.get(&format!("{CLIENT_BROTLI}{name}")));
+        let packed = packed.map(|bytes| format!("  {:>10} compressed", size(bytes.len())));
+        let (length, packed) = (size(bytes.len()), packed.unwrap_or_default());
+        println!("  {path:<44} {length:>10}{packed}");
     }
     println!();
     println!("{app}\n");

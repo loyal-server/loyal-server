@@ -281,7 +281,7 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return wrong_method("GET, HEAD");
     }
-    site::respond(&server.site, &file, headers)
+    site::respond(&server.site, &file, request.method(), headers)
 }
 
 fn wrong_method(allowed: &str) -> Response<Body> {

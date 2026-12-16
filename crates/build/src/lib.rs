@@ -7,12 +7,14 @@
 mod assets;
 mod bundler;
 mod client;
+mod compress;
 mod folder;
 mod html;
 mod own_client;
 mod server;
 mod styles;
 
+pub use compress::compress;
 pub use html::{Need, needs};
 
 use std::collections::BTreeMap;

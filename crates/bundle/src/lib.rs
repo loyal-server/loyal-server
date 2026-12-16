@@ -27,6 +27,10 @@ pub const SERVER_MAP: &str = "server/app.js.map";
 pub const CLIENT: &str = "client/";
 /// Source maps of client scripts. Never served.
 pub const CLIENT_MAPS: &str = "client-maps/";
+/// Copies of files under [`CLIENT`], packed with Brotli and gzip, where that makes
+/// them smaller.
+pub const CLIENT_BROTLI: &str = "client-br/";
+pub const CLIENT_GZIP: &str = "client-gz/";
 /// Public files whose names contain a hash of their content, so browsers may
 /// keep them forever.
 pub const CLIENT_HASHED: &str = "client/_app/";

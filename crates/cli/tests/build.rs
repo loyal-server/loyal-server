@@ -109,6 +109,11 @@ fn builds_the_example_into_one_program() {
         assert!(bundle.get(&path).unwrap().is_some(), "{path}");
     }
 
+    for folder in ["client-br", "client-gz"] {
+        let packed = bundle.get(&format!("{folder}/index.html")).unwrap();
+        assert!(packed.unwrap().len() < page.len(), "{folder}");
+    }
+
     let version = String::from_utf8(run(&path, &["--version"]).stdout).unwrap();
     let expected = format!("content {})", &bundle.id()[..12]);
     assert!(version.starts_with("orders 0.1.0 (runtime "), "{version}");
