@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "preserve",
+    "moduleDetection": "force",
+    "strict": true,
+    "allowJs": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": [],
+    "lib": ["esnext"]
+  },
+  "include": ["../**/*", "./script-server.d.ts", "./server.d.ts"],
+  "exclude": ["../client", "../dist", "../**/node_modules"]
+}

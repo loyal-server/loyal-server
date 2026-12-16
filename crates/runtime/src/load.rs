@@ -12,7 +12,6 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
 use crate::Result;
-use crate::app::App;
 use crate::positions::Positions;
 use crate::text::printable;
 use crate::wire::{self, LoadResult};
@@ -22,7 +21,8 @@ const LOAD_TIME: Duration = Duration::from_secs(20);
 const MAX_SNAPSHOT: u64 = 512 * 1024 * 1024;
 
 pub struct Loaded {
-    pub app: App,
+    /// What the module declares, as JSON. Must be checked, since app code made it.
+    pub description: String,
     /// The loaded app as a V8 snapshot, in a file without a name.
     pub snapshot: File,
 }
@@ -111,7 +111,7 @@ pub async fn load(bundle: &Bundle) -> Result<Loaded> {
         return Err("the app did not load completely, or is too large".into());
     }
     Ok(Loaded {
-        app: App::parse(&description)?,
+        description,
         snapshot: nameless(&snapshot).map_err(failed)?,
     })
 }

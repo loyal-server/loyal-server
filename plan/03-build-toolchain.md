@@ -93,6 +93,21 @@ The command runs in the project's folder. Everything in the output folder become
 - The runtime refuses config and endpoint fields it does not know. Ignoring one could mean ignoring a rule the developer relies on.
 - `access` is required, so nothing becomes public by accident. Until phase 07 adds users, the only accepted value is `"public"`.
 
+### Type checking
+
+- TypeScript 7's compiler is a native program. The CLI downloads it from the npm registry when first needed and compares it with a checksum built into the CLI.
+- Every command writes `.script-server/` into the project. It holds the types of `script-server` and the compiler settings, and git ignores it. The project's own `tsconfig.json` files extend those settings, so editors show the same errors as `check`.
+- There are two sets of settings. Front ends have the browser's types. Endpoints and tests have only the language itself, so `document`, `setTimeout` or `fetch` in an endpoint is a type error.
+- `build` refuses type errors. `dev` only reports them, after the app has been updated.
+- A front end with its own build is not checked, since its files may need other tools.
+
+### Tests
+
+- Tests are files named like `orders.test.ts`, anywhere outside `client/`. They import `test` and `expect` from `script-server/test`.
+- They run as app code in a locked-down worker of their own. Each test starts from a fresh copy and may take 30 seconds.
+- `app.call(name, input)` goes through the real HTTP routes to the app's own workers, so limits and access rules are the real ones.
+- For this, a worker can ask the server for something during a call. The server decides for each program whether that is allowed, and treats every request as hostile. Finished apps allow none yet. `db` and `fetch` will use the same way.
+
 ### Attaching
 
 - `libsui`, as tested in spike E. The CLI refuses apps over 2 GB and runtimes that already have an app.
@@ -125,8 +140,8 @@ Each ends with something that runs:
 1. **Workspace, bundle format and bundler.** `build` writes `dist/app.bundle`. CI runs the tests on macOS and Linux. *Built 2026-12-15. Tested on macOS and Linux arm64; CI has not run yet, because the repository is not on GitHub.*
 2. **Engine and runtime.** Also the first step that can read `app.config.ts`, so front ends with their own build command start here. The runtime serves a bundle's static files, and runs its endpoints in locked-down workers. Only as much HTTP as `dev` needs; phase 05 does the rest. *Built 2026-12-15. Tested on macOS and Linux arm64.*
 3. **Executables.** `build --target` attaches the app. Runtimes are files next to the CLI, such as `script-server-runtime-linux-x64`. Downloading them starts with the first release, in phase 11. *Built 2026-12-15. macOS and Linux arm64 each built a program for the other, with identical bytes. Linux x64 is untested.*
-4. **`dev`.** Watching, reloading and errors in the browser. *Built 2026-12-15. Tested on macOS, also in Chrome, and on Linux arm64.* Checking types in the background comes with `check` in step 5.
-5. **`check`, `test` and `new`.** Type checking, a basic test runner and the template. Access rules, databases and test users arrive with phases 04, 06 and 07.
+4. **`dev`.** Watching, reloading and errors in the browser. *Built 2026-12-15. Tested on macOS, also in Chrome, and on Linux arm64.* Type errors appear in the terminal only.
+5. **`check`, `test` and `new`.** Type checking, a basic test runner and the template. Access rules, databases and test users arrive with phases 04, 06 and 07. *Built 2026-12-15. Tested on macOS and Linux arm64.*
 
 ## Done when
 

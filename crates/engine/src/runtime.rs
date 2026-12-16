@@ -3,12 +3,12 @@
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use deno_core::{JsRuntime, PollEventLoopOptions, RuntimeOptions, scope, v8};
+use tokio::sync::mpsc;
 
-pub use crate::host::Logs;
-use crate::host::{self, NoImports, SharedLogs};
+use crate::host::{self, Logs, NoImports, Request, Requests, SharedLogs};
 use crate::snapshot::{ALLOWED_GLOBALS, HELD, call, get, items};
 use crate::watchdog::Watchdog;
 use crate::{AppError, Failure, Limits, MB, buffers};
@@ -47,6 +47,7 @@ pub struct Runtime {
     invoke: v8::Global<v8::Function>,
     logs: SharedLogs,
     limits: Limits,
+    requests: bool,
     isolate: v8::IsolateHandle,
     stop: Arc<StopReason>,
 }
@@ -83,9 +84,24 @@ impl Runtime {
             invoke,
             logs,
             limits,
+            requests: false,
             isolate,
             stop,
         })
+    }
+
+    /// Replaces the time limit.
+    pub fn with_time(mut self, time: Duration) -> Self {
+        self.limits.time = time;
+        self
+    }
+
+    /// Gives the handler a function to ask the server for something.
+    pub fn with_requests(mut self, server: mpsc::UnboundedSender<Request>) -> Self {
+        let requests = Requests { server, waiting: 0 };
+        self.runtime.op_state().borrow_mut().put(requests);
+        self.requests = true;
+        self
     }
 
     /// Calls the handler of one endpoint with JSON, and returns its JSON result.
@@ -116,10 +132,12 @@ impl Runtime {
             scope!(scope, &mut self.runtime);
             let index = v8::Integer::new_from_unsigned(scope, endpoint);
             let input = v8::String::new(scope, input).ok_or("the input is too large")?;
+            let requests = v8::Boolean::new(scope, self.requests);
             [
                 self.app.clone(),
                 v8::Global::new(scope, v8::Local::<v8::Value>::from(index)),
                 v8::Global::new(scope, v8::Local::<v8::Value>::from(input)),
+                v8::Global::new(scope, v8::Local::<v8::Value>::from(requests)),
             ]
         };
         let call = self.runtime.call_with_args(&self.invoke, &arguments);

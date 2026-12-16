@@ -1,5 +1,7 @@
 mod dev;
+mod project;
 mod runtime;
+mod typescript;
 mod watch;
 
 use std::fs::Permissions;
@@ -9,10 +11,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use app_build::Mode;
+use app_build::{Files, Mode, Problems};
 use app_bundle::{ABOUT, About, Bundle};
 use app_executable::Target;
 use clap::{Parser, Subcommand};
+
+use crate::runtime::App;
 
 /// Builds an app server from a folder of JavaScript or TypeScript.
 #[derive(Parser)]
@@ -24,6 +28,11 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Create a project in a new folder
+    New {
+        /// The folder, which also names the app
+        project: PathBuf,
+    },
     /// Run a project on this computer, and update it on every save
     Dev {
         /// The project's folder
@@ -32,7 +41,19 @@ enum Command {
         #[arg(long, default_value_t = 3000)]
         port: u16,
     },
-    /// Build a project into one executable, in dist/
+    /// Look for mistakes: types, config, endpoints and packages
+    Check {
+        /// The project's folder
+        #[arg(default_value = ".")]
+        project: PathBuf,
+    },
+    /// Run the tests of a project, in files named like tests/orders.test.ts
+    Test {
+        /// The project's folder
+        #[arg(default_value = ".")]
+        project: PathBuf,
+    },
+    /// Check a project and build it into one executable, in dist/
     Build {
         /// The project's folder
         #[arg(default_value = ".")]
@@ -44,14 +65,12 @@ enum Command {
     },
 }
 
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    let result = match Args::parse().command {
-        Command::Build { project, target } => build(&project, target).await,
-        Command::Dev { project, port } => dev::run(&project, port).await,
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
+    match run(Args::parse().command).await {
+        Ok(code) => code,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
@@ -59,18 +78,67 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn build(project: &Path, mut targets: Vec<Target>) -> Result<(), Box<dyn std::error::Error>> {
+async fn run(command: Command) -> Result<ExitCode> {
+    match command {
+        Command::New { project } => {
+            // So that `new .` is named after the folder it is in.
+            let folder = std::path::absolute(&project)?;
+            project::create(&folder)?;
+            println!("Created {}. Next:\n", project.display());
+            println!("  cd {}\n  script-server dev", project.display());
+        }
+        Command::Dev { project, port } => dev::run(&project, port).await?,
+        Command::Check { project } => {
+            let (_, app) = check(&project).await?;
+            println!("{app}\n\nno problems");
+        }
+        Command::Test { project } => return test(&project).await,
+        Command::Build { project, target } => build(&project, target).await?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Builds everything, and reports all that is wrong at once.
+async fn check(project: &Path) -> Result<(Files, App)> {
+    project::prepare(project)?;
+    let project = &project.canonicalize()?;
+    let build = async {
+        let mut files = app_build::server(project, Mode::Production).await?;
+        // Whether the front end has a build of its own is up to the app's config.
+        let app = runtime::describe(&files)?;
+        files.extend(match &app.client {
+            Some(client) => app_build::own_client(project, &client.command, &client.output)?,
+            None => app_build::client(project, Mode::Production).await?,
+        });
+        Result::Ok((files, app))
+    };
+    let built = build.await;
+    let has_own_client = built.as_ref().is_ok_and(|(_, app)| app.client.is_some());
+    let types = typescript::problems(project, has_own_client).await;
+    let types = types.map_err(|error| error.to_string())?.join("\n");
+    match built {
+        Ok(built) if types.is_empty() => Ok(built),
+        Ok(_) => Err(types.into()),
+        // TypeScript has its own words for what the bundler found.
+        Err(error) if types.is_empty() || error.is::<Problems>() => Err(error),
+        Err(error) => Err(format!("{error}\n\n{types}").into()),
+    }
+}
+
+async fn test(project: &Path) -> Result<ExitCode> {
+    project::prepare(project)?;
+    let app = app_build::server(project, Mode::Development).await?;
+    let tests = app_build::tests(project).await?;
+    let tests = tests.ok_or("there are no tests. Add one, such as tests/orders.test.ts")?;
+    runtime::test(&app, &tests)
+}
+
+async fn build(project: &Path, mut targets: Vec<Target>) -> Result<()> {
     let start = Instant::now();
     if targets.is_empty() {
         targets.push(Target::own().ok_or("apps cannot run on this system, so name a --target")?);
     }
-    let mut files = app_build::server(project, Mode::Production).await?;
-    // Whether the front end has a build of its own is up to the app's config.
-    let app = runtime::describe(&files)?;
-    files.extend(match &app.client {
-        Some(client) => app_build::own_client(project, &client.command, &client.output)?,
-        None => app_build::client(project, Mode::Production).await?,
-    });
+    let (mut files, app) = check(project).await?;
     let about = About {
         name: app.name.clone(),
         version: app.version.clone(),

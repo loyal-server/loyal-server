@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::runtime::{self, App, DEVELOPMENT};
-use crate::watch;
+use crate::{project, typescript, watch};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -119,11 +119,34 @@ impl Dev<'_> {
     }
 }
 
+/// What was said last about types, to say only what is new.
+#[derive(Default)]
+struct Types(String);
+
+impl Types {
+    async fn report(&mut self, project: &Path, has_own_client: bool) {
+        let text = match typescript::problems(project, has_own_client).await {
+            Ok(problems) if problems.is_empty() => String::new(),
+            Ok(problems) => format!("\nType errors:\n{}\n", problems.join("\n")),
+            Err(error) => format!("\nTypes are not checked: {error}\n"),
+        };
+        if text == self.0 {
+            return;
+        }
+        match text.is_empty() {
+            true => println!("No more type errors"),
+            false => eprintln!("{text}"),
+        }
+        self.0 = text;
+    }
+}
+
 /// Runs until it is interrupted.
 pub async fn run(project: &Path, port: u16) -> Result<()> {
     let project = &project
         .canonicalize()
         .map_err(|error| format!("{}: {error}", project.display()))?;
+    project::prepare(project)?;
     let (runtime, port) = Runtime::start(port).await?;
     let mut dev = Dev {
         project,
@@ -133,8 +156,10 @@ pub async fn run(project: &Path, port: u16) -> Result<()> {
     let mut files = watch::Files::read(project, None, &watch::Files::default());
     let mut reason = "started".to_string();
     let mut listed = String::new();
+    let mut types = Types::default();
     loop {
         let start = Instant::now();
+        let mut builds = false;
         match dev.update().await? {
             Ok(()) => {
                 let (_, app) = dev.server.as_ref().expect("is shown");
@@ -144,6 +169,7 @@ pub async fn run(project: &Path, port: u16) -> Result<()> {
                     listed = list;
                 }
                 println!("{reason}: ready in {} ms", start.elapsed().as_millis());
+                builds = true;
             }
             Err(problem) => {
                 let kept = match listed.is_empty() {
@@ -157,7 +183,16 @@ pub async fn run(project: &Path, port: u16) -> Result<()> {
         if let Some(output) = &output {
             files.leave_out(output);
         }
+        // Type errors do not stop the app from running, so nobody waits for this.
+        // The next save cuts it short.
+        let types = async {
+            if builds {
+                types.report(project, output.is_some()).await;
+            }
+            std::future::pending::<()>().await;
+        };
         let next = tokio::select! {
+            () = types => unreachable!("never ends"),
             next = watch::change(project, output.as_deref(), &files) => next,
             status = dev.runtime.process.wait() => {
                 return Err(format!("the development runtime ended with {}", status?).into());

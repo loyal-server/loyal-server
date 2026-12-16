@@ -1,0 +1,88 @@
+//! A loaded bundle with workers ready to run its handlers: an app's endpoints,
+//! or in development its tests.
+
+use app_bundle::Bundle;
+use serde_json::value::RawValue;
+
+use crate::load::Loaded;
+use crate::pool::{Options, Pool, Refused, Rules};
+use crate::positions::Positions;
+use crate::text::printable;
+use crate::wire::Outcome;
+use crate::{Result, load};
+
+pub struct Program {
+    positions: Positions,
+    pool: Pool,
+}
+
+/// Why a call gave no result.
+pub enum Failure {
+    Busy,
+    /// Its worker was killed or crashed.
+    Stopped,
+    Time,
+    Memory,
+    /// What app code threw, with positions in the developer's files.
+    Error(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => write!(f, "was refused: too many calls are waiting"),
+            Self::Stopped => write!(f, "was cut off: its worker was stopped during the call"),
+            Self::Time => write!(f, "was stopped: it took too long"),
+            Self::Memory => write!(f, "was stopped: it used too much memory"),
+            Self::Error(error) => write!(f, "failed: {error}"),
+        }
+    }
+}
+
+impl Program {
+    /// `check` gets what the bundle declares, as JSON, before any worker starts.
+    pub async fn start<T>(
+        bundle: &Bundle,
+        options: &Options,
+        rules: Rules,
+        check: impl FnOnce(&str) -> Result<T>,
+    ) -> Result<(T, Self)> {
+        let Loaded {
+            description,
+            snapshot,
+        } = load::load(bundle).await?;
+        let checked = check(&description)?;
+        let program = Self {
+            pool: Pool::start(snapshot, options, rules).await?,
+            positions: Positions::new(bundle),
+        };
+        Ok((checked, program))
+    }
+
+    /// Runs one handler, and prints what it logs under `name`.
+    pub async fn call(
+        &self,
+        name: &str,
+        handler: usize,
+        input: Box<RawValue>,
+    ) -> std::result::Result<Box<RawValue>, Failure> {
+        let reply = match self.pool.call(handler as u32, input).await {
+            Ok(reply) => reply,
+            Err(Refused::Busy) => return Err(Failure::Busy),
+            Err(Refused::Stopped) => return Err(Failure::Stopped),
+        };
+        let translate = |text: &str| printable(&self.positions.translate(text));
+        for line in reply.logs {
+            eprintln!("{name}: {}", translate(&line));
+        }
+        if reply.logs_dropped > 0 {
+            eprintln!("{name}: {} more log lines were dropped", reply.logs_dropped);
+        }
+        match reply.outcome {
+            Outcome::Done(output) => Ok(output),
+            Outcome::Failed(error) => Err(Failure::Error(translate(&error))),
+            Outcome::Time => Err(Failure::Time),
+            Outcome::Memory => Err(Failure::Memory),
+        }
+    }
+}

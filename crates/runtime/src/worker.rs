@@ -1,16 +1,22 @@
 //! The processes that run app code. They take what they were given, lock
 //! themselves down, and only then start V8.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
+use std::pin::pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use engine::{Failure, Limits, Runtime};
 use serde_json::value::RawValue;
+use tokio::sync::mpsc;
 
 use crate::Result;
-use crate::wire::{self, Call, FromWorker, LoadResult, MAX_OUTPUT, Outcome, Reply};
+use crate::wire::{
+    self, Call, Connection, FromWorker, LoadResult, MAX_OUTPUT, Outcome, Reply, ToWorker,
+};
 
 /// Reads the one file this process was given, then closes it. Other workers
 /// share the file, so this must not move its position.
@@ -73,28 +79,69 @@ pub fn work(given: &str) -> Result<()> {
     Ok(())
 }
 
-fn serve(snapshot: &'static [u8], mut socket: UnixStream) -> Result<()> {
+fn serve(snapshot: &'static [u8], socket: UnixStream) -> Result<()> {
     let start = || {
         Runtime::start(snapshot, Limits::default())
             .map_err(|failure| format!("cannot start the app: {failure:?}"))
     };
     event_loop()?.block_on(async {
-        let mut runtime = start()?;
         let gone = |error: std::io::Error| format!("the server is gone: {error}");
-        wire::send_now(&mut socket, &FromWorker::Ready).map_err(gone)?;
+        socket.set_nonblocking(true).map_err(gone)?;
+        let socket = tokio::net::UnixStream::from_std(socket).map_err(gone)?;
+        let mut server = Connection::new(socket);
+        let mut runtime = start()?;
+        server.send(&FromWorker::Ready).await.map_err(gone)?;
         // The socket closes when the server retires this worker.
-        while let Ok(call) = wire::receive_now::<Call>(&mut socket) {
-            let (result, logs) = runtime.call(call.endpoint, call.input.get()).await;
-            let reply = FromWorker::Reply(Reply {
-                outcome: outcome(result),
-                logs: logs.lines,
-                logs_dropped: logs.dropped,
-            });
-            wire::send_now(&mut socket, &reply).map_err(gone)?;
+        while let Ok(message) = server.receive().await {
+            let call = match message {
+                ToWorker::Call(call) => call,
+                // To a request whose call did not wait for it.
+                ToWorker::Answer(..) => continue,
+            };
+            let reply = run(runtime, call, &mut server).await.map_err(gone)?;
+            server.send(&FromWorker::Reply(reply)).await.map_err(gone)?;
             // Started after answering, so that nobody waits for it.
             runtime = start()?;
         }
         Ok(())
+    })
+}
+
+/// Passes on the handler's requests while it runs.
+async fn run(runtime: Runtime, call: Call, server: &mut Connection) -> std::io::Result<Reply> {
+    let mut runtime = runtime.with_time(call.time);
+    let (send, mut requests) = mpsc::unbounded_channel();
+    if call.requests {
+        runtime = runtime.with_requests(send);
+    }
+    let mut running = pin!(runtime.call(call.endpoint, call.input.get()));
+    // Numbers are not used again, since an answer can come too late.
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let mut waiting = HashMap::new();
+    let (result, logs) = loop {
+        tokio::select! {
+            biased;
+            result = &mut running => break result,
+            Some(request) = requests.recv() => {
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                waiting.insert(id, request.answer);
+                let text = RawValue::from_string(request.text)?;
+                server.send(&FromWorker::Request(id, text)).await?;
+            }
+            message = server.receive(), if !waiting.is_empty() => {
+                let ToWorker::Answer(id, answer) = message? else {
+                    return Err(std::io::Error::other("a second call"));
+                };
+                if let Some(waiting) = waiting.remove(&id) {
+                    let _ = waiting.send(answer.get().into());
+                }
+            }
+        }
+    };
+    Ok(Reply {
+        outcome: outcome(result),
+        logs: logs.lines,
+        logs_dropped: logs.dropped,
     })
 }
 

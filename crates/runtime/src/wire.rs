@@ -3,12 +3,14 @@
 //! The server must treat everything it reads here as hostile. A worker that does
 //! not follow the protocol gets killed.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
 
 /// The longest JSON text an endpoint may return.
 pub const MAX_OUTPUT: usize = 8 * 1024 * 1024;
@@ -16,16 +18,28 @@ pub const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 const MAX_FRAME: usize = MAX_OUTPUT + 4 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
+pub enum ToWorker {
+    Call(Call),
+    /// To the request with this number.
+    Answer(u32, Box<RawValue>),
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct Call {
     /// Its place in the list of endpoints.
     pub endpoint: u32,
     pub input: Box<RawValue>,
+    pub time: Duration,
+    /// Whether the handler may ask the server for something.
+    pub requests: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 pub enum FromWorker {
     /// The app is loaded and the runtime waits for a call.
     Ready,
+    /// With a number that its answer must have.
+    Request(u32, Box<RawValue>),
     Reply(Reply),
 }
 
@@ -80,15 +94,45 @@ pub async fn receive<T: DeserializeOwned>(
     Ok(serde_json::from_slice(&text)?)
 }
 
-/// For workers, whose threads have nothing else to do meanwhile.
+/// For processes that have nothing else to do meanwhile.
 pub fn send_now(stream: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
     stream.write_all(&encode(message)?)
 }
 
-pub fn receive_now<T: DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
-    let mut header = [0; 4];
-    stream.read_exact(&mut header)?;
-    let mut text = vec![0; length(header)?];
-    stream.read_exact(&mut text)?;
-    Ok(serde_json::from_slice(&text)?)
+/// A connection on which messages can arrive at any time. Waiting for the next
+/// one can be given up and started again without losing part of it.
+pub struct Connection {
+    stream: UnixStream,
+    received: Vec<u8>,
+}
+
+impl Connection {
+    pub fn new(stream: UnixStream) -> Self {
+        Self {
+            stream,
+            received: Vec::new(),
+        }
+    }
+
+    pub async fn send(&mut self, message: &impl Serialize) -> io::Result<()> {
+        send(&mut self.stream, message).await
+    }
+
+    pub async fn receive<T: DeserializeOwned>(&mut self) -> io::Result<T> {
+        loop {
+            if let Some((header, rest)) = self.received.split_first_chunk() {
+                let length = length(*header)?;
+                if let Some(text) = rest.get(..length) {
+                    let message = serde_json::from_slice(text)?;
+                    self.received.drain(..4 + length);
+                    // Do not hold on to the memory of one large message.
+                    self.received.shrink_to(64 * 1024);
+                    return Ok(message);
+                }
+            }
+            if self.stream.read_buf(&mut self.received).await? == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+    }
 }

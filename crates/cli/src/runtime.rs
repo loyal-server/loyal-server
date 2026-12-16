@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, ExitCode};
 
 use app_build::Files;
 use app_executable::Target;
@@ -99,4 +99,23 @@ pub fn describe(files: &Files) -> Result<App> {
         });
     }
     Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// Runs the tests, which print their own results.
+pub fn test(app: &Files, tests: &Files) -> Result<ExitCode> {
+    let folder = tempfile::tempdir()?;
+    let save = |name: &str, files: &Files| -> Result<PathBuf> {
+        let path = folder.path().join(name);
+        std::fs::write(&path, app_bundle::pack(files)?)?;
+        Ok(path)
+    };
+    let status = Command::new(path(DEVELOPMENT, None)?)
+        .arg("test")
+        .arg(save("app", app)?)
+        .arg(save("tests", tests)?)
+        .status()?;
+    Ok(match status.success() {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    })
 }

@@ -230,6 +230,23 @@ fn failed_calls_are_explained() {
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
 }
 
+#[test]
+fn type_errors_do_not_hold_up_the_app() {
+    let dev = Dev::start(&[
+        (
+            "app.config.ts",
+            "export default { name: 'a', version: '1' }",
+        ),
+        ("endpoints/a.ts", &ENDPOINT.replace("ANSWER", "1")),
+        ("lib/b.ts", "export const b: string = 1;"),
+    ]);
+    dev.expect("started: ready in");
+    dev.expect("Type errors:\nlib/b.ts:1:14: ");
+    assert_eq!(dev.call()[0], 1);
+    dev.save("lib/b.ts", "export const b: string = '';");
+    dev.expect("No more type errors");
+}
+
 /// The command writes inside the project, which must not start another build.
 #[test]
 fn a_front_end_with_its_own_build_does_not_build_forever() {

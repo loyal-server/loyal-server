@@ -1,4 +1,4 @@
-//! The runtime that `script-server dev` starts, with the same engine and limits
+//! The runtime that `script-server dev` and `test` start, with the same engine and limits
 //! as the one apps ship in. What it adds is in this crate only, so finished apps
 //! cannot contain it: replacing the app while running, reloading the browser,
 //! and telling it about errors.
@@ -6,6 +6,7 @@
 //! The CLI sends one command on each line of our input, and gets one line back.
 
 mod page;
+mod tests;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,8 @@ use runtime::{Endpoints, Options, Result, Server};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
+
+const USAGE: &str = "`script-server` starts this program itself";
 
 #[derive(Deserialize)]
 enum Command {
@@ -44,7 +47,20 @@ fn main() -> ExitCode {
     // is refused once there are several.
     let result = runtime::worker().unwrap_or_else(|| {
         let tokio = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;
-        let result = tokio.block_on(run());
+        let arguments: Vec<String> = std::env::args().skip(1).collect();
+        let result = tokio.block_on(async {
+            match &arguments[..] {
+                // The results are printed already.
+                [command, app, tests] if command == "test" => {
+                    if !tests::run(app.as_ref(), tests.as_ref()).await? {
+                        std::process::exit(1);
+                    }
+                    Ok(())
+                }
+                [port] => run(port).await,
+                _ => Err(USAGE.into()),
+            }
+        });
         // Otherwise it would wait for the thread that reads our input.
         tokio.shutdown_background();
         result
@@ -59,11 +75,10 @@ fn main() -> ExitCode {
 }
 
 /// Ends when our input does, because the CLI is gone.
-async fn run() -> Result<()> {
-    let usage = "`script-server dev` starts this program itself";
-    let port = std::env::args().nth(1).and_then(|port| port.parse().ok());
+async fn run(port: &str) -> Result<()> {
+    let port = port.parse().map_err(|_| USAGE)?;
     // Only this computer can connect. Endpoints have no sign-in here.
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port.ok_or(usage)?));
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener = runtime::listen(address).await?;
     let address = listener.local_addr().map_err(|error| error.to_string())?;
     reply(&Ok(address.port()));
@@ -73,7 +88,7 @@ async fn run() -> Result<()> {
     let mut loaded: Option<(String, Arc<Endpoints>)> = None;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
-        let command = serde_json::from_str(&line).map_err(|_| usage)?;
+        let command = serde_json::from_str(&line).map_err(|_| USAGE)?;
         match command {
             Command::Server(file) => reply(&match load(&file).await {
                 Ok((version, endpoints)) => {
@@ -87,7 +102,7 @@ async fn run() -> Result<()> {
                 }
             }),
             Command::Client(file) => {
-                let (version, endpoints) = loaded.as_ref().ok_or(usage)?;
+                let (version, endpoints) = loaded.as_ref().ok_or(USAGE)?;
                 let site = open(&file)?;
                 shown.send_replace(Shown {
                     version: format!("{version}-{}", site.id()),

@@ -14,11 +14,9 @@ use serde_json::json;
 use serde_json::value::RawValue;
 
 use crate::app::{App, Endpoint};
-use crate::pool::{Options, Pool, Refused};
-use crate::positions::Positions;
-use crate::text::printable;
-use crate::wire::{Outcome, Reply};
-use crate::{Result, load, site};
+use crate::pool::{Options, Rules};
+use crate::program::{Failure, Program};
+use crate::{Result, site};
 
 const MAX_BODY: usize = 1024 * 1024;
 const BODY_TIME: Duration = Duration::from_secs(10);
@@ -28,18 +26,13 @@ const STOP_TIME: Duration = Duration::from_secs(10);
 /// A loaded app, with workers ready to run its endpoints.
 pub struct Endpoints {
     app: App,
-    positions: Positions,
-    pool: Pool,
+    program: Program,
 }
 
 impl Endpoints {
     pub async fn start(bundle: &Bundle, options: &Options) -> Result<Self> {
-        let loaded = load::load(bundle).await?;
-        Ok(Self {
-            pool: Pool::start(loaded.snapshot, options).await?,
-            positions: Positions::new(bundle),
-            app: loaded.app,
-        })
+        let (app, program) = Program::start(bundle, options, Rules::default(), App::parse).await?;
+        Ok(Self { app, program })
     }
 
     pub fn app(&self) -> &App {
@@ -219,58 +212,32 @@ async fn call(
         Err(response) => return response,
     };
     let name = &endpoint.name;
+    let failure = match endpoints.program.call(name, index, input).await {
+        Ok(output) => return json_response(StatusCode::OK, output.get().into()),
+        Err(failure) => failure,
+    };
     // The log gets the reason, and the client only an outline.
-    let failed = |status, code, message, reason: String| {
-        eprintln!("{name} {reason}");
-        let mut response = error(status, code, message);
-        response.extensions_mut().insert(Detail(reason));
-        response
-    };
-    let reply = endpoints.pool.call(index as u32, input).await;
-    let Reply {
-        outcome,
-        logs,
-        logs_dropped,
-    } = match reply {
-        Ok(reply) => reply,
-        Err(refused) => {
-            let status = StatusCode::SERVICE_UNAVAILABLE;
-            let mut response = match refused {
-                Refused::Busy => error(status, "busy", "The server is busy. Try again soon"),
-                Refused::Stopped => {
-                    let reason = "was cut off: its worker was stopped during the call";
-                    let message = "The request could not be finished";
-                    failed(status, "stopped", message, reason.into())
-                }
-            };
-            let retry = HeaderValue::from_static("1");
-            response.headers_mut().insert(header::RETRY_AFTER, retry);
-            return response;
-        }
-    };
-    let translate = |text: &str| printable(&endpoints.positions.translate(text));
-    for line in logs {
-        eprintln!("{name}: {}", translate(&line));
-    }
-    if logs_dropped > 0 {
-        eprintln!("{name}: {logs_dropped} more log lines were dropped");
-    }
+    eprintln!("{name} {failure}");
     let internal = StatusCode::INTERNAL_SERVER_ERROR;
-    match outcome {
-        Outcome::Done(output) => json_response(StatusCode::OK, output.get().into()),
-        Outcome::Failed(problem) => {
-            let reason = format!("failed: {}", translate(&problem));
-            failed(internal, "internal", "Internal error", reason)
-        }
-        Outcome::Time => {
-            let reason = "was stopped: it took too long";
-            let status = StatusCode::GATEWAY_TIMEOUT;
-            failed(status, "time_limit", "This took too long", reason.into())
-        }
-        Outcome::Memory => {
-            let reason = "was stopped: it used too much memory";
-            let message = "This needed too much memory";
-            failed(internal, "memory_limit", message, reason.into())
-        }
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let (status, code, message) = match failure {
+        Failure::Busy => (unavailable, "busy", "The server is busy. Try again soon"),
+        Failure::Stopped => (unavailable, "stopped", "The request could not be finished"),
+        Failure::Time => (
+            StatusCode::GATEWAY_TIMEOUT,
+            "time_limit",
+            "This took too long",
+        ),
+        Failure::Memory => (internal, "memory_limit", "This needed too much memory"),
+        Failure::Error(_) => (internal, "internal", "Internal error"),
+    };
+    let mut response = error(status, code, message);
+    if status == unavailable {
+        let retry = HeaderValue::from_static("1");
+        response.headers_mut().insert(header::RETRY_AFTER, retry);
     }
+    response
+        .extensions_mut()
+        .insert(Detail(failure.to_string()));
+    response
 }

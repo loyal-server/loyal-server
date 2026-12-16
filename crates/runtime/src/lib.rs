@@ -7,6 +7,7 @@ mod http;
 mod load;
 mod pool;
 mod positions;
+mod program;
 mod site;
 mod text;
 mod wire;
@@ -19,7 +20,8 @@ use tokio::net::TcpListener;
 
 pub use app::{App, Client, Endpoint};
 pub use http::{Detail, Endpoints, Server, error, serve};
-pub use pool::Options;
+pub use pool::{Answer, Options, Rules};
+pub use program::{Failure, Program};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -35,7 +37,7 @@ pub fn worker() -> Option<Result<()>> {
 
 /// Loads an app to see what it declares.
 pub async fn describe(bundle: &Bundle) -> Result<App> {
-    Ok(load::load(bundle).await?.app)
+    App::parse(&load::load(bundle).await?.description)
 }
 
 pub async fn listen(address: SocketAddr) -> Result<TcpListener> {

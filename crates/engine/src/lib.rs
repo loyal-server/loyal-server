@@ -16,7 +16,8 @@ mod watchdog;
 use std::fmt;
 use std::time::Duration;
 
-pub use runtime::{Logs, Runtime};
+pub use host::{Logs, Request};
+pub use runtime::Runtime;
 pub use snapshot::{Loaded, make_snapshot};
 
 /// The name that app code has in stack traces.

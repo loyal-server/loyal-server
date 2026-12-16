@@ -16,8 +16,14 @@ use crate::bundler::{self, Importers};
 use crate::{CONFIG, ENDPOINTS, Files, LIBRARY, Mode, Problems, short};
 
 /// Modules we make up. The zero byte keeps other plugins and the disk out.
+const LIBRARY_TEST: &str = "script-server/test";
+const LIBRARY_TEST_ID: &str = "\0library-test";
 const ENTRY: &str = "\0server-entry";
 const LIBRARY_ID: &str = "\0library";
+/// Followed by the name of the test file that comes next.
+const TEST_FILE: &str = "\0test-file:";
+/// The inside of the test library, which also collects the tests.
+const TEST_LIBRARY: &str = "\0test-library";
 
 const NODE: &[&str] = &[
     "assert",
@@ -98,6 +104,9 @@ impl Plugin for Server {
         match args.specifier {
             ENTRY => return id(ENTRY),
             LIBRARY => return id(LIBRARY_ID),
+            TEST_LIBRARY => return id(TEST_LIBRARY),
+            LIBRARY_TEST => return id(LIBRARY_TEST_ID),
+            file if file.starts_with(TEST_FILE) => return id(file),
             import if !needs_node(import) => return Ok(None),
             _ => {}
         }
@@ -130,12 +139,18 @@ impl Plugin for Server {
 
     async fn load(&self, _: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
         let code = match args.id {
-            ENTRY => self.entry.as_str(),
-            LIBRARY_ID => {
-                "export const defineApp = (app) => app;
+            ENTRY => self.entry.clone(),
+            LIBRARY_ID => "export const defineApp = (app) => app;
                  export const defineEndpoint = (endpoint) => endpoint;"
-            }
-            _ => return Ok(None),
+                .into(),
+            TEST_LIBRARY => include_str!("test_library.js").into(),
+            LIBRARY_TEST_ID => format!("export {{ test, expect }} from {TEST_LIBRARY:?};"),
+            id => match id.strip_prefix(TEST_FILE) {
+                Some(file) => {
+                    format!("import {{ inFile }} from {TEST_LIBRARY:?};\ninFile({file:?});")
+                }
+                None => return Ok(None),
+            },
         };
         Ok(Some(HookLoadOutput {
             code: code.into(),
@@ -148,22 +163,39 @@ impl Plugin for Server {
     }
 }
 
-/// Every module under `endpoints/`, leaving out tests and type declarations.
-fn find(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            find(&path, found)?;
-            continue;
-        }
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let is_code = name.ends_with(".ts") || name.ends_with(".js");
-        let is_other = name.contains(".test.") || name.ends_with(".d.ts") || name.starts_with('.');
-        if is_code && !is_other {
-            found.push(path);
+fn is_code(name: &str) -> bool {
+    let is_code = name.ends_with(".ts") || name.ends_with(".js");
+    is_code && !name.ends_with(".d.ts") && !name.starts_with('.')
+}
+
+fn is_test(name: &str) -> bool {
+    is_code(name) && name.contains(".test.")
+}
+
+/// Every file in `folder` whose name is accepted, in the same order everywhere.
+fn find(folder: &Path, accept: fn(&str) -> bool) -> Result<Vec<PathBuf>, Problems> {
+    let mut found = Vec::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let problem = |error| Problems::one(format!("{}: {error}", folder.display()));
+        for entry in std::fs::read_dir(&folder).map_err(problem)? {
+            let path = entry.map_err(problem)?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let is_skipped = name.starts_with('.') || name == "node_modules" || name == "dist";
+            if path.is_dir() {
+                if !is_skipped {
+                    folders.push(path);
+                }
+            } else if accept(&name) {
+                if path.to_str().is_none() {
+                    return Err(Problems::one(format!("{path:?} is not valid Unicode")));
+                }
+                found.push(path);
+            }
         }
     }
-    Ok(())
+    found.sort();
+    Ok(found)
 }
 
 /// Exports `{ config, endpoints: [[file, endpoint], ...] }`. Checking what the
@@ -186,26 +218,42 @@ fn package(file: &str) -> Option<String> {
     Some(rest.split('/').take(parts).collect::<Vec<_>>().join("/"))
 }
 
+/// All tests outside `client/`, shaped like an app: each is a handler. `None` if
+/// there are none.
+pub async fn build_tests(project: &Path) -> Result<Option<Files>, Problems> {
+    let mut files = find(project, is_test)?;
+    files.retain(|file| !file.starts_with(project.join("client")));
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut entry = format!("import {{ tests }} from {TEST_LIBRARY:?};\n");
+    for file in &files {
+        let name = short(project, file.to_str().expect("was checked"));
+        let marker = format!("{TEST_FILE}{name}");
+        // Modules run in the order of their imports.
+        entry += &format!("import {marker:?};\nimport {file:?};\n");
+    }
+    entry += "export default { config: {}, endpoints: tests };\n";
+    bundle(project, Mode::Development, entry).await.map(Some)
+}
+
 pub async fn build(project: &Path, mode: Mode) -> Result<Files, Problems> {
     if !project.join(CONFIG).is_file() {
         return Err(Problems::one(format!("{CONFIG} is missing")));
     }
-    let mut files = Vec::new();
     let folder = project.join(ENDPOINTS);
-    if folder.is_dir() {
-        find(&folder, &mut files)
-            .map_err(|error| Problems::one(format!("{ENDPOINTS}/: {error}")))?;
-    }
-    if let Some(file) = files.iter().find(|file| file.to_str().is_none()) {
-        return Err(Problems::one(format!("{file:?} is not valid Unicode")));
-    }
-    // Systems list folders in different orders.
-    files.sort();
+    let files = match folder.is_dir() {
+        true => find(&folder, |name| is_code(name) && !is_test(name))?,
+        false => Vec::new(),
+    };
+    bundle(project, mode, entry(project, &files)).await
+}
 
+async fn bundle(project: &Path, mode: Mode, entry: String) -> Result<Files, Problems> {
     let importers = Importers::default();
     let node_imports = NodeImports::default();
     let server = Server {
-        entry: entry(project, &files),
+        entry,
         node_imports: node_imports.clone(),
     };
     let options = BundlerOptions {

@@ -7,7 +7,7 @@
 // Returns the functions that Rust uses. App code must never get hold of them.
 ((allowedGlobals) => {
   "use strict";
-  const { op_log, op_sleep } = Deno.core.ops;
+  const { op_log, op_request, op_sleep } = Deno.core.ops;
   const { parse, stringify } = JSON;
   const { freeze, keys } = Object;
   const { construct, defineProperty, deleteProperty, getOwnPropertyDescriptor, isExtensible, ownKeys, setPrototypeOf } =
@@ -33,6 +33,12 @@
   });
   const sleep = freeze(async (ms) => {
     await op_sleep(ms >>> 0);
+  });
+  // Asks the server for something. Only for calls that the server allows it for.
+  const request = freeze(async (value) => {
+    const text = stringify(value);
+    if (typeof text !== "string") throw new TypeError("the request is not a JSON value");
+    return parse(await op_request(text));
   });
 
   const allowed = { __proto__: null };
@@ -155,8 +161,10 @@
     return stringify({ config: app.config, endpoints });
   };
 
-  const invoke = async (app, index, inputJson) => {
-    const output = await app.endpoints[index][1].handler({ input: parse(inputJson), log, sleep });
+  const invoke = async (app, index, inputJson, mayRequest) => {
+    const context = { input: parse(inputJson), log, sleep };
+    if (mayRequest) defineProperty(context, "request", { __proto__: null, value: request, enumerable: true });
+    const output = await app.endpoints[index][1].handler(context);
     const text = stringify(output === undefined ? null : output);
     if (text === undefined) throw new TypeError("the handler did not return a JSON value");
     return text;

@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "preserve",
+    "moduleDetection": "force",
+    "strict": true,
+    "allowJs": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": [],
+    "jsx": "react-jsx",
+    "lib": ["esnext", "dom", "dom.iterable", "dom.asynciterable"]
+  },
+  "include": ["../client/**/*", "./script-server.d.ts", "./client.d.ts"],
+  "exclude": ["../client/public", "../**/node_modules"]
+}

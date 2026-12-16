@@ -40,7 +40,10 @@ impl Positions {
             out += &place;
             out += rest;
         }
-        out
+        // Code that the build added, such as the test library.
+        let ours =
+            |line: &&str| !(line.trim_start().starts_with("at ") && line.contains(engine::APP_URL));
+        out.lines().filter(ours).collect::<Vec<_>>().join("\n")
     }
 }
 

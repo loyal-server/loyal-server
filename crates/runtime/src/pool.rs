@@ -1,6 +1,7 @@
 //! Keeps workers running, hands them calls, and kills those that misbehave.
 
 use std::fs::File;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -8,14 +9,13 @@ use std::time::{Duration, Instant};
 use engine::Limits;
 use sandbox::Handover;
 use serde_json::value::RawValue;
-use tokio::net::UnixStream;
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::Result;
 use crate::load::{last_words, pair, spawn};
-use crate::wire::{self, Call, FromWorker, Reply};
+use crate::wire::{Call, Connection, FromWorker, Reply, ToWorker};
 
 /// How long past its time limit a call may take before its worker is killed.
 const GRACE: Duration = Duration::from_millis(250);
@@ -66,6 +66,31 @@ pub enum Refused {
     Stopped,
 }
 
+/// Answers what a handler asks during a call. Texts are JSON. Requests come from
+/// the worker, so they must be checked like those of an attacker.
+pub type Answer =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Box<RawValue>> + Send>> + Send + Sync>;
+
+/// What every call of a pool gets.
+#[derive(Clone)]
+pub struct Rules {
+    pub time: Duration,
+    /// `None` if handlers may not ask for anything.
+    pub requests: Option<Answer>,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            time: Limits::default().time,
+            requests: None,
+        }
+    }
+}
+
+/// Workers refuse to send more than this at the same time.
+const MAX_REQUESTS: usize = 16;
+
 struct Job {
     call: Call,
     reply: oneshot::Sender<Reply>,
@@ -74,6 +99,7 @@ struct Job {
 pub struct Pool {
     jobs: async_channel::Sender<Job>,
     waiting: AtomicUsize,
+    rules: Rules,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -86,7 +112,7 @@ impl Drop for Pool {
 
 struct Worker {
     child: Child,
-    sockets: Vec<UnixStream>,
+    sockets: Vec<Connection>,
     #[cfg(target_os = "linux")]
     group: Option<sandbox::cgroup::Group>,
 }
@@ -105,7 +131,7 @@ impl Starter {
         let (mut sockets, mut theirs) = (Vec::new(), Vec::new());
         for _ in 0..self.runtimes {
             let (a, b) = pair().map_err(failed)?;
-            sockets.push(a);
+            sockets.push(Connection::new(a));
             theirs.push(b);
         }
         #[cfg(target_os = "linux")]
@@ -125,7 +151,7 @@ impl Starter {
         let mut child = spawn("work", handover).map_err(failed)?;
         let ready = async {
             for socket in &mut sockets {
-                match wire::receive(socket).await {
+                match socket.receive().await {
                     Ok(FromWorker::Ready) => {}
                     _ => return false,
                 }
@@ -150,7 +176,7 @@ impl Starter {
 
 impl Pool {
     /// Returns once the first worker is ready, or with the reason why none is.
-    pub async fn start(snapshot: File, options: &Options) -> Result<Self> {
+    pub async fn start(snapshot: File, options: &Options, rules: Rules) -> Result<Self> {
         #[cfg(target_os = "linux")]
         let memory = match options.worker_memory {
             Some(mb) => {
@@ -175,7 +201,7 @@ impl Pool {
         let (jobs, queue) = async_channel::bounded(1);
         let mut tasks = vec![tokio::spawn(keep_spare(starter, first, send))];
         for place in 0..options.workers() {
-            let (spares, queue) = (spares.clone(), queue.clone());
+            let (spares, queue, rules) = (spares.clone(), queue.clone(), rules.clone());
             // Spread out, so that workers are not all replaced at once.
             let calls = MAX_CALLS + place as u64 * MAX_CALLS / 10;
             tasks.push(tokio::spawn(async move {
@@ -183,7 +209,7 @@ impl Pool {
                     let Some(worker) = spares.lock().await.recv().await else {
                         return;
                     };
-                    if let Some(reason) = run(worker, &queue, calls).await {
+                    if let Some(reason) = run(worker, &queue, &rules, calls).await {
                         eprintln!("a worker was replaced: {reason}");
                     }
                 }
@@ -192,6 +218,7 @@ impl Pool {
         Ok(Self {
             jobs,
             waiting: AtomicUsize::new(0),
+            rules,
             tasks,
         })
     }
@@ -202,7 +229,12 @@ impl Pool {
         input: Box<RawValue>,
     ) -> std::result::Result<Reply, Refused> {
         let (reply, answer) = oneshot::channel();
-        let call = Call { endpoint, input };
+        let call = Call {
+            endpoint,
+            input,
+            time: self.rules.time,
+            requests: self.rules.requests.is_some(),
+        };
         {
             let _waiting = Waiting::new(&self.waiting).ok_or(Refused::Busy)?;
             match tokio::time::timeout(QUEUE_TIME, self.jobs.send(Job { call, reply })).await {
@@ -253,6 +285,33 @@ async fn keep_spare(starter: Starter, first: Worker, spares: mpsc::Sender<Worker
     }
 }
 
+/// One call, with everything its handler asks for meanwhile.
+async fn exchange(
+    worker: &mut Connection,
+    call: ToWorker,
+    rules: &Rules,
+) -> std::result::Result<Reply, &'static str> {
+    let failed = |_| "its connection failed";
+    worker.send(&call).await.map_err(failed)?;
+    let mut requests = JoinSet::new();
+    loop {
+        tokio::select! {
+            message = worker.receive() => match (message.map_err(failed)?, &rules.requests) {
+                (FromWorker::Reply(reply), _) => return Ok(reply),
+                (FromWorker::Request(id, text), Some(answer)) if requests.len() < MAX_REQUESTS => {
+                    let answer = answer(text.get().into());
+                    requests.spawn(async move { (id, answer.await) });
+                }
+                _ => return Err("it sent something unexpected"),
+            },
+            Some(answer) = requests.join_next() => {
+                let (id, answer) = answer.map_err(|_| "a request failed")?;
+                worker.send(&ToWorker::Answer(id, answer)).await.map_err(failed)?;
+            }
+        }
+    }
+}
+
 enum End {
     /// It has done its share and can go.
     Retired,
@@ -263,13 +322,15 @@ enum End {
 async fn run(
     mut worker: Worker,
     queue: &async_channel::Receiver<Job>,
+    rules: &Rules,
     most: u64,
 ) -> Option<String> {
     let calls = Arc::new(AtomicU64::new(0));
     let until = Instant::now() + MAX_AGE;
     let mut slots = JoinSet::new();
     for socket in std::mem::take(&mut worker.sockets) {
-        slots.spawn(serve(socket, queue.clone(), calls.clone(), most, until));
+        let (queue, rules, calls) = (queue.clone(), rules.clone(), calls.clone());
+        slots.spawn(serve(socket, queue, rules, calls, most, until));
     }
     let reason = loop {
         break tokio::select! {
@@ -307,13 +368,13 @@ async fn run(
 
 /// Feeds one runtime, one call at a time.
 async fn serve(
-    mut socket: UnixStream,
+    mut socket: Connection,
     queue: async_channel::Receiver<Job>,
+    rules: Rules,
     calls: Arc<AtomicU64>,
     most: u64,
     until: Instant,
 ) -> End {
-    let limit = Limits::default().time + GRACE;
     while calls.load(Ordering::Relaxed) < most {
         let job = tokio::select! {
             job = queue.recv() => job,
@@ -327,16 +388,12 @@ async fn serve(
             continue;
         }
         calls.fetch_add(1, Ordering::Relaxed);
-        let exchange = async {
-            wire::send(&mut socket, &call).await?;
-            wire::receive(&mut socket).await
-        };
-        match tokio::time::timeout(limit, exchange).await {
-            Ok(Ok(FromWorker::Reply(answer))) => {
+        let exchange = exchange(&mut socket, ToWorker::Call(call), &rules);
+        match tokio::time::timeout(rules.time + GRACE, exchange).await {
+            Ok(Ok(answer)) => {
                 let _ = reply.send(answer);
             }
-            Ok(Ok(FromWorker::Ready)) => return End::Broken("it sent something unexpected"),
-            Ok(Err(_)) => return End::Broken("its connection failed"),
+            Ok(Err(reason)) => return End::Broken(reason),
             Err(_) => return End::Broken("a call could not be stopped in time"),
         }
     }
@@ -347,6 +404,7 @@ async fn serve(
 mod tests {
     use serde_json::json;
     use tokio::io::AsyncWriteExt;
+    use tokio::net::UnixStream;
 
     use super::*;
 
@@ -358,13 +416,22 @@ mod tests {
         let call = Call {
             endpoint: 0,
             input: RawValue::NULL.to_owned(),
+            time: Duration::from_secs(5),
+            requests: false,
         };
         jobs.send(Job { call, reply })
             .await
             .unwrap_or_else(|_| panic!());
         jobs.close();
         let until = Instant::now() + MAX_AGE;
-        let serving = serve(ours, queue, Arc::default(), 10, until);
+        let serving = serve(
+            Connection::new(ours),
+            queue,
+            Rules::default(),
+            Arc::default(),
+            10,
+            until,
+        );
         // The worker may be cut off before it has sent everything.
         let (end, _) = tokio::join!(serving, theirs.write_all(bytes));
         let reason = match end {
@@ -401,6 +468,8 @@ mod tests {
         assert_eq!(end(&frame(&"[".repeat(1_000_000))).await, broken);
         let unexpected = ("it sent something unexpected", false);
         assert_eq!(end(&frame("\"Ready\"")).await, unexpected);
+        // Apps may not ask for anything yet.
+        assert_eq!(end(&frame(r#"{"Request":[0,{}]}"#)).await, unexpected);
     }
 
     #[tokio::test(start_paused = true)]

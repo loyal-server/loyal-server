@@ -1,0 +1,3 @@
+{
+  "extends": "../.script-server/client.json"
+}

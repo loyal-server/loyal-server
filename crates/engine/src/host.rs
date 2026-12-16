@@ -9,6 +9,7 @@ use deno_core::{
     ModuleResolveResponse, ModuleSpecifier, OpState, ResolutionKind, extension, op2,
 };
 use deno_error::JsErrorBox;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::APP_URL;
 
@@ -16,6 +17,7 @@ use crate::APP_URL;
 /// `deno_core` registers for itself, are disabled.
 const ALLOWED_OPS: &[&str] = &[
     "op_log",
+    "op_request",
     "op_sleep",
     // Called once by `deno_core`'s startup script, before app code exists.
     "op_get_extras_binding_object",
@@ -67,7 +69,57 @@ async fn op_sleep(#[smi] ms: u32) {
     tokio::time::sleep(Duration::from_millis(ms.into())).await;
 }
 
-extension!(host, ops = [op_log, op_sleep]);
+/// Something app code asks the server during a call. Both texts are JSON.
+#[derive(Debug)]
+pub struct Request {
+    pub text: String,
+    pub answer: oneshot::Sender<String>,
+}
+
+/// Absent unless the server allows requests for this call.
+pub struct Requests {
+    pub server: mpsc::UnboundedSender<Request>,
+    pub waiting: usize,
+}
+
+impl Requests {
+    /// These texts are outside V8's heap, so its limit does not count them.
+    const MOST: usize = 16;
+    const LONGEST: usize = 1024 * 1024;
+}
+
+#[op2]
+#[string]
+async fn op_request(
+    state: Rc<RefCell<OpState>>,
+    #[string] text: String,
+) -> Result<String, JsErrorBox> {
+    let refused = |reason: &'static str| Err(JsErrorBox::generic(reason));
+    let answer = {
+        let mut state = state.borrow_mut();
+        let Some(requests) = state.try_borrow_mut::<Requests>() else {
+            return refused("requests are not available here");
+        };
+        if text.len() > Requests::LONGEST {
+            return refused("the request is too large");
+        }
+        if requests.waiting >= Requests::MOST {
+            return refused("too many requests at the same time");
+        }
+        let (send, answer) = oneshot::channel();
+        let request = Request { text, answer: send };
+        if requests.server.send(request).is_err() {
+            return refused("the server is gone");
+        }
+        requests.waiting += 1;
+        answer
+    };
+    let answer = answer.await;
+    state.borrow_mut().borrow_mut::<Requests>().waiting -= 1;
+    answer.map_err(|_| JsErrorBox::generic("the server did not answer"))
+}
+
+extension!(host, ops = [op_log, op_request, op_sleep]);
 
 pub fn extension() -> Extension {
     let mut extension = host::init();

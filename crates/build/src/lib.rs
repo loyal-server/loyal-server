@@ -64,6 +64,12 @@ pub async fn server(project: &Path, mode: Mode) -> Result<Files, Problems> {
     server::build(&absolute(project)?, mode).await
 }
 
+/// All tests of a project, shaped like an app whose endpoints are the tests.
+/// `None` if it has none.
+pub async fn tests(project: &Path) -> Result<Option<Files>, Problems> {
+    server::build_tests(&absolute(project)?).await
+}
+
 /// The front end in `client/`, if there is one.
 pub async fn client(project: &Path, mode: Mode) -> Result<Files, Problems> {
     client::build(&absolute(project)?, mode).await
