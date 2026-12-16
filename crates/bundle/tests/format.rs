@@ -15,10 +15,10 @@ fn sample() -> BTreeMap<String, Vec<u8>> {
 #[test]
 fn gives_back_what_was_packed() {
     let bytes = pack(&sample()).unwrap();
-    let bundle = Bundle::open(&bytes).unwrap();
+    let bundle = Bundle::open(bytes.clone()).unwrap();
     assert!(bundle.paths().eq(sample().keys()));
     for (path, content) in sample() {
-        assert_eq!(bundle.get(&path), Ok(Some(content.as_slice())));
+        assert_eq!(bundle.get(&path), Ok(Some(content.into())));
     }
     assert_eq!(bundle.get("client/missing"), Ok(None));
     assert_eq!(bytes, pack(&sample()).unwrap());
@@ -28,7 +28,7 @@ fn gives_back_what_was_packed() {
 fn the_id_follows_the_content() {
     let id = |files| {
         let bytes = pack(&files).unwrap();
-        Bundle::open(&bytes).unwrap().id().to_string()
+        Bundle::open(bytes).unwrap().id().to_string()
     };
     let mut changed = sample();
     changed.insert("client/a.txt".into(), b"other".to_vec());
@@ -39,7 +39,7 @@ fn the_id_follows_the_content() {
 #[test]
 fn an_empty_app_can_be_opened() {
     let bytes = pack(&BTreeMap::new()).unwrap();
-    assert_eq!(Bundle::open(&bytes).unwrap().paths().count(), 0);
+    assert_eq!(Bundle::open(bytes).unwrap().paths().count(), 0);
 }
 
 /// Changes or removes every byte in turn. Nothing may panic, and no file may
@@ -48,12 +48,12 @@ fn an_empty_app_can_be_opened() {
 fn damage_is_noticed() {
     let good = pack(&sample()).unwrap();
     let check = |bytes: &[u8]| {
-        let Ok(bundle) = Bundle::open(bytes) else {
+        let Ok(bundle) = Bundle::open(bytes.to_vec()) else {
             return;
         };
         for (path, content) in sample() {
             if let Ok(found) = bundle.get(&path) {
-                assert_eq!(found, Some(content.as_slice()));
+                assert_eq!(found, Some(content.into()));
             }
         }
     };
@@ -66,7 +66,7 @@ fn damage_is_noticed() {
     let last = good.windows(6).position(|part| part == b"second").unwrap();
     let mut bad = good.clone();
     bad[last] = b'S';
-    let bundle = Bundle::open(&bad).unwrap();
+    let bundle = Bundle::open(bad).unwrap();
     assert!(matches!(
         bundle.get("server/app.js"),
         Err(Error::Damaged(_))
@@ -75,11 +75,11 @@ fn damage_is_noticed() {
 
 #[test]
 fn other_files_and_versions_are_refused() {
-    assert_eq!(Bundle::open(b"").err(), Some(Error::NotABundle));
-    assert_eq!(Bundle::open(&[7; 100]).err(), Some(Error::NotABundle));
+    assert_eq!(Bundle::open("").err(), Some(Error::NotABundle));
+    assert_eq!(Bundle::open(vec![7; 100]).err(), Some(Error::NotABundle));
     let mut newer = pack(&sample()).unwrap();
     newer[7] = 9;
-    assert_eq!(Bundle::open(&newer).err(), Some(Error::Version(9)));
+    assert_eq!(Bundle::open(newer).err(), Some(Error::Version(9)));
 }
 
 #[test]

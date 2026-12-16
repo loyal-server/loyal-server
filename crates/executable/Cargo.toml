@@ -10,5 +10,6 @@ workspace = true
 
 [dependencies]
 app-bundle.workspace = true
+bytes = "1"
 libsui = "=0.16.4"
 memchr = "2"

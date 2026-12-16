@@ -1,0 +1,270 @@
+//! Runs `script-server dev` and edits the project meanwhile. The development
+//! runtime must be next to the CLI, as it is after building the workspace.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+const ENDPOINT: &str = "const started = Math.random();
+    export default { name: 'a', path: '/a', access: 'public', handler: () => [ANSWER, started] };";
+
+struct Dev {
+    child: Child,
+    project: TempDir,
+    output: Arc<Mutex<String>>,
+    port: u16,
+}
+
+impl Drop for Dev {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Dev {
+    fn start(files: &[(&str, &str)]) -> Self {
+        let project = TempDir::new().unwrap();
+        for (name, text) in files {
+            save(&project, name, text);
+        }
+        // Free a moment ago. Port 0 would do, but is only printed once it works.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = port.local_addr().unwrap().port();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_script-server"))
+            .args(["dev", "--port", &port.to_string()])
+            .arg(project.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = Arc::new(Mutex::new(String::new()));
+        let pipes: [Box<dyn Read + Send>; 2] = [
+            Box::new(child.stdout.take().unwrap()),
+            Box::new(child.stderr.take().unwrap()),
+        ];
+        for pipe in pipes {
+            let output = output.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                    *output.lock().unwrap() += &format!("{line}\n");
+                }
+            });
+        }
+        Self {
+            child,
+            project,
+            output,
+            port,
+        }
+    }
+
+    fn save(&self, name: &str, text: &str) {
+        save(&self.project, name, text);
+    }
+
+    /// Waits for `text` in the terminal, and forgets everything up to it.
+    fn expect(&self, text: &str) {
+        let start = Instant::now();
+        loop {
+            let mut output = self.output.lock().unwrap();
+            if let Some(at) = output.find(text) {
+                output.drain(..at + text.len());
+                return;
+            }
+            let is_late = start.elapsed() > Duration::from_secs(20);
+            assert!(!is_late, "no {text:?} in:\n{output}");
+            drop(output);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn connect(&self, request: &str, host: &str) -> BufReader<TcpStream> {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let timeout = Some(Duration::from_secs(20));
+        stream.set_read_timeout(timeout).unwrap();
+        let head = format!("{request} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\r\n");
+        stream.write_all(head.as_bytes()).unwrap();
+        BufReader::new(stream)
+    }
+
+    fn send(&self, request: &str) -> String {
+        let mut answer = String::new();
+        let mut stream = self.connect(request, "localhost");
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    fn call(&self) -> Value {
+        let answer = self.send("POST /a");
+        serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    /// What an open page is told first: the version and the problem.
+    fn state(&self) -> (String, Option<String>) {
+        let stream = self.connect("GET /_app/_dev/events", "localhost");
+        let line = stream.lines().map_while(Result::ok);
+        let line = line.into_iter().find(|line| line.starts_with("data: "));
+        let state: Value = serde_json::from_str(&line.unwrap()[6..]).unwrap();
+        let text = |name: &str| state[name].as_str().map(String::from);
+        (text("version").unwrap(), text("problem"))
+    }
+}
+
+fn save(project: &TempDir, name: &str, text: &str) {
+    let path = project.path().join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn saving_updates_the_app() {
+    let dev = Dev::start(&[
+        ("app.config.ts", "export default {"),
+        ("endpoints/a.ts", &ENDPOINT.replace("ANSWER", "1")),
+        ("client/index.html", "<head></head><p>one"),
+    ]);
+    // Nothing works yet, but the browser can wait here for the first version.
+    dev.expect("started: this does not build");
+    let page = dev.send("GET /");
+    assert!(page.starts_with("HTTP/1.1 503"), "{page}");
+    assert!(page.contains("/_app/_dev/page.js"), "{page}");
+    let (version, problem) = dev.state();
+    assert_eq!(version, "");
+    assert!(problem.unwrap().contains("app.config.ts"));
+
+    dev.save(
+        "app.config.ts",
+        "export default { name: 'a', version: '1' }",
+    );
+    dev.expect("  POST   /a\n");
+    dev.expect("app.config.ts: ready in");
+    let (first, problem) = dev.state();
+    assert_eq!(problem, None);
+    let page = dev.send("GET /");
+    assert!(page.contains("<p>one"), "{page}");
+    assert!(
+        page.contains(&format!("data-version=\"{first}\"")),
+        "{page}"
+    );
+    let loaded = dev.call();
+    assert_eq!(loaded[0], 1);
+
+    // The front end changes, and the loaded endpoints stay.
+    dev.save("client/index.html", "<head></head><p>two");
+    dev.expect("client/index.html: ready in");
+    assert!(dev.send("GET /").contains("<p>two"));
+    assert_eq!(dev.call(), loaded);
+    let (second, _) = dev.state();
+    assert_ne!(first, second);
+
+    dev.save("endpoints/a.ts", &ENDPOINT.replace("ANSWER", "2"));
+    dev.expect("endpoints/a.ts: ready in");
+    assert_eq!(dev.call()[0], 2);
+    let (third, _) = dev.state();
+
+    // One problem from the bundler, two from loading, and one in the page. Each
+    // leaves the last version running.
+    for (file, text, expected) in [
+        (
+            "endpoints/a.ts",
+            "import 'fs'; export default {}",
+            "which endpoints cannot use",
+        ),
+        (
+            "endpoints/a.ts",
+            "",
+            "the default export must be an endpoint",
+        ),
+        ("endpoints/a.ts", "throw new Error('top')", "Error: top"),
+        (
+            "client/index.html",
+            "<head></head><script type=module src=x.js></script>",
+            "x.js",
+        ),
+    ] {
+        dev.save(file, text);
+        dev.expect("this does not build");
+        dev.expect("is still running");
+        let (version, problem) = dev.state();
+        assert_eq!(version, third);
+        let problem = problem.unwrap();
+        assert!(problem.contains(expected), "{problem}");
+        assert_eq!(dev.call()[0], 2);
+        assert!(dev.send("GET /").contains("<p>two"));
+        dev.save("endpoints/a.ts", &ENDPOINT.replace("ANSWER", "2"));
+        dev.save("client/index.html", "<head></head><p>two");
+        dev.expect("ready in");
+        assert_eq!(dev.state(), (third.clone(), None));
+    }
+}
+
+#[test]
+fn failed_calls_are_explained() {
+    let dev = Dev::start(&[
+        (
+            "app.config.ts",
+            "export default { name: 'a', version: '1' }",
+        ),
+        (
+            "endpoints/a.ts",
+            "export default { name: 'a', path: '/a', access: 'public',\n  handler() { throw new Error('why') } }",
+        ),
+    ]);
+    dev.expect("started: ready in");
+    let error = &dev.call()["error"];
+    assert_eq!(error["message"], "Internal error");
+    let detail = error["detail"].as_str().unwrap();
+    assert!(detail.contains("Error: why"), "{detail}");
+    assert!(detail.contains("endpoints/a.ts:2:21"), "{detail}");
+    dev.expect("a failed: Error: why");
+
+    let mut answer = String::new();
+    let mut stream = dev.connect("POST /a", "evil.example");
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+}
+
+/// The command writes inside the project, which must not start another build.
+#[test]
+fn a_front_end_with_its_own_build_does_not_build_forever() {
+    let dev = Dev::start(&[
+        (
+            "app.config.ts",
+            "export default { name: 'a', version: '1', client: { output: 'web/out',
+               command: 'mkdir -p web/out; date > web/out/time; cp web/in.html web/out/index.html; cp web/in.html web/copy' } }",
+        ),
+        ("web/in.html", "one"),
+    ]);
+    dev.expect("started: ready in");
+    assert!(dev.send("GET /").contains("one"));
+    // It is outside the output folder, so it leads to one more build.
+    dev.expect("web/copy: ready in");
+    dev.save("web/in.html", "two");
+    dev.expect("web/in.html: ready in");
+    assert!(dev.send("GET /").contains("two"));
+    std::thread::sleep(Duration::from_secs(2));
+    let output = dev.output.lock().unwrap().clone();
+    assert!(output.matches("ready in").count() <= 1, "{output}");
+}
+
+#[test]
+fn nothing_stays_behind() {
+    let mut dev = Dev::start(&[(
+        "app.config.ts",
+        "export default { name: 'a', version: '1' }",
+    )]);
+    dev.expect("started: ready in");
+    dev.child.kill().unwrap();
+    dev.child.wait().unwrap();
+    let start = Instant::now();
+    while TcpStream::connect(("127.0.0.1", dev.port)).is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(5), "it still answers");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

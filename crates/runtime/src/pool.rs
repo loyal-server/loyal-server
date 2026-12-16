@@ -32,18 +32,28 @@ const MAX_AGE: Duration = Duration::from_secs(60 * 60);
 pub struct Options {
     /// Worker processes [default: one per processor, at most 8]
     #[arg(long)]
-    workers: Option<usize>,
+    pub workers: Option<usize>,
     /// Calls that each worker can run at the same time
     #[arg(long, default_value_t = 16)]
-    calls_per_worker: usize,
+    pub calls_per_worker: usize,
     /// Most memory one worker may use, in MB. Needs a systemd service with
     /// Delegate=yes
     #[cfg(target_os = "linux")]
     #[arg(long)]
-    worker_memory: Option<u64>,
+    pub worker_memory: Option<u64>,
 }
 
 impl Options {
+    /// For one developer: a single worker, and one to replace it.
+    pub fn small() -> Self {
+        Self {
+            workers: Some(1),
+            calls_per_worker: 16,
+            #[cfg(target_os = "linux")]
+            worker_memory: None,
+        }
+    }
+
     fn workers(&self) -> usize {
         let processors = std::thread::available_parallelism().map_or(1, |count| count.get());
         self.workers.unwrap_or(processors.min(8)).max(1)

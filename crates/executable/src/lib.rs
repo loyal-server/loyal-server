@@ -7,6 +7,7 @@ use std::io::Write;
 use std::str::FromStr;
 
 use app_bundle::Bundle;
+use bytes::Bytes;
 use memchr::memmem;
 
 /// Where the bundle is. macOS allows 16 characters.
@@ -94,20 +95,22 @@ pub const NOTE: &str = concat!(
 
 /// The app attached to the running program, if there is one. Nothing is copied:
 /// the system reads parts of the file when they are first used.
-pub fn attached() -> Result<Option<Bundle<'static>>, String> {
+pub fn attached() -> Result<Option<Bundle>, String> {
     let section = libsui::find_section(SECTION).map_err(|error| error.to_string())?;
-    let bundle = section.map(Bundle::open).transpose();
+    let bundle = section
+        .map(|bytes| Bundle::open(Bytes::from_static(bytes)))
+        .transpose();
     bundle.map_err(|error| error.to_string())
 }
 
 /// The app in a program, which may be for another system.
-pub fn find(program: &[u8]) -> Option<Bundle<'_>> {
+pub fn find(program: &Bytes) -> Option<Bundle> {
     // The runtime's own code contains the marker too, but not a bundle after it.
     memmem::find_iter(program, app_bundle::MAGIC)
-        .find_map(|start| Bundle::open(&program[start..]).ok())
+        .find_map(|start| Bundle::open(program.slice(start..)).ok())
 }
 
-fn check(runtime: &[u8], target: Target) -> Result<(), String> {
+fn check(runtime: &Bytes, target: Target) -> Result<(), String> {
     let expected = format!(
         "\0script-server runtime {} for {target}\0",
         env!("CARGO_PKG_VERSION")
@@ -146,13 +149,14 @@ pub fn attach(
     target: Target,
     mut output: impl Write,
 ) -> Result<(), String> {
+    let runtime = Bytes::from(runtime);
     check(&runtime, target)?;
     let result = match target {
         Target::LinuxX64 | Target::LinuxArm64 => {
             libsui::Elf::new(&runtime).append(SECTION, &bundle, &mut output)
         }
         // Also signs it, without a real identity. macOS starts nothing unsigned.
-        Target::MacosArm64 => libsui::Macho::from(runtime)
+        Target::MacosArm64 => libsui::Macho::from(runtime.into())
             .and_then(|program| program.write_section(SECTION, bundle))
             .and_then(|program| program.build_and_sign(&mut output)),
     };
@@ -167,7 +171,7 @@ mod tests {
     fn only_the_right_runtime_is_accepted() {
         let target = Target::LinuxX64;
         let version = env!("CARGO_PKG_VERSION");
-        let check = |text: &str| check(text.as_bytes(), target);
+        let check = |text: &str| check(&Bytes::copy_from_slice(text.as_bytes()), target);
         let right = format!("ELF\0script-server runtime {version} for linux-x64\0...");
         assert_eq!(check(&right), Ok(()));
         for (wrong, error) in [
@@ -184,7 +188,7 @@ mod tests {
         }
         let mut twice = right.into_bytes();
         twice.extend(app_bundle::pack(&Default::default()).unwrap());
-        let found = super::check(&twice, target).unwrap_err();
+        let found = super::check(&twice.into(), target).unwrap_err();
         assert!(found.contains("already has an app"), "{found}");
     }
 }

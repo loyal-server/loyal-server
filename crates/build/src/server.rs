@@ -167,16 +167,17 @@ fn find(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
 }
 
 /// Exports `{ config, endpoints: [[file, endpoint], ...] }`. Checking what the
-/// modules contain is up to the runtime, since that means running them.
+/// modules contain is up to the runtime, since that means running them. This
+/// includes whether they have a default export, which a new file may not.
 fn entry(project: &Path, files: &[PathBuf]) -> String {
-    let mut imports = format!("import config from {:?};\n", project.join(CONFIG));
+    let mut imports = format!("import * as config from {:?};\n", project.join(CONFIG));
     let mut list = String::new();
     for (i, file) in files.iter().enumerate() {
         let name = short(project, file.to_str().expect("was checked"));
-        imports += &format!("import e{i} from {file:?};\n");
-        list += &format!("  [{name:?}, e{i}],\n");
+        imports += &format!("import * as e{i} from {file:?};\n");
+        list += &format!("  [{name:?}, e{i}.default],\n");
     }
-    format!("{imports}export default {{ config, endpoints: [\n{list}] }};\n")
+    format!("{imports}export default {{ config: config.default, endpoints: [\n{list}] }};\n")
 }
 
 fn package(file: &str) -> Option<String> {

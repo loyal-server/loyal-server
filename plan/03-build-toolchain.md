@@ -44,6 +44,8 @@ The CLI never runs app code. When it needs to, it starts a runtime as a separate
 - **Production**, one per platform. This is what apps ship in.
 - **Development**, only for the developer's own machine. It is the same code and limits, plus passwordless sign-in and test helpers. Those features are left out of production builds at compile time.
 
+The development runtime is a program of its own, `script-server-dev-runtime`, built on the same library. A finished app therefore cannot contain its code.
+
 The CLI downloads runtimes and the TypeScript compiler when first needed, and compares them with checksums built into the CLI. After that it works offline.
 
 ### On every save
@@ -53,7 +55,15 @@ The CLI downloads runtimes and the TypeScript compiler when first needed, and co
 3. If it loads, switch to it and refresh the browser. If not, keep the old version running and show the error in the browser and terminal.
 4. Check types in the background, so that type errors never delay a refresh.
 
+A change to the front end alone does not load the server half again. Saving a file without changing it does nothing.
+
 v1 reloads the whole page. Keeping page state during updates can come later.
+
+- The CLI looks at the project's files several times a second, which also works in containers and on shared folders. It skips `node_modules`, `dist`, hidden files and the output folder of a front end's own build.
+- Files outside the project are not watched, such as packages linked from elsewhere in a monorepo.
+- A front end with its own build command runs that command on every save, which can take seconds. Using the tool's own watch mode can come later.
+- `dev` listens on this computer only, and answers only requests for `localhost`. Otherwise any website could reach it through its own domain name.
+- A failed call returns the reason to the browser, with file and line. Finished apps only write it to their log.
 
 ### Front ends
 
@@ -106,6 +116,7 @@ Product code starts in a new Cargo workspace at the top of the repository. It do
 | `engine` | All use of `deno_core` (risk 1) |
 | `sandbox` | Starts worker processes and locks them down |
 | `runtime` | The server process and its workers |
+| `dev-runtime` | What `dev` adds: replacing the running app, reloading the browser and showing errors |
 
 ## Steps
 
@@ -114,7 +125,7 @@ Each ends with something that runs:
 1. **Workspace, bundle format and bundler.** `build` writes `dist/app.bundle`. CI runs the tests on macOS and Linux. *Built 2026-12-15. Tested on macOS and Linux arm64; CI has not run yet, because the repository is not on GitHub.*
 2. **Engine and runtime.** Also the first step that can read `app.config.ts`, so front ends with their own build command start here. The runtime serves a bundle's static files, and runs its endpoints in locked-down workers. Only as much HTTP as `dev` needs; phase 05 does the rest. *Built 2026-12-15. Tested on macOS and Linux arm64.*
 3. **Executables.** `build --target` attaches the app. Runtimes are files next to the CLI, such as `script-server-runtime-linux-x64`. Downloading them starts with the first release, in phase 11. *Built 2026-12-15. macOS and Linux arm64 each built a program for the other, with identical bytes. Linux x64 is untested.*
-4. **`dev`.** Watching, reloading and errors in the browser. It must check the `Host` header, or any website could reach the dev server through its own domain name.
+4. **`dev`.** Watching, reloading and errors in the browser. *Built 2026-12-15. Tested on macOS, also in Chrome, and on Linux arm64.* Checking types in the background comes with `check` in step 5.
 5. **`check`, `test` and `new`.** Type checking, a basic test runner and the template. Access rules, databases and test users arrive with phases 04, 06 and 07.
 
 ## Done when

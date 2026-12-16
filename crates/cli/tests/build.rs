@@ -8,6 +8,7 @@ use std::process::{Child, Command, Output, Stdio};
 
 use app_bundle::SERVER;
 use app_executable::{Target, find};
+use bytes::Bytes;
 use tempfile::TempDir;
 
 fn build(project: &Path) -> Output {
@@ -98,11 +99,11 @@ impl Server {
 #[test]
 fn builds_the_example_into_one_program() {
     let (folder, path) = example();
-    let program = std::fs::read(&path).unwrap();
+    let program: Bytes = std::fs::read(&path).unwrap().into();
     let bundle = find(&program).unwrap();
     assert!(bundle.get(SERVER).unwrap().is_some());
     let page = bundle.get("client/index.html").unwrap().unwrap();
-    let page = std::str::from_utf8(page).unwrap();
+    let page = std::str::from_utf8(&page).unwrap();
     for url in page.split('"').filter(|part| part.starts_with("/_app/")) {
         let path = format!("client{url}");
         assert!(bundle.get(&path).unwrap().is_some(), "{path}");
@@ -244,10 +245,10 @@ fn config_is_checked_and_can_name_a_front_end_build() {
     );
     let output = build(project);
     assert!(output.status.success(), "{output:?}");
-    let program = std::fs::read(program(project, "a-1")).unwrap();
+    let program = std::fs::read(program(project, "a-1")).unwrap().into();
     let bundle = find(&program).unwrap();
     assert_eq!(
         bundle.get("client/index.html").unwrap(),
-        Some(&b"hello\n"[..])
+        Some("hello\n".into())
     );
 }

@@ -1,0 +1,44 @@
+//! Serves an app. A program that uses this starts itself again as `load` and
+//! `work`, the processes that run app code, so its `main` must begin with
+//! [`worker`].
+
+mod app;
+mod http;
+mod load;
+mod pool;
+mod positions;
+mod site;
+mod text;
+mod wire;
+mod worker;
+
+use std::net::SocketAddr;
+
+use app_bundle::Bundle;
+use tokio::net::TcpListener;
+
+pub use app::{App, Client, Endpoint};
+pub use http::{Detail, Endpoints, Server, error, serve};
+pub use pool::Options;
+
+pub type Result<T> = std::result::Result<T, String>;
+
+/// Does the work of a worker, if this process was started as one.
+pub fn worker() -> Option<Result<()>> {
+    let arguments: Vec<String> = std::env::args().skip(1).take(2).collect();
+    match &arguments[..] {
+        [command, given] if command == "load" => Some(worker::load(given)),
+        [command, given] if command == "work" => Some(worker::work(given)),
+        _ => None,
+    }
+}
+
+/// Loads an app to see what it declares.
+pub async fn describe(bundle: &Bundle) -> Result<App> {
+    Ok(load::load(bundle).await?.app)
+}
+
+pub async fn listen(address: SocketAddr) -> Result<TcpListener> {
+    let listener = TcpListener::bind(address).await;
+    listener.map_err(|error| format!("cannot listen on {address}: {error}"))
+}

@@ -8,6 +8,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+name = "runtime"
+
+[[bin]]
+name = "script-server-runtime"
+path = "src/main.rs"
+
 [dependencies]
 app-bundle.workspace = true
 app-executable.workspace = true

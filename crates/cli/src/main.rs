@@ -1,4 +1,6 @@
+mod dev;
 mod runtime;
+mod watch;
 
 use std::fs::Permissions;
 use std::io::Write;
@@ -22,6 +24,14 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run a project on this computer, and update it on every save
+    Dev {
+        /// The project's folder
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        #[arg(long, default_value_t = 3000)]
+        port: u16,
+    },
     /// Build a project into one executable, in dist/
     Build {
         /// The project's folder
@@ -36,8 +46,11 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let Command::Build { project, target } = Args::parse().command;
-    match build(&project, target).await {
+    let result = match Args::parse().command {
+        Command::Build { project, target } => build(&project, target).await,
+        Command::Dev { project, port } => dev::run(&project, port).await,
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -64,17 +77,13 @@ async fn build(project: &Path, mut targets: Vec<Target>) -> Result<(), Box<dyn s
     };
     files.insert(ABOUT.into(), serde_json::to_vec(&about)?);
     let bundle = app_bundle::pack(&files)?;
-    let id = Bundle::open(&bundle)?.id()[..12].to_string();
+    let id = Bundle::open(bundle.clone())?.id()[..12].to_string();
 
     for (path, bytes) in &files {
         println!("  {path:<44} {:>10}", size(bytes.len()));
     }
     println!();
-    println!("{} {}", app.name, app.version);
-    for endpoint in &app.endpoints {
-        println!("  {:<6} {}", endpoint.method, endpoint.path);
-    }
-    println!();
+    println!("{app}\n");
     for target in targets {
         let program = runtime::attach(bundle.clone(), target)?;
         let name = format!("{}-{}-{target}", app.name, app.version);

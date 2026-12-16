@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_build::{Files, Mode};
-use app_bundle::{Bundle, SERVER, pack};
+use app_bundle::{SERVER, pack};
 use tempfile::{NamedTempFile, TempDir};
 
 const RUNTIME: &str = env!("CARGO_BIN_EXE_script-server-runtime");
@@ -416,7 +416,6 @@ fn refuses_to_start_without_a_working_app() {
 #[test]
 fn describes_an_app() {
     let bundle = save(&app(&[("a", "")]));
-    Bundle::open(&std::fs::read(bundle.path()).unwrap()).unwrap();
     let output = Command::new(RUNTIME)
         .arg("describe")
         .arg(bundle.path())

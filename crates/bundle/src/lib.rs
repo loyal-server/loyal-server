@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -128,14 +129,16 @@ pub fn pack(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-pub struct Bundle<'a> {
+/// Copies of its files share its memory.
+pub struct Bundle {
     id: String,
     entries: BTreeMap<String, Entry>,
-    files: &'a [u8],
+    files: Bytes,
 }
 
-impl<'a> Bundle<'a> {
-    pub fn open(bytes: &'a [u8]) -> Result<Self, Error> {
+impl Bundle {
+    pub fn open(bytes: impl Into<Bytes>) -> Result<Self, Error> {
+        let bytes = bytes.into();
         let damaged = |what: &str| Error::Damaged(what.into());
         if bytes.len() < HEADER || bytes[..7] != MAGIC[..7] {
             return Err(Error::NotABundle);
@@ -156,7 +159,7 @@ impl<'a> Bundle<'a> {
         Ok(Self {
             id: hex(hash),
             entries,
-            files: bytes.get(start..).unwrap_or_default(),
+            files: bytes.slice(start.min(bytes.len())..),
         })
     }
 
@@ -175,16 +178,17 @@ impl<'a> Bundle<'a> {
     }
 
     /// `None` if there is no such file.
-    pub fn get(&self, path: &str) -> Result<Option<&'a [u8]>, Error> {
+    pub fn get(&self, path: &str) -> Result<Option<Bytes>, Error> {
         let Some(entry) = self.entries.get(path) else {
             return Ok(None);
         };
         let end = entry.offset.checked_add(entry.length);
         let bytes = end
-            .and_then(|end| self.files.get(entry.offset..end))
+            .filter(|end| *end <= self.files.len())
+            .map(|end| self.files.slice(entry.offset..end))
             .ok_or_else(|| Error::Damaged(format!("{path} is cut off")))?;
         if !entry.checked.load(Ordering::Relaxed) {
-            if hex(&Sha256::digest(bytes)) != entry.sha256 {
+            if hex(&Sha256::digest(&bytes)) != entry.sha256 {
                 return Err(Error::Damaged(format!("{path} was changed")));
             }
             entry.checked.store(true, Ordering::Relaxed);

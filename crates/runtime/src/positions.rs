@@ -1,18 +1,20 @@
 //! Turns positions in the bundled code into positions in the developer's files.
 
 use app_bundle::{Bundle, SERVER_MAP};
-use oxc_sourcemap::SourceMap;
+use oxc_sourcemap::OwnedSourceMap;
 
 pub struct Positions {
-    map: Option<SourceMap<'static>>,
+    map: Option<OwnedSourceMap>,
 }
 
 impl Positions {
-    pub fn new(bundle: &Bundle<'static>) -> Self {
+    pub fn new(bundle: &Bundle) -> Self {
         let text = bundle.get(SERVER_MAP).ok().flatten();
-        let text = text.and_then(|bytes| std::str::from_utf8(bytes).ok());
+        let text = text
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok());
         Self {
-            map: text.and_then(|text| SourceMap::from_json_string(text).ok()),
+            map: text.and_then(|text| OwnedSourceMap::from_json_string(text).ok()),
         }
     }
 

@@ -64,14 +64,14 @@ pub async fn last_words(child: &mut Child) -> String {
     printable(&String::from_utf8_lossy(&kept))
 }
 
-pub async fn load(bundle: &Bundle<'static>) -> Result<Loaded> {
+pub async fn load(bundle: &Bundle) -> Result<Loaded> {
     let code = bundle.get(SERVER).map_err(|error| error.to_string())?;
     let code = code.ok_or("the bundle has no server code")?;
     let failed = |error: std::io::Error| format!("cannot load the app: {error}");
 
     let (mut socket, theirs) = pair().map_err(failed)?;
     let handover = Handover {
-        files: vec![nameless(code).map_err(failed)?],
+        files: vec![nameless(&code).map_err(failed)?],
         sockets: vec![theirs],
         #[cfg(target_os = "linux")]
         group: None,

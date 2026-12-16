@@ -12,7 +12,7 @@ const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
 /// Paths that the server answers itself.
 const RESERVED: &[&str] = &["_app", "auth", "mcp", ".well-known"];
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct App {
     pub name: String,
     pub version: String,
@@ -22,7 +22,7 @@ pub struct App {
 }
 
 /// A front end with a build of its own. Only the CLI uses this.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Client {
     pub command: String,
@@ -30,7 +30,7 @@ pub struct Client {
     pub output: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Endpoint {
     pub file: String,
     pub name: String,

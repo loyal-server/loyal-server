@@ -1,15 +1,4 @@
-//! Serves an app. It starts itself again as `load` and `work`, the processes
-//! that run app code.
-
-mod app;
-mod http;
-mod load;
-mod pool;
-mod positions;
-mod site;
-mod text;
-mod wire;
-mod worker;
+//! The program that apps ship in.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -17,12 +6,11 @@ use std::process::ExitCode;
 
 use app_bundle::{ABOUT, About, Bundle};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use runtime::{Endpoints, Options, Result, Server};
 
 /// Lets the CLI read our version and system from the file.
 #[used]
 static NOTE: &str = app_executable::NOTE;
-
-type Result<T> = std::result::Result<T, String>;
 
 #[derive(Parser)]
 #[command(name = "script-server-runtime", version)]
@@ -42,7 +30,7 @@ enum Command {
         #[arg(long, default_value_t = 3000)]
         port: u16,
         #[command(flatten)]
-        pool: pool::Options,
+        pool: Options,
     },
     /// Load the app and print its config and endpoints as JSON
     Describe {
@@ -58,12 +46,7 @@ enum Command {
 
 fn main() -> ExitCode {
     // Workers take nothing from the attached app, only what the server sends.
-    let arguments: Vec<String> = std::env::args().skip(1).take(2).collect();
-    let result = match &arguments[..] {
-        [command, given] if command == "load" => worker::load(given),
-        [command, given] if command == "work" => worker::work(given),
-        _ => main_command(),
-    };
+    let result = runtime::worker().unwrap_or_else(main_command);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -114,12 +97,12 @@ fn run(future: impl Future<Output = Result<()>>) -> Result<()> {
 
 fn about(app: &Bundle) -> Result<About> {
     let about = app.get(ABOUT).map_err(|error| error.to_string())?;
-    let about = about.and_then(|text| serde_json::from_slice(text).ok());
+    let about = about.and_then(|text| serde_json::from_slice(&text).ok());
     about.ok_or_else(|| "the attached app does not say what it is".into())
 }
 
 /// The attached app, or else the one in `file`.
-fn open(attached: Option<Bundle<'static>>, file: Option<PathBuf>) -> Result<Bundle<'static>> {
+fn open(attached: Option<Bundle>, file: Option<PathBuf>) -> Result<Bundle> {
     let file = match (attached, file) {
         (Some(app), None) => return Ok(app),
         (Some(_), Some(_)) => return Err("this program has its own app, and runs no other".into()),
@@ -128,8 +111,7 @@ fn open(attached: Option<Bundle<'static>>, file: Option<PathBuf>) -> Result<Bund
     };
     let problem = |error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
     let bytes = std::fs::read(&file).map_err(|error| problem(&error))?;
-    // Stays in memory for as long as the program runs.
-    Bundle::open(Box::leak(bytes.into())).map_err(|error| problem(&error))
+    Bundle::open(bytes).map_err(|error| problem(&error))
 }
 
 fn verify(app: &Bundle) -> Result<()> {
@@ -140,19 +122,22 @@ fn verify(app: &Bundle) -> Result<()> {
     Ok(())
 }
 
-async fn describe(bundle: Bundle<'static>) -> Result<()> {
-    let loaded = load::load(&bundle).await?;
-    let text = serde_json::to_string_pretty(&loaded.app).expect("is plain data");
+async fn describe(bundle: Bundle) -> Result<()> {
+    let app = runtime::describe(&bundle).await?;
+    let text = serde_json::to_string_pretty(&app).expect("is plain data");
     println!("{text}");
     Ok(())
 }
 
-async fn serve(bundle: Bundle<'static>, address: SocketAddr, options: pool::Options) -> Result<()> {
-    let server = http::Server::start(bundle, options).await?;
-    let listener = tokio::net::TcpListener::bind(address)
-        .await
-        .map_err(|error| format!("cannot listen on {address}: {error}"))?;
+async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<()> {
+    let endpoints = Endpoints::start(&bundle, &options).await?;
+    let title = format!("{} {}", endpoints.app().name, endpoints.app().version);
+    let server = Server {
+        endpoints: endpoints.into(),
+        site: bundle.into(),
+    };
+    let listener = runtime::listen(address).await?;
     let address = listener.local_addr().map_err(|error| error.to_string())?;
-    println!("{}  http://{address}", server.title());
-    http::serve(listener, server).await
+    println!("{title}  http://{address}");
+    runtime::serve(listener, server).await
 }

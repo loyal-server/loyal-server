@@ -7,7 +7,7 @@ use axum::http::{Response, StatusCode};
 use percent_encoding::percent_decode_str;
 
 /// `None` if there is no such file.
-pub fn find(bundle: &Bundle<'static>, url: &str) -> Option<String> {
+pub fn find(bundle: &Bundle, url: &str) -> Option<String> {
     let path = percent_decode_str(url).decode_utf8().ok()?;
     let path = format!("{CLIENT}{}", path.strip_prefix('/')?);
     let path = match path.ends_with('/') {
@@ -18,13 +18,13 @@ pub fn find(bundle: &Bundle<'static>, url: &str) -> Option<String> {
     bundle.hash(&path).is_some().then_some(path)
 }
 
-pub fn page(bundle: &Bundle<'static>) -> Option<String> {
+pub fn page(bundle: &Bundle) -> Option<String> {
     let page = format!("{CLIENT}index.html");
     bundle.hash(&page).is_some().then_some(page)
 }
 
 /// `path` must come from [`find`] or [`page`].
-pub fn respond(bundle: &Bundle<'static>, path: &str, headers: &HeaderMap) -> Response<Body> {
+pub fn respond(bundle: &Bundle, path: &str, headers: &HeaderMap) -> Response<Body> {
     let (Some(hash), Ok(Some(bytes))) = (bundle.hash(path), bundle.get(path)) else {
         eprintln!("{path} cannot be read from the bundle");
         return crate::http::error(

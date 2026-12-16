@@ -126,6 +126,7 @@ dependencies = [
 name = "app-bundle"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "serde",
  "serde_json",
  "sha2",
@@ -136,6 +137,7 @@ name = "app-executable"
 version = "0.1.0"
 dependencies = [
  "app-bundle",
+ "bytes",
  "libsui",
  "memchr",
 ]
@@ -3778,11 +3780,25 @@ dependencies = [
  "app-build",
  "app-bundle",
  "app-executable",
+ "bytes",
  "clap",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "script-server-dev-runtime"
+version = "0.1.0"
+dependencies = [
+ "app-bundle",
+ "axum",
+ "script-server-runtime",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
 ]
 
 [[package]]
@@ -4413,6 +4429,31 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tokio-stream"
+version = "0.1.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "tokio-util"
+version = "0.7.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "futures-sink",
+ "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]

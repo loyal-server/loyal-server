@@ -152,7 +152,6 @@ async fn mistakes_name_the_file_and_line() {
             "\nimport { nope } from '../lib/s'; export default nope;",
             "nope",
         ),
-        ("export const handler = 1;", "default"),
     ] {
         let project = Project::new(&[
             ("endpoints/x.ts", code),

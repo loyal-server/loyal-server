@@ -14,6 +14,7 @@ app-build = { path = "crates/build" }
 app-bundle = { path = "crates/bundle" }
 app-executable = { path = "crates/executable" }
 engine = { path = "crates/engine" }
+runtime = { path = "crates/runtime", package = "script-server-runtime" }
 sandbox = { path = "crates/sandbox" }
 
 [workspace.lints.rust]

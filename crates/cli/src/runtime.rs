@@ -32,10 +32,25 @@ pub struct Client {
     pub output: String,
 }
 
+impl std::fmt::Display for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.name, self.version)?;
+        for endpoint in &self.endpoints {
+            write!(f, "\n  {:<6} {}", endpoint.method, endpoint.path)?;
+        }
+        Ok(())
+    }
+}
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// The runtime that apps ship in.
+pub const PRODUCTION: &str = "script-server-runtime";
+/// The one for this computer only.
+pub const DEVELOPMENT: &str = "script-server-dev-runtime";
+
 /// The runtime for our own system has no suffix, as `cargo build` makes it.
-fn path(target: Option<Target>) -> Result<PathBuf> {
+pub fn path(name: &str, target: Option<Target>) -> Result<PathBuf> {
     let folder = match std::env::var_os(RUNTIMES) {
         Some(folder) => folder.into(),
         None => {
@@ -43,7 +58,7 @@ fn path(target: Option<Target>) -> Result<PathBuf> {
             own.parent().ok_or("this program has no folder")?.to_owned()
         }
     };
-    let mut name = "script-server-runtime".to_string();
+    let mut name = name.to_string();
     if let Some(target) = target.filter(|target| Some(*target) != Target::own()) {
         name += &format!("-{target}");
     }
@@ -58,7 +73,7 @@ fn path(target: Option<Target>) -> Result<PathBuf> {
 
 /// A program that consists of the app and the runtime for `target`.
 pub fn attach(bundle: Vec<u8>, target: Target) -> Result<Vec<u8>> {
-    let path = path(Some(target))?;
+    let path = path(PRODUCTION, Some(target))?;
     let problem = |error: String| format!("cannot use {}: {error}", path.display());
     let runtime = std::fs::read(&path).map_err(|error| problem(error.to_string()))?;
     let mut program = Vec::new();
@@ -70,7 +85,7 @@ pub fn attach(bundle: Vec<u8>, target: Target) -> Result<Vec<u8>> {
 pub fn describe(files: &Files) -> Result<App> {
     let mut bundle = tempfile::NamedTempFile::new()?;
     bundle.write_all(&app_bundle::pack(files)?)?;
-    let runtime = path(None)?;
+    let runtime = path(PRODUCTION, None)?;
     let output = Command::new(&runtime)
         .arg("describe")
         .arg(bundle.path())
