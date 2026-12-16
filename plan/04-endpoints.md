@@ -79,13 +79,20 @@ export default defineEndpoint({
 
 ### Limits
 
-- Defaults: 5 seconds, 64 MB, a 1 MB body, and half of all runtimes at once. The definition can raise them up to a fixed maximum: 60 seconds, 512 MB and 8 MB.
-- An endpoint with its own memory limit cannot use a runtime prepared in advance. Each call starts one, which takes a few milliseconds.
-- Above `atOnce`, calls wait briefly and then get status 503, like when the whole server is full.
+- Defaults: 5 seconds, 64 MB, a 1 MB body, and half of all runtimes at once. The definition can change them, up to 60 seconds, 512 MB and 8 MB. Memory cannot go below 64 MB, since the app itself needs some. Binary data gets as much again.
+- An endpoint with its own memory limit cannot use a runtime prepared in advance. Each call starts one, which took about 0.6 ms with a small app and takes longer with a large one.
+- Above `atOnce`, up to 256 calls wait, for at most 5 seconds. The others get status 503, like when the whole server is full.
+- A call keeps its place until the worker is done with it, even if the caller has left. Otherwise, opening and closing connections would get around the limit.
 
 ### Reuse
 
-`reuse: true` keeps the runtime for the next call of the same endpoint (decision 27). Other endpoints never get it. It is replaced after an error, a broken limit or 1,000 calls.
+`reuse: true` keeps the runtime for the next call of the same endpoint (decision 27). Other endpoints never get it. It is replaced:
+- after an error that is not declared, or a broken limit
+- if the handler left something running, which could otherwise go on during someone else's call
+- if more than half of its memory is in use
+- after 1,000 calls
+
+On an M3 Max, a small endpoint answered about 88,700 calls a second with `reuse` and 13,400 without. At 2,000 a second there is nothing to gain: 99% finished within 0.5 ms without it, and 1.7 ms with it. So it is only worth it for endpoints that use up the processor.
 
 ## Typed client
 
@@ -149,7 +156,7 @@ Each ends with something that runs:
 1. **Schemas.** `schema`, its types, and validation of input and output in the server. `orders` uses them, and a failed check names the field. *Built 2026-12-15. Tested on macOS and Linux arm64.*
 2. **The rest of the format.** Declared errors, scopes, `mcp`, query strings, and `script-server check --json`, which exports the registry. *Built 2026-12-16. Tested on macOS and Linux arm64.*
 3. **Typed client**, for the front end and tests. *Built 2026-12-16. Tested on macOS, also in Chrome, and on Linux arm64. Not tried in a real Vue or Svelte project.*
-4. **Limits and reuse** per endpoint.
+4. **Limits and reuse** per endpoint. *Built 2026-12-16. Tested on macOS and Linux arm64.*
 5. **`fetch`**, with tests that try to get around the list.
 6. **`env` and `crypto`.**
 

@@ -282,3 +282,39 @@ fn declared_errors_are_told_apart_from_others() {
         assert!(result.contains(expected), "{body}: {result}");
     }
 }
+
+#[test]
+fn a_runtime_is_kept_only_if_nothing_is_left_running() {
+    let app = App::load(
+        "let count = 0; const held = [];
+         const handlers = {
+           count: () => ++count,
+           declared: ({ error }) => { throw error('gone'); },
+           throws: () => { throw new Error('x'); },
+           sleeps: ({ sleep, log }) => { sleep(50).then(() => log('late')); return 1; },
+           rejects: () => { Promise.reject(new Error('late')); return 1; },
+           ticks: () => { let p = Promise.resolve(); for (let i = 0; i < 5; i++) p = p.then(() => ++count); return 1; },
+           spins: () => { queueMicrotask(function again() { queueMicrotask(again); }); return 1; },
+           hoards: () => { for (let i = 0; i < 45; i++) held.push(new Array(131072).fill(i)); return 1; },
+         };
+         export default { config: {}, endpoints: [['a.js', {
+           errors: { gone: {} }, handler: (context) => handlers[context.input](context) }]] };",
+    )
+    .unwrap();
+    let call = |name: &str| (0, json!(name));
+    for (between, expected, next) in [
+        ("count", "returned: 2 (kept)", "returned: 3 (kept)"),
+        ("declared", "declared: gone (kept)", "returned: 2 (kept)"),
+        ("ticks", "returned: 1 (kept)", "returned: 7 (kept)"),
+        ("throws", "threw: Error: x", "returned: 1 (kept)"),
+        ("sleeps", "returned: 1 (not kept)", "returned: 1 (kept)"),
+        ("rejects", "(not kept)", "returned: 1 (kept)"),
+        ("spins", "stopped: Time (not kept)", "returned: 1 (kept)"),
+        ("hoards", "returned: 1 (not kept)", "returned: 1 (kept)"),
+    ] {
+        let results = app.calls_in_one(&[call("count"), call(between), call("count")]);
+        assert_eq!(results[0], "returned: 1 (kept)");
+        assert!(results[1].contains(expected), "{between}: {results:?}");
+        assert_eq!(results[2], next, "{between}");
+    }
+}

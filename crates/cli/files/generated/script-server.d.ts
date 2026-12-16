@@ -137,7 +137,23 @@ declare module "script-server" {
     errors?: Record<Code, { /** From 400 to 499. */ status: number; message: string }>;
     /** Whether agents can use it on behalf of a user. Needs a `description`. */
     mcp?: { expose: true; scope: string; /** Changes nothing. */ readOnly?: boolean } | { expose: false };
-    /** Runs in a fresh copy of the app for every request. */
+    limits?: {
+      /** Including time spent waiting. 5 if left out, and at most 60. */
+      seconds?: number;
+      /** For objects and text, and as much again for binary data. From 64, if left out, to 512. */
+      memoryMB?: number;
+      /** The largest request. 1024 if left out, and at most 8192. */
+      bodyKB?: number;
+      /** How many calls can run at once, on this server. Half of what it can run if left out. */
+      atOnce?: number;
+    };
+    /**
+     * Skips making a fresh copy of the app for every request, which is faster.
+     * Variables outside the handler then keep what earlier requests put there, also
+     * those of other users. Only for endpoints that do not store anything there.
+     */
+    reuse?: boolean;
+    /** Runs in a fresh copy of the app for every request, unless `reuse` is set. */
     handler(context: Context<NoInfer<Input>, NoInfer<Code>>): NoInfer<OutputGiven> | Promise<NoInfer<OutputGiven>>;
   }
 

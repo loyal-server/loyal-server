@@ -10,7 +10,9 @@ use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
-use runtime::{Detail, Endpoints, Failure, Options, Program, Result, Rules, Server};
+use runtime::{
+    Detail, Endpoints, Failure, Options, Program, QUEUE_TIME, Result, Rules, Server, Terms,
+};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
@@ -42,7 +44,6 @@ pub async fn run(app: &Path, tests: &Path) -> Result<bool> {
         site: Arc::new(app),
     };
     let rules = Rules {
-        time: TIME,
         requests: Some(Arc::new(move |text| {
             let server = server.clone();
             Box::pin(async move { answer(&server, &text).await })
@@ -58,7 +59,13 @@ pub async fn run(app: &Path, tests: &Path) -> Result<bool> {
             println!("\n{file}");
         }
         let start = Instant::now();
-        let result = program.call(&test.name, index, RawValue::NULL.to_owned());
+        let terms = Terms {
+            time: TIME,
+            ..Terms::default()
+        };
+        let until = start + QUEUE_TIME;
+        let input = RawValue::NULL.to_owned();
+        let result = program.call(&test.name, index, input, terms, None, until);
         match result.await {
             Ok(_) => {
                 passed += 1;

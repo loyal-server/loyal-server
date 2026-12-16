@@ -159,7 +159,7 @@
 
   // What the app declares, for Rust to check. `other` names the fields we do not
   // know, since ignoring one could mean ignoring a rule the developer relies on.
-  const checkedFields = ["input", "output", "errors", "mcp"];
+  const checkedFields = ["input", "output", "errors", "mcp", "limits", "reuse"];
   const describe = (app) => {
     // JSON leaves out functions, which would look as if nothing was declared.
     const declared = (value) => (typeof value === "function" || typeof value === "symbol" ? false : value);

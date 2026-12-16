@@ -12,13 +12,12 @@
 
 ## Already built
 
-Phase 03 step 2 built the worker pool, loading at startup, replacing workers, the queue, static files with cache headers, body limits and graceful shutdown. Still missing: precompression, range requests, limits per endpoint, rate limits, limits on slow or idle connections, security headers beyond `nosniff`, and checks of the `Host` and `Origin` headers.
+Phase 03 step 2 built the worker pool, loading at startup, replacing workers, the queue, static files with cache headers, body limits and graceful shutdown. Phase 04 added limits per endpoint. Still missing: precompression, range requests, rate limits, limits on slow or idle connections, security headers beyond `nosniff`, and checks of the `Host` and `Origin` headers.
 
 ## Approach
 
 - Use an established Rust HTTP stack rather than writing one.
 - Static requests never enter JS.
-- Limit concurrent calls per endpoint, so that one that hangs cannot take every runtime.
 - At startup, a locked-down worker with a time limit loads the app and saves it as a V8 snapshot. The server checks its size and gives it to the other workers. If the app fails to load, the server does not start.
 - A worker process that overruns its time limit is killed and replaced by a spare.
 - The server treats every message from a worker as hostile. It keeps track of which user and endpoint each request belongs to, and never takes the worker's word for it.

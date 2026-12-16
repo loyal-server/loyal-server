@@ -9,6 +9,7 @@ mod pool;
 mod positions;
 mod program;
 mod query;
+mod queue;
 mod schema;
 mod site;
 mod text;
@@ -22,7 +23,7 @@ use tokio::net::TcpListener;
 
 pub use app::{App, Client, Endpoint};
 pub use http::{Detail, Endpoints, Server, error, serve};
-pub use pool::{Answer, Options, Rules};
+pub use pool::{Answer, Options, QUEUE_TIME, Rules, Terms};
 pub use program::{Failure, Program};
 pub use query::{is_used_by as uses_query, write as write_query};
 pub use schema::Schema;

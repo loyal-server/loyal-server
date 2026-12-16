@@ -582,3 +582,177 @@ fn describes_an_app() {
     let app: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(app["endpoints"][0]["path"], "/api/a");
 }
+
+#[test]
+fn each_endpoint_has_its_own_limits() {
+    let number = "output: { type: 'number' }";
+    let text = "input: { type: 'string' }, output: { type: 'number' }";
+    let fill = "const a = []; for (let i = 0; i < 100; i++) a.push(new Array(131072).fill(i)); return a.length;";
+    let server = Server::start(
+        &app_with(&[
+            (
+                "quick",
+                &format!("{number}, limits: {{ seconds: 0.3 }}"),
+                "while (true) {}",
+            ),
+            (
+                "patient",
+                &format!("{number}, limits: {{ seconds: 8 }}"),
+                "await sleep(5500); return 1;",
+            ),
+            // About 100 MB.
+            (
+                "large",
+                &format!("{number}, limits: {{ memoryMB: 256 }}"),
+                fill,
+            ),
+            ("usual", number, fill),
+            (
+                "small",
+                &format!("{text}, limits: {{ bodyKB: 1 }}"),
+                "return input.length;",
+            ),
+            (
+                "long",
+                &format!("{text}, limits: {{ bodyKB: 4096 }}"),
+                "return input.length;",
+            ),
+        ]),
+        &["--workers", "1"],
+    );
+    std::thread::scope(|scope| {
+        let patient = scope.spawn(|| server.call("patient", "").body);
+        let start = Instant::now();
+        assert_eq!(server.call("quick", "").status, 504);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(server.call("large", "").body, "100");
+        let usual = server.call("usual", "");
+        assert!(usual.body.contains("memory_limit"), "{}", usual.body);
+        assert_eq!(server.call("large", "").body, "100");
+        assert_eq!(patient.join().unwrap(), "1");
+    });
+    let long = |length| format!("\"{}\"", "x".repeat(length));
+    assert_eq!(server.call("small", &long(1000)).body, "1000");
+    let refused = server.call("small", &long(1100));
+    assert_eq!(refused.status, 413);
+    assert!(
+        refused.body.contains("larger than 1 kB"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(server.call("long", &long(3_000_000)).body, "3000000");
+}
+
+#[test]
+fn one_endpoint_cannot_take_every_runtime() {
+    let wait = "await sleep(1500); return 1;";
+    let server = Server::start(
+        &app_with(&[
+            (
+                "one",
+                "output: { type: 'number' }, limits: { atOnce: 1 }",
+                wait,
+            ),
+            ("half", "output: { type: 'number' }", wait),
+            ("ok", "", ""),
+        ]),
+        &["--workers", "1", "--calls-per-worker", "4"],
+    );
+    // Two run and four wait, while two runtimes are left for others.
+    std::thread::scope(|scope| {
+        let start = Instant::now();
+        let calls: Vec<_> = (0..6)
+            .map(|_| scope.spawn(|| server.call("half", "").status))
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(server.call("ok", "").status, 200);
+        assert!(
+            start.elapsed() < Duration::from_millis(1200),
+            "{:?}",
+            start.elapsed()
+        );
+        for call in calls {
+            assert_eq!(call.join().unwrap(), 200);
+        }
+        assert!(
+            start.elapsed() > Duration::from_millis(4400),
+            "{:?}",
+            start.elapsed()
+        );
+    });
+    // Leaving does not free the place, since the call still runs.
+    let mut stream = TcpStream::connect(&server.address).unwrap();
+    write!(
+        stream,
+        "POST /api/one HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\n"
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(stream);
+    std::thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    assert_eq!(server.call("one", "").status, 200);
+    assert!(
+        start.elapsed() > Duration::from_millis(2300),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn only_endpoints_that_ask_for_it_share_a_runtime() {
+    let count = "return ++count;";
+    let number = "output: { type: 'number' }";
+    let reuse = format!("{number}, reuse: true");
+    let server = Server::start(
+        &app_with(&[
+            ("a", &reuse, count),
+            ("b", &reuse, count),
+            ("fresh", number, count),
+            (
+                "large",
+                &format!("{reuse}, limits: {{ memoryMB: 100 }}"),
+                count,
+            ),
+            (
+                "late",
+                &reuse,
+                "sleep(60).then(() => count = 100); return ++count;",
+            ),
+        ]),
+        &["--workers", "1", "--calls-per-worker", "1"],
+    );
+    let call = |name: &str| server.call(name, "").body;
+    for (name, expected) in [
+        ("a", "1"),
+        ("a", "2"),
+        ("a", "3"),
+        // Nobody sees what another endpoint left behind.
+        ("fresh", "1"),
+        ("fresh", "1"),
+        ("a", "1"),
+        ("a", "2"),
+        ("b", "1"),
+        ("large", "1"),
+        ("large", "2"),
+        ("a", "1"),
+        // Not kept, because something was still running.
+        ("late", "1"),
+        ("late", "1"),
+    ] {
+        assert_eq!(call(name), expected, "{name}");
+    }
+    // Replaced now and then.
+    let mut last = 0;
+    let most = (0..1200).map(|_| {
+        let count: u32 = call("a").parse().unwrap();
+        assert!(count == last + 1 || count == 1, "{count} after {last}");
+        last = count;
+        count
+    });
+    assert_eq!(most.max(), Some(1000));
+}

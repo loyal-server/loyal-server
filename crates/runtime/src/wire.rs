@@ -30,6 +30,10 @@ pub struct Call {
     pub endpoint: u32,
     pub input: Box<RawValue>,
     pub time: Duration,
+    /// Bytes of heap, and as many again for `ArrayBuffer`s.
+    pub memory: usize,
+    /// Whether the next call of this endpoint may get the same runtime.
+    pub reuse: bool,
     /// Whether the handler may ask the server for something.
     pub requests: bool,
 }
@@ -48,6 +52,8 @@ pub struct Reply {
     pub outcome: Outcome,
     pub logs: Vec<String>,
     pub logs_dropped: u64,
+    /// Whether the runtime now waits for another call of the same endpoint.
+    pub kept: bool,
 }
 
 #[derive(Serialize, Deserialize)]

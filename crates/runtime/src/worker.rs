@@ -8,6 +8,7 @@ use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
 
 use engine::{Failure, Limits, Runtime};
 use serde_json::value::RawValue;
@@ -79,17 +80,47 @@ pub fn work(given: &str) -> Result<()> {
     Ok(())
 }
 
+/// How many calls a kept runtime gets, so that what it collects cannot grow
+/// without end.
+const MAX_REUSE: u32 = 1000;
+
+/// A runtime that waits for a call.
+struct Ready {
+    runtime: Runtime,
+    memory: usize,
+    /// The endpoint that it was kept for, and how many calls it has had.
+    kept: Option<(u32, u32)>,
+}
+
+impl Ready {
+    fn start(snapshot: &'static [u8], memory: usize) -> Result<Self> {
+        let limits = Limits {
+            heap: memory,
+            buffers: memory,
+            ..Limits::default()
+        };
+        let runtime = Runtime::start(snapshot, limits);
+        Ok(Self {
+            runtime: runtime.map_err(|failure| format!("cannot start the app: {failure:?}"))?,
+            memory,
+            kept: None,
+        })
+    }
+
+    fn fits(&self, call: &Call) -> bool {
+        let is_own = |(endpoint, _)| call.reuse && endpoint == call.endpoint;
+        self.memory == call.memory && self.kept.is_none_or(is_own)
+    }
+}
+
 fn serve(snapshot: &'static [u8], socket: UnixStream) -> Result<()> {
-    let start = || {
-        Runtime::start(snapshot, Limits::default())
-            .map_err(|failure| format!("cannot start the app: {failure:?}"))
-    };
+    let start = || Ready::start(snapshot, Limits::default().heap);
     event_loop()?.block_on(async {
         let gone = |error: std::io::Error| format!("the server is gone: {error}");
         socket.set_nonblocking(true).map_err(gone)?;
         let socket = tokio::net::UnixStream::from_std(socket).map_err(gone)?;
         let mut server = Connection::new(socket);
-        let mut runtime = start()?;
+        let mut ready = start()?;
         server.send(&FromWorker::Ready).await.map_err(gone)?;
         // The socket closes when the server retires this worker.
         while let Ok(message) = server.receive().await {
@@ -98,27 +129,50 @@ fn serve(snapshot: &'static [u8], socket: UnixStream) -> Result<()> {
                 // To a request whose call did not wait for it.
                 ToWorker::Answer(..) => continue,
             };
-            let reply = run(runtime, call, &mut server).await.map_err(gone)?;
+            let begun = Instant::now();
+            if !ready.fits(&call) {
+                // A thread can have only one at a time.
+                drop(ready);
+                ready = Ready::start(snapshot, call.memory)?;
+            }
+            let (reply, kept) = run(ready, call, begun, &mut server).await.map_err(gone)?;
             server.send(&FromWorker::Reply(reply)).await.map_err(gone)?;
             // Started after answering, so that nobody waits for it.
-            runtime = start()?;
+            ready = match kept {
+                Some(kept) => kept,
+                None => start()?,
+            };
         }
         Ok(())
     })
 }
 
 /// Passes on the handler's requests while it runs.
-async fn run(runtime: Runtime, call: Call, server: &mut Connection) -> std::io::Result<Reply> {
-    let mut runtime = runtime.with_time(call.time);
+async fn run(
+    ready: Ready,
+    call: Call,
+    begun: Instant,
+    server: &mut Connection,
+) -> std::io::Result<(Reply, Option<Ready>)> {
+    let mut runtime = ready.runtime;
+    runtime = runtime.with_time(call.time.saturating_sub(begun.elapsed()));
+    let calls = ready.kept.map_or(0, |(_, calls)| calls) + 1;
+    let keep = call.reuse && calls < MAX_REUSE;
     let (send, mut requests) = mpsc::unbounded_channel();
     if call.requests {
         runtime = runtime.with_requests(send);
     }
-    let mut running = pin!(runtime.call(call.endpoint, call.input.get()));
+    let mut running = pin!(async {
+        if keep {
+            return runtime.call_and_keep(call.endpoint, call.input.get()).await;
+        }
+        let (result, logs) = runtime.call(call.endpoint, call.input.get()).await;
+        (result, logs, None)
+    });
     // Numbers are not used again, since an answer can come too late.
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let mut waiting = HashMap::new();
-    let (result, logs) = loop {
+    let (result, logs, runtime) = loop {
         tokio::select! {
             biased;
             result = &mut running => break result,
@@ -138,11 +192,18 @@ async fn run(runtime: Runtime, call: Call, server: &mut Connection) -> std::io::
             }
         }
     };
-    Ok(Reply {
+    let reply = Reply {
         outcome: outcome(result),
         logs: logs.lines,
         logs_dropped: logs.dropped,
-    })
+        kept: runtime.is_some(),
+    };
+    let kept = runtime.map(|runtime| Ready {
+        runtime,
+        memory: ready.memory,
+        kept: Some((call.endpoint, calls)),
+    });
+    Ok((reply, kept))
 }
 
 fn outcome(result: std::result::Result<String, Failure>) -> Outcome {

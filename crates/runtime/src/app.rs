@@ -1,11 +1,13 @@
 //! What an app declares. This comes from app code, so everything is checked.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Result;
+use crate::pool::Terms;
 use crate::query;
 use crate::schema::Schema;
 use crate::text::printable;
@@ -71,6 +73,43 @@ pub struct Endpoint {
     /// `None` if agents cannot see it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<Exposed>,
+    pub limits: Limits,
+    /// Whether calls can share a runtime, and so what modules remember.
+    pub reuse: bool,
+}
+
+impl Endpoint {
+    pub fn terms(&self) -> Terms {
+        Terms {
+            time: Duration::from_secs_f64(self.limits.seconds),
+            memory: self.limits.memory_mb << 20,
+            reuse: self.reuse,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Limits {
+    pub seconds: f64,
+    #[serde(rename = "memoryMB")]
+    pub memory_mb: usize,
+    #[serde(rename = "bodyKB")]
+    pub body_kb: usize,
+    /// `None` is half of what the server can run.
+    #[serde(rename = "atOnce", skip_serializing_if = "Option::is_none")]
+    pub at_once: Option<usize>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        let terms = Terms::default();
+        Self {
+            seconds: terms.time.as_secs_f64(),
+            memory_mb: terms.memory >> 20,
+            body_kb: 1024,
+            at_once: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +157,8 @@ struct DeclaredEndpoint {
     output: Option<Value>,
     errors: Option<Value>,
     mcp: Option<Value>,
+    limits: Option<Value>,
+    reuse: Option<Value>,
     has_handler: Option<bool>,
     #[serde(default)]
     other: Vec<String>,
@@ -247,6 +288,43 @@ impl Problems {
             }
         }
         errors
+    }
+
+    fn limits(&mut self, file: &str, value: Option<&Value>) -> Limits {
+        let mut limits = Limits::default();
+        let Some(value) = value else {
+            return limits;
+        };
+        let Some(values) = value.as_object() else {
+            self.add(file, "\"limits\" must be an object");
+            return limits;
+        };
+        for (name, value) in values {
+            let mut read = |least: f64, most: f64, is_whole: bool| {
+                let number = value.as_f64().filter(|number| {
+                    (least..=most).contains(number) && (!is_whole || number.fract() == 0.0)
+                });
+                if number.is_none() {
+                    let kind = if is_whole {
+                        "a whole number"
+                    } else {
+                        "a number"
+                    };
+                    let rule = format!("limits.{name}: must be {kind} from {least} to {most}");
+                    self.add(file, rule);
+                }
+                number.unwrap_or(least)
+            };
+            match name.as_str() {
+                "seconds" => limits.seconds = read(0.1, 60.0, false),
+                // Less could be too little for the app itself.
+                "memoryMB" => limits.memory_mb = read(64.0, 512.0, true) as usize,
+                "bodyKB" => limits.body_kb = read(1.0, 8192.0, true) as usize,
+                "atOnce" => limits.at_once = Some(read(1.0, 10_000.0, true) as usize),
+                _ => self.add(file, format!("limits.{name}: there is no such limit")),
+            }
+        }
+        limits
     }
 
     /// Checks everything that agents and the users who approve them rely on.
@@ -400,6 +478,15 @@ impl App {
                 problems.add(file, problem);
             }
             let errors = problems.errors(file, endpoint.errors.as_ref());
+            let limits = problems.limits(file, endpoint.limits.as_ref());
+            let reuse = match endpoint.reuse {
+                None => false,
+                Some(Value::Bool(reuse)) => reuse,
+                Some(_) => {
+                    problems.add(file, "\"reuse\" must be true or false");
+                    false
+                }
+            };
             let mcp = problems.exposed(
                 file,
                 endpoint.mcp.as_ref(),
@@ -429,6 +516,8 @@ impl App {
                 output,
                 errors,
                 mcp,
+                limits,
+                reuse,
             });
         }
         if problems.0.is_empty() {
@@ -631,6 +720,32 @@ mod tests {
                 "errors.gone: must be {",
             ),
             (json!({ "errors": false }), "\"errors\" must be an object"),
+            (json!({ "reuse": 1 }), "\"reuse\" must be true or false"),
+            (json!({ "limits": 5 }), "\"limits\" must be an object"),
+            (
+                json!({ "limits": { "seconds": 0 } }),
+                "limits.seconds: must be a number from 0.1 to 60",
+            ),
+            (
+                json!({ "limits": { "seconds": null } }),
+                "limits.seconds: must be a number",
+            ),
+            (
+                json!({ "limits": { "memoryMB": 64.5 } }),
+                "must be a whole number from 64 to 512",
+            ),
+            (
+                json!({ "limits": { "bodyKB": 9000 } }),
+                "limits.bodyKB: must be",
+            ),
+            (
+                json!({ "limits": { "atOnce": 0 } }),
+                "limits.atOnce: must be",
+            ),
+            (
+                json!({ "limits": { "time": 5 } }),
+                "limits.time: there is no such limit",
+            ),
             (get(json!({ "type": "string" })), "input: must be an object"),
             (get(object(&lists)), "input: \"f\" can only be text"),
             (get(object(&object(&list))), "input: \"f\" can only be text"),

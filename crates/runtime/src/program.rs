@@ -1,12 +1,15 @@
 //! A loaded bundle with workers ready to run its handlers: an app's endpoints,
 //! or in development its tests.
 
+use std::time::Instant;
+
 use app_bundle::Bundle;
 use serde_json::value::RawValue;
 
 use crate::load::Loaded;
-use crate::pool::{Options, Pool, Refused, Rules};
+use crate::pool::{Options, Pool, Refused, Rules, Terms};
 use crate::positions::Positions;
+use crate::queue::Permit;
 use crate::text::printable;
 use crate::wire::Outcome;
 use crate::{Result, load};
@@ -66,14 +69,19 @@ impl Program {
         Ok((checked, program))
     }
 
-    /// Runs one handler, and prints what it logs under `name`.
+    /// Runs one handler, and prints what it logs under `name`. Waits for its turn
+    /// until `until`.
     pub async fn call(
         &self,
         name: &str,
         handler: usize,
         input: Box<RawValue>,
+        terms: Terms,
+        permit: Option<Permit>,
+        until: Instant,
     ) -> std::result::Result<Box<RawValue>, Failure> {
-        let reply = match self.pool.call(handler as u32, input).await {
+        let call = self.pool.call(handler as u32, input, terms, permit, until);
+        let reply = match call.await {
             Ok(reply) => reply,
             Err(Refused::Busy) => return Err(Failure::Busy),
             Err(Refused::Stopped) => return Err(Failure::Stopped),

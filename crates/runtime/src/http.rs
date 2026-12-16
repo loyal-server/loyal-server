@@ -2,7 +2,7 @@
 //! for the open internet.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_bundle::Bundle;
 use axum::Router;
@@ -14,8 +14,9 @@ use serde_json::json;
 use serde_json::value::RawValue;
 
 use crate::app::{App, Endpoint};
-use crate::pool::{Options, Rules};
+use crate::pool::{Options, QUEUE_TIME, Rules};
 use crate::program::{Failure, Program};
+use crate::queue::Gate;
 use crate::schema::{Invalid, Schema};
 use crate::text::printable;
 use crate::{Result, query, site};
@@ -23,7 +24,6 @@ use crate::{Result, query, site};
 /// Followed by the name of an endpoint. Our own client uses this, so that pages do
 /// not have to contain a list of all endpoints.
 const CALL: &str = "/_app/call/";
-const MAX_BODY: usize = 1024 * 1024;
 const BODY_TIME: Duration = Duration::from_secs(10);
 /// How long unfinished requests get when the server stops.
 const STOP_TIME: Duration = Duration::from_secs(10);
@@ -41,12 +41,22 @@ enum Way {
 pub struct Endpoints {
     app: App,
     program: Program,
+    /// One for each endpoint.
+    gates: Vec<Gate>,
 }
 
 impl Endpoints {
     pub async fn start(bundle: &Bundle, options: &Options) -> Result<Self> {
         let (app, program) = Program::start(bundle, options, Rules::default(), App::parse).await?;
-        Ok(Self { app, program })
+        // One that hangs must not take every runtime.
+        let half = (options.runtimes() / 2).max(1);
+        let gate = |endpoint: &Endpoint| Gate::new(endpoint.limits.at_once.unwrap_or(half));
+        let gates = app.endpoints.iter().map(gate).collect();
+        Ok(Self {
+            app,
+            program,
+            gates,
+        })
     }
 
     pub fn app(&self) -> &App {
@@ -190,14 +200,18 @@ fn is_json(headers: &HeaderMap) -> bool {
     kind.eq_ignore_ascii_case("application/json")
 }
 
-async fn body(request: Request, way: Way) -> std::result::Result<Bytes, Response<Body>> {
+async fn body(
+    request: Request,
+    way: Way,
+    most_kb: usize,
+) -> std::result::Result<Bytes, Response<Body>> {
     let is_json = is_json(request.headers());
-    let reading = to_bytes(request.into_body(), MAX_BODY);
+    let reading = to_bytes(request.into_body(), most_kb * 1024);
     let body = match tokio::time::timeout(BODY_TIME, reading).await {
         Ok(Ok(body)) => body,
         Ok(Err(_)) => {
-            let message = "The request is larger than 1 MB, or was cut off";
-            return Err(error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", message));
+            let message = format!("The request is larger than {most_kb} kB, or was cut off");
+            return Err(error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", &message));
         }
         Err(_) => {
             let message = "The request took too long to arrive";
@@ -278,7 +292,7 @@ fn output(schema: Option<&Schema>, output: &str) -> std::result::Result<String, 
 async fn call(endpoints: &Endpoints, index: usize, way: Way, request: Request) -> Response<Body> {
     let endpoint = &endpoints.app.endpoints[index];
     let query = request.uri().query().unwrap_or_default().to_string();
-    let body = match body(request, way).await {
+    let body = match body(request, way, endpoint.limits.body_kb).await {
         Ok(body) => body,
         Err(response) => return response,
     };
@@ -288,7 +302,16 @@ async fn call(endpoints: &Endpoints, index: usize, way: Way, request: Request) -
     };
     drop(body);
     let name = &endpoint.name;
-    let failure = match endpoints.program.call(name, index, input).await {
+    let until = Instant::now() + QUEUE_TIME;
+    let called = match endpoints.gates[index].enter(until).await {
+        Some(permit) => {
+            let terms = endpoint.terms();
+            let call = (endpoints.program).call(name, index, input, terms, Some(permit), until);
+            call.await
+        }
+        None => Err(Failure::Busy),
+    };
+    let failure = match called {
         Ok(returned) => match output(endpoint.output.as_ref(), returned.get()) {
             Ok(output) => return json_response(StatusCode::OK, output),
             Err(problem) => Failure::Output(problem),

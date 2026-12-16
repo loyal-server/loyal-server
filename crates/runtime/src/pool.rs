@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use engine::Limits;
@@ -15,13 +15,14 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::Result;
 use crate::load::{last_words, pair, spawn};
+use crate::queue::{Permit, Queue};
 use crate::wire::{Call, Connection, FromWorker, Reply, ToWorker};
 
 /// How long past its time limit a call may take before its worker is killed.
 const GRACE: Duration = Duration::from_millis(250);
 const START_TIME: Duration = Duration::from_secs(10);
 /// How long a call waits for a free runtime, and how many may wait.
-const QUEUE_TIME: Duration = Duration::from_secs(5);
+pub const QUEUE_TIME: Duration = Duration::from_secs(5);
 const MAX_QUEUE: usize = 1024;
 /// Workers are replaced now and then, because a fresh runtime does not remove an
 /// attacker who has escaped V8.
@@ -54,6 +55,11 @@ impl Options {
         }
     }
 
+    /// How many calls can run at the same time.
+    pub fn runtimes(&self) -> usize {
+        self.workers() * self.calls_per_worker.max(1)
+    }
+
     fn workers(&self) -> usize {
         let processors = std::thread::available_parallelism().map_or(1, |count| count.get());
         self.workers.unwrap_or(processors.min(8)).max(1)
@@ -72,18 +78,30 @@ pub type Answer =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Box<RawValue>> + Send>> + Send + Sync>;
 
 /// What every call of a pool gets.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Rules {
-    pub time: Duration,
     /// `None` if handlers may not ask for anything.
     pub requests: Option<Answer>,
 }
 
-impl Default for Rules {
+/// What one call may use.
+#[derive(Debug, Clone, Copy)]
+pub struct Terms {
+    pub time: Duration,
+    /// Bytes of heap, and as many again for `ArrayBuffer`s.
+    pub memory: usize,
+    /// Whether it may get a runtime that an earlier call of the same handler has
+    /// used, and leave it for the next.
+    pub reuse: bool,
+}
+
+impl Default for Terms {
     fn default() -> Self {
+        let Limits { time, heap, .. } = Limits::default();
         Self {
-            time: Limits::default().time,
-            requests: None,
+            time,
+            memory: heap,
+            reuse: false,
         }
     }
 }
@@ -93,12 +111,16 @@ const MAX_REQUESTS: usize = 16;
 
 struct Job {
     call: Call,
+    /// Told when a runtime has taken the call.
+    started: oneshot::Sender<()>,
     reply: oneshot::Sender<Reply>,
+    /// Held until the worker is done. A client can leave earlier, but its call
+    /// goes on.
+    permit: Option<Permit>,
 }
 
 pub struct Pool {
-    jobs: async_channel::Sender<Job>,
-    waiting: AtomicUsize,
+    queue: Arc<Queue<Job>>,
     rules: Rules,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -198,7 +220,7 @@ impl Pool {
         // One worker is always loaded and waiting to replace another.
         let (send, spares) = mpsc::channel(1);
         let spares = Arc::new(Mutex::new(spares));
-        let (jobs, queue) = async_channel::bounded(1);
+        let queue = Arc::new(Queue::new(MAX_QUEUE));
         let mut tasks = vec![tokio::spawn(keep_spare(starter, first, send))];
         for place in 0..options.workers() {
             let (spares, queue, rules) = (spares.clone(), queue.clone(), rules.clone());
@@ -216,50 +238,47 @@ impl Pool {
             }));
         }
         Ok(Self {
-            jobs,
-            waiting: AtomicUsize::new(0),
+            queue,
             rules,
             tasks,
         })
     }
 
+    /// Waits for a runtime until `until`, and then for the result.
     pub async fn call(
         &self,
         endpoint: u32,
         input: Box<RawValue>,
+        terms: Terms,
+        permit: Option<Permit>,
+        until: Instant,
     ) -> std::result::Result<Reply, Refused> {
         let (reply, answer) = oneshot::channel();
+        let (started, starting) = oneshot::channel();
         let call = Call {
             endpoint,
             input,
-            time: self.rules.time,
+            time: terms.time,
+            memory: terms.memory,
+            reuse: terms.reuse,
             requests: self.rules.requests.is_some(),
         };
-        {
-            let _waiting = Waiting::new(&self.waiting).ok_or(Refused::Busy)?;
-            match tokio::time::timeout(QUEUE_TIME, self.jobs.send(Job { call, reply })).await {
-                Ok(Ok(())) => {}
-                _ => return Err(Refused::Busy),
-            }
+        let job = Job {
+            call,
+            started,
+            reply,
+            permit,
+        };
+        let place = self.queue.push(job, terms.reuse.then_some(endpoint));
+        let place = place.ok_or(Refused::Busy)?;
+        match tokio::time::timeout_at(until.into(), starting).await {
+            Ok(Ok(())) => {}
+            // It was handed to a worker that ended in the same moment.
+            Ok(Err(_)) => return Err(Refused::Stopped),
+            Err(_) => return Err(Refused::Busy),
         }
+        drop(place);
         answer.await.map_err(|_| Refused::Stopped)
-    }
-}
-
-/// Counts a waiting call, also when its client gives up.
-struct Waiting<'a>(&'a AtomicUsize);
-
-impl<'a> Waiting<'a> {
-    fn new(count: &'a AtomicUsize) -> Option<Self> {
-        let before = count.fetch_add(1, Ordering::Relaxed);
-        let waiting = Self(count);
-        (before < MAX_QUEUE).then_some(waiting)
-    }
-}
-
-impl Drop for Waiting<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -321,7 +340,7 @@ enum End {
 /// Returns when the worker is gone, with the reason if it was not planned.
 async fn run(
     mut worker: Worker,
-    queue: &async_channel::Receiver<Job>,
+    queue: &Arc<Queue<Job>>,
     rules: &Rules,
     most: u64,
 ) -> Option<String> {
@@ -369,28 +388,34 @@ async fn run(
 /// Feeds one runtime, one call at a time.
 async fn serve(
     mut socket: Connection,
-    queue: async_channel::Receiver<Job>,
+    queue: Arc<Queue<Job>>,
     rules: Rules,
     calls: Arc<AtomicU64>,
     most: u64,
     until: Instant,
 ) -> End {
+    let mut kept = None;
     while calls.load(Ordering::Relaxed) < most {
-        let job = tokio::select! {
-            job = queue.recv() => job,
-            () = tokio::time::sleep_until(until.into()) => return End::Retired,
-        };
-        let Ok(Job { call, reply }) = job else {
+        let Some(job) = queue.pull(kept, until).await else {
             return End::Retired;
         };
+        let Job {
+            call,
+            started,
+            reply,
+            permit: _permit,
+        } = job;
         // The client may have left while this was waiting.
-        if reply.is_closed() {
+        if reply.is_closed() || started.send(()).is_err() {
             continue;
         }
         calls.fetch_add(1, Ordering::Relaxed);
+        let (endpoint, time) = (call.endpoint, call.time);
         let exchange = exchange(&mut socket, ToWorker::Call(call), &rules);
-        match tokio::time::timeout(rules.time + GRACE, exchange).await {
+        match tokio::time::timeout(time + GRACE, exchange).await {
             Ok(Ok(answer)) => {
+                // If this is a lie, the next call only takes a little longer.
+                kept = answer.kept.then_some(endpoint);
                 let _ = reply.send(answer);
             }
             Ok(Err(reason)) => return End::Broken(reason),
@@ -411,25 +436,31 @@ mod tests {
     /// How a call ends if the worker, taken over by an attacker, sends this.
     async fn end(bytes: &[u8]) -> (&'static str, bool) {
         let (ours, mut theirs) = UnixStream::pair().unwrap();
-        let (jobs, queue) = async_channel::bounded(1);
+        let queue = Arc::new(Queue::new(1));
+        let (started, _starting) = oneshot::channel();
         let (reply, answer) = oneshot::channel();
         let call = Call {
             endpoint: 0,
             input: RawValue::NULL.to_owned(),
             time: Duration::from_secs(5),
+            memory: 64 << 20,
+            reuse: false,
             requests: false,
         };
-        jobs.send(Job { call, reply })
-            .await
-            .unwrap_or_else(|_| panic!());
-        jobs.close();
+        let job = Job {
+            call,
+            started,
+            reply,
+            permit: None,
+        };
+        let _place = queue.push(job, None).unwrap();
         let until = Instant::now() + MAX_AGE;
         let serving = serve(
             Connection::new(ours),
-            queue,
+            queue.clone(),
             Rules::default(),
             Arc::default(),
-            10,
+            1,
             until,
         );
         // The worker may be cut off before it has sent everything.
@@ -449,8 +480,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_that_breaks_the_protocol_is_given_up() {
-        let reply =
-            |outcome| json!({ "Reply": { "outcome": outcome, "logs": [], "logs_dropped": 0 } });
+        let reply = |outcome| json!({ "Reply": { "outcome": outcome, "logs": [], "logs_dropped": 0, "kept": false } });
         let good = frame(&reply(json!({ "Done": [1] })).to_string());
         assert_eq!(end(&good).await, ("retired", true));
 
@@ -463,7 +493,8 @@ mod tests {
             broken
         );
         // Not JSON, though it would reach the client as JSON.
-        let text = r#"{"Reply":{"outcome":{"Done":<script>},"logs":[],"logs_dropped":0}}"#;
+        let text =
+            r#"{"Reply":{"outcome":{"Done":<script>},"logs":[],"logs_dropped":0,"kept":false}}"#;
         assert_eq!(end(&frame(text)).await, broken);
         assert_eq!(end(&frame(&"[".repeat(1_000_000))).await, broken);
         let unexpected = ("it sent something unexpected", false);

@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use deno_core::{JsRuntime, PollEventLoopOptions, RuntimeOptions, scope, v8};
@@ -109,22 +110,62 @@ impl Runtime {
     /// Consumes the runtime, so that nothing one request leaves behind can reach
     /// the next.
     pub async fn call(mut self, endpoint: u32, input: &str) -> (Result<String, Failure>, Logs) {
+        let (result, logs, _) = self.attempt(endpoint, input).await;
+        (result, logs)
+    }
+
+    /// Like `call`, but gives the runtime back if it can take another call. What
+    /// the app keeps in its modules is then still there, so this is only for
+    /// endpoints that ask for it.
+    pub async fn call_and_keep(
+        mut self,
+        endpoint: u32,
+        input: &str,
+    ) -> (Result<String, Failure>, Logs, Option<Self>) {
+        let (result, logs, is_idle) = self.attempt(endpoint, input).await;
+        let is_fine = matches!(result, Ok(_) | Err(Failure::Declared(_)));
+        // The next call should not fail for what this one left in memory.
+        let mut used = || {
+            let statistics = self.runtime.v8_isolate().get_heap_statistics();
+            statistics.used_heap_size()
+        };
+        let can_stay = is_fine && is_idle && used() < self.limits.heap / 2;
+        (result, logs, can_stay.then_some(self))
+    }
+
+    /// Also returns whether nothing that the handler started is still running.
+    async fn attempt(
+        &mut self,
+        endpoint: u32,
+        input: &str,
+    ) -> (Result<String, Failure>, Logs, bool) {
         let deadline = Instant::now() + self.limits.time;
         // The watchdog stops code that never yields. The timeout stops code
         // that yields but never finishes.
         let armed = Watchdog::global().arm(deadline, self.isolate.clone(), self.stop.clone());
-        let result = tokio::time::timeout_at(deadline.into(), self.run(endpoint, input)).await;
+        let running = async {
+            let result = self.run(endpoint, input).await;
+            // Otherwise it could go on during someone else's call. This can run
+            // app code, so it belongs to this call's time.
+            let is_idle = std::future::poll_fn(|context| {
+                let options = PollEventLoopOptions::default();
+                let state = self.runtime.poll_event_loop(context, options);
+                Poll::Ready(matches!(state, Poll::Ready(Ok(()))))
+            });
+            (result, is_idle.await)
+        };
+        let result = tokio::time::timeout_at(deadline.into(), running).await;
         drop(armed);
         if result.is_err() {
             self.stop.set(StopReason::TIME);
         }
         // A stop can also make the call end with an error of its own.
-        let result = match (self.stop.failure(), result) {
-            (Some(failure), _) => Err(failure),
+        let (result, is_idle) = match (self.stop.failure(), result) {
+            (Some(failure), _) => (Err(failure), false),
             (None, Ok(result)) => result,
-            (None, Err(_)) => Err(Failure::Time),
+            (None, Err(_)) => (Err(Failure::Time), false),
         };
-        (result, self.logs.take())
+        (result, self.logs.take(), is_idle)
     }
 
     async fn run(&mut self, endpoint: u32, input: &str) -> Result<String, Failure> {

@@ -98,6 +98,15 @@ impl App {
         serde_json::from_str(&text).unwrap()
     }
 
+    /// One after the other, each in the runtime of the one before if that could be
+    /// kept. Adds whether it was.
+    pub fn calls_in_one(&self, calls: &[(u32, Value)]) -> Vec<String> {
+        let task = json!({ "use": self.folder, "calls": calls, "keep": true });
+        start(&task, Duration::from_secs(60)).expect("should not hang");
+        let text = std::fs::read_to_string(self.folder.join("results.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
     /// `None` if it had to be killed, otherwise whether all went as expected.
     pub fn attack(&self, names: &[&str], limit: Duration) -> Option<Result<(), String>> {
         let output = start(&json!({ "attack": self.folder, "names": names }), limit)?;
@@ -166,8 +175,22 @@ fn child() {
         let calls: Vec<(u32, Value)> = serde_json::from_value(task["calls"].clone()).unwrap();
         let results: Vec<String> = block_on(async {
             let mut results = Vec::new();
+            let mut kept: Option<Runtime> = None;
             for (endpoint, input) in calls {
-                let runtime = Runtime::start(snapshot, Limits::default()).unwrap();
+                let start = || Runtime::start(snapshot, Limits::default()).unwrap();
+                let runtime = kept.take().unwrap_or_else(start);
+                if task["keep"] == true {
+                    let input = input.to_string();
+                    let (result, logs, runtime) = runtime.call_and_keep(endpoint, &input).await;
+                    let word = if runtime.is_some() {
+                        "kept"
+                    } else {
+                        "not kept"
+                    };
+                    results.push(format!("{} ({word})", describe((result, logs))));
+                    kept = runtime;
+                    continue;
+                }
                 results.push(describe(runtime.call(endpoint, &input.to_string()).await));
             }
             results
