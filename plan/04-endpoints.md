@@ -54,8 +54,11 @@ export default defineEndpoint({
 - Rules: `min`, `max`, `pattern`, `email`, `url`, `date`, `dateTime`, `optional`, `default`, `describe`.
 - A schema is plain JSON Schema (2020-12) from the start, so there is no conversion that can lose something.
 - The server accepts only the keywords that `schema` writes, and limits their depth and size. Anything else stops the app from starting.
-- Patterns run on Rust's `regex`, which cannot be made to hang by a crafted text.
-- The worker gets the checked value as the server read it, with defaults filled in.
+- Patterns run on Rust's `regex`, which cannot be made to hang by a crafted text. It reads some patterns differently from JavaScript, so those are translated, or refused if they cannot be, such as lookaheads.
+- `url` accepts only http and https, since `javascript:` addresses are dangerous in links.
+- The server checks data while reading it and writes a clean copy, with defaults filled in. Only the copy is passed on, so a field that appears twice cannot hide anything. The copy is limited to 8 MB, since defaults can make it much longer than what was sent.
+- Whole numbers end where JavaScript stops telling them apart, and the schema says so.
+- `optional` and `default` are only for fields of an object. With an object schema, an empty body counts as `{}`.
 
 ### Requests and answers
 
@@ -138,7 +141,7 @@ fetch: {
 
 Each ends with something that runs:
 
-1. **Schemas.** `schema`, its types, and validation of input and output in the server. `orders` uses them, and a failed check names the field.
+1. **Schemas.** `schema`, its types, and validation of input and output in the server. `orders` uses them, and a failed check names the field. *Built 2026-12-15. Tested on macOS and Linux arm64.*
 2. **The rest of the format.** Declared errors, scopes, `mcp`, query strings, and `script-server check --json`, which exports the registry.
 3. **Typed client**, for the front end and tests.
 4. **Limits and reuse** per endpoint.

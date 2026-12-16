@@ -25,11 +25,14 @@ engine.workspace = true
 mime_guess = { version = "2", default-features = false }
 oxc_sourcemap = "11"
 percent-encoding = "2"
+regex = "1"
 sandbox.workspace = true
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+# JavaScript reads numbers exactly, and forms show fields in their order.
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+url = "2"
 
 [dev-dependencies]
 app-build.workspace = true

@@ -60,7 +60,7 @@ fn the_example_is_in_order() {
     let (is_ok, text) = run("check", &project);
     assert!(is_ok, "{text}");
     let (is_ok, text) = run("test", &project);
-    assert!(is_ok && text.contains("2 passed"), "{text}");
+    assert!(is_ok && text.contains("3 passed"), "{text}");
 }
 
 #[test]
@@ -96,18 +96,92 @@ export default defineEndpoint({
 }
 
 #[test]
+fn schemas_give_handlers_their_types() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    let endpoint = |input: &str, output: &str, handler: &str| {
+        let text = format!(
+            "import {{ defineEndpoint, schema }} from 'script-server';
+const exact = <T>() => <U>(_: (<V>() => V extends T ? 1 : 2) extends (<V>() => V extends U ? 1 : 2) ? U : never) => {{}};
+export default defineEndpoint({{ name: 'greet', path: '/greet', access: 'public',
+  {input}
+  {output}
+  {handler}
+}});"
+        );
+        save(&project, "endpoints/greet.ts", &text);
+        run("check", &project)
+    };
+    let input = "input: schema.object({
+    a: schema.string().min(1).pattern(/^a/), b: schema.int().optional(), c: schema.oneOf('x', 'y').default('x'),
+    d: schema.array(schema.object({ e: schema.number().nullable() })).max(3), f: schema.record(schema.boolean()) }),";
+    let output = "output: schema.object({ n: schema.number(), o: schema.string().default('') }),";
+    let got = "{ a: string; b?: number; c: 'x' | 'y'; d: { e: number | null }[]; f: Record<string, boolean> }";
+    let good =
+        format!("handler: ({{ input }}) => {{ exact<{got}>()(input); return {{ n: 1 }}; }},");
+    let (is_ok, text) = endpoint(input, output, &good);
+    assert!(is_ok, "{text}");
+    let (is_ok, text) = endpoint(
+        "",
+        "",
+        "handler: async ({ input }) => { exact<null>()(input); },",
+    );
+    assert!(is_ok, "{text}");
+
+    for (input, output, handler) in [
+        (input, output, "handler: ({ input }) => ({ n: input.b }),"),
+        (input, output, "handler: ({ input }) => ({ n: input.z }),"),
+        (input, output, "handler: () => ({ n: 'text' }),"),
+        (input, output, "handler: () => {},"),
+        ("", "", "handler: () => 1,"),
+        ("input: schema.boolean().min(1),", "", "handler() {},"),
+        ("input: schema.string().optional(),", "", "handler() {},"),
+        (
+            "input: schema.array(schema.string().default('')),",
+            "",
+            "handler() {},",
+        ),
+    ] {
+        let (is_ok, text) = endpoint(input, output, handler);
+        assert!(
+            !is_ok && text.contains("endpoints/greet.ts:"),
+            "{input} {handler} {text}"
+        );
+    }
+    // Mistakes that only show when the app is loaded name the field.
+    for (input, problem) in [
+        (
+            "input: schema.string().pattern('(?=a)'),",
+            "endpoints/greet.ts: input: the pattern (?=a) uses",
+        ),
+        (
+            "input: schema.object({ a: schema.string().max(-1) }),",
+            "endpoints/greet.ts: input.a: \"maxLength\" must be",
+        ),
+        (
+            "input: schema.string().optional() as any,",
+            "at endpoints/greet.ts:3:16",
+        ),
+    ] {
+        let (is_ok, text) = endpoint(input, "", "handler() {},");
+        assert!(!is_ok && text.contains(problem), "{problem}: {text}");
+    }
+}
+
+#[test]
 fn tests_use_the_real_app() {
     let folder = shop();
     let project = folder.path().join("shop");
     save(
         &project,
         "endpoints/a.ts",
-        "let calls = 0;
-export default { name: 'a', method: 'PUT', path: '/a', access: 'public',
+        "import { schema } from 'script-server';
+const text = schema.string(); let calls = 0;
+export default { name: 'a', method: 'PUT', path: '/a', access: 'public', input: text, output: schema.array(text),
   handler: async ({ input, request, sleep }) => {
     if (input === 'loop') while (true);
     if (input === 'throw') throw new Error('why');
-    return [++calls, typeof request, input];
+    return [`${++calls}`, typeof request, input];
   } };",
     );
     save(
@@ -115,9 +189,9 @@ export default { name: 'a', method: 'PUT', path: '/a', access: 'public',
         "tests/pass.test.ts",
         "import { expect, test } from 'script-server/test';
 test('every call starts fresh', async ({ app }) => {
-  const results = await Promise.all([1, 2, 3].map((n) => app.call('a', n)));
+  const results = await Promise.all(['x', 'y', 'z'].map((n) => app.call('a', n)));
   // Endpoints cannot ask the server for anything, unlike tests.
-  expect(results.map(({ output }) => output)).toEqual([1, 2, 3].map((n) => [1, 'undefined', n]));
+  expect(results.map(({ output }) => output)).toEqual(['x', 'y', 'z'].map((n) => ['1', 'undefined', n]));
 });
 test('limits are real', async ({ app }) => {
   expect((await app.call('a', 'loop')).error).toMatchObject({ code: 'time_limit', status: 504 });
@@ -126,7 +200,7 @@ test('errors have a reason', async ({ app }) => {
   const { output, error } = await app.call('a', 'throw');
   expect(output).toBe(undefined);
   expect(error?.message).toBe('Internal error');
-  expect(error?.detail).toContain('endpoints/a.ts:5:34');
+  expect(error?.detail).toContain('endpoints/a.ts:6:34');
 });
 test('matchers', async () => {
   expect({ a: [1, { b: 2 }], c: undefined }).toEqual({ a: [1, { b: 2 }] });

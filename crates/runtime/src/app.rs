@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Result;
+use crate::schema::Schema;
 use crate::text::printable;
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -38,6 +39,12 @@ pub struct Endpoint {
     pub description: Option<String>,
     pub method: String,
     pub path: String,
+    /// `None` if it takes no input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Schema>,
+    /// `None` if it returns nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Schema>,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +63,8 @@ struct DeclaredEndpoint {
     method: Option<Value>,
     path: Option<Value>,
     access: Option<Value>,
+    input: Option<Value>,
+    output: Option<Value>,
     has_handler: Option<bool>,
     #[serde(default)]
     other: Vec<String>,
@@ -166,6 +175,13 @@ impl App {
             for field in &endpoint.other {
                 problems.add(file, format!("\"{field}\" is not supported yet"));
             }
+            let mut schema = |field: &str, json: Option<Value>| {
+                let schema = Schema::parse(field, &json?);
+                let schema = schema.map_err(|problem| problems.add(file, problem));
+                schema.ok()
+            };
+            let input = schema("input", endpoint.input);
+            let output = schema("output", endpoint.output);
             let description = match endpoint.description {
                 None => None,
                 Some(Value::String(text)) => Some(text),
@@ -191,6 +207,8 @@ impl App {
                 description,
                 method,
                 path,
+                input,
+                output,
             });
         }
         if problems.0.is_empty() {

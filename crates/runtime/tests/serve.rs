@@ -122,12 +122,20 @@ impl Server {
     }
 }
 
-/// An app whose endpoints are `POST /api/<name>`.
+/// An app whose endpoints are `POST /api/<name>`. They take nothing and return a
+/// number or nothing.
 fn app(handlers: &[(&str, &str)]) -> Files {
+    let output = "output: { anyOf: [{ type: 'number' }, { type: 'null' }] }";
+    let handlers = handlers.iter().map(|(name, body)| (*name, output, *body));
+    app_with(&handlers.collect::<Vec<_>>())
+}
+
+/// Each endpoint is a name, its schemas and the body of its handler.
+fn app_with(handlers: &[(&str, &str, &str)]) -> Files {
     let endpoints: String = (handlers.iter())
-        .map(|(name, body)| {
+        .map(|(name, schemas, body)| {
             format!(
-                "['{name}.js', {{ name: '{name}', path: '/api/{name}', access: 'public',
+                "['{name}.js', {{ name: '{name}', path: '/api/{name}', access: 'public', ...{{ {schemas} }},
                   async handler({{ input, log, sleep }}) {{ {body} }} }}],\n"
             )
         })
@@ -213,28 +221,34 @@ fn serves_static_files() {
 
 #[test]
 fn runs_endpoints() {
+    let text = "{ type: 'string' }";
+    let number = "output: { type: 'number' }";
     let server = Server::start(
-        &app(&[
-            ("echo", "return input;"),
-            ("count", "return [++count, started];"),
-            ("random", "return Math.random();"),
-            ("nothing", ""),
+        &app_with(&[
             (
-                "deep",
-                "let a = []; for (let i = 0; i < 2000; i++) a = [a]; return a;",
+                "echo",
+                &format!("input: {text}, output: {text}"),
+                "return input;",
             ),
-            ("large", "return 'x'.repeat(9e6);"),
-            ("wait", "await sleep(300); return 1;"),
+            (
+                "count",
+                "output: { type: 'array', items: { type: 'number' } }",
+                "return [++count, started];",
+            ),
+            ("random", number, "return Math.random();"),
+            ("nothing", "", ""),
+            (
+                "large",
+                &format!("output: {text}"),
+                "return 'x'.repeat(9e6);",
+            ),
+            ("wait", number, "await sleep(300); return 1;"),
         ]),
         &["--workers", "1"],
     );
-    let echo = server.call("echo", r#"{"a":[1,"é\u0000"]}"#);
-    assert_eq!(
-        (echo.status, echo.body.as_str()),
-        (200, r#"{"a":[1,"é\u0000"]}"#)
-    );
+    let echo = server.call("echo", r#""é\u0000""#);
+    assert_eq!((echo.status, echo.body.as_str()), (200, r#""é\u0000""#));
     assert_eq!(echo.header("cache-control"), Some("no-store"));
-    assert_eq!(server.call("echo", "").body, "null");
     assert_eq!(server.call("nothing", "").body, "null");
 
     // Every call starts from the loaded app, and nothing is left of the last.
@@ -246,8 +260,6 @@ fn runs_endpoints() {
         server.call("random", "").body
     );
 
-    let deep = server.call("deep", "");
-    assert_eq!((deep.status, deep.body.len()), (200, 4002));
     assert_eq!(server.call("large", "").status, 500);
     server.expect_log("large failed: the result is larger than 8 MB");
 
@@ -295,7 +307,7 @@ fn errors_stay_in_the_log_and_name_the_source() {
     );
     write(
         "endpoints/a.ts",
-        "import { check } from '../lib/check';\n\nexport default {\n  name: 'a', path: '/api/a', access: 'public',\n  handler({ input, log }: any) {\n    log('one\\ntwo \\u001b[31m');\n    check(input);\n  },\n};\n",
+        "import { check } from '../lib/check';\n\nexport default {\n  name: 'a', path: '/api/a', access: 'public', input: { type: 'string' },\n  handler({ input, log }: any) {\n    log('one\\ntwo \\u001b[31m');\n    check(input);\n  },\n};\n",
     );
     let files = build(project.path());
     let server = Server::start(&files, &[]);
@@ -314,6 +326,62 @@ fn build(project: &Path) -> Files {
     tokio
         .block_on(app_build::server(project, Mode::Production))
         .unwrap()
+}
+
+#[test]
+fn checks_input_and_output() {
+    let user = "{ type: 'object', additionalProperties: false, required: ['name'], properties: {
+        name: { type: 'string', maxLength: 5 }, role: { type: 'string', default: 'guest' } } }";
+    let server = Server::start(
+        &app_with(&[
+            (
+                "user",
+                &format!("input: {user}, output: {user}"),
+                "return input;",
+            ),
+            (
+                "leak",
+                &format!("output: {user}"),
+                "return { name: 'Sam', hash: 'secret' };",
+            ),
+            ("undeclared", "", "return 'secret';"),
+            (
+                "optional",
+                "input: { type: 'object', additionalProperties: { type: 'number' } },
+                 output: { type: 'number' }",
+                "return Object.keys(input).length;",
+            ),
+        ]),
+        &[],
+    );
+    let user = server.call("user", r#"{"name":"Sam"}"#);
+    assert_eq!(user.body, r#"{"name":"Sam","role":"guest"}"#);
+
+    let wrong = server.call("user", r#"{"name":"secret","admin":1}"#);
+    assert_eq!(wrong.status, 400);
+    let body: serde_json::Value = serde_json::from_str(&wrong.body).unwrap();
+    assert_eq!(body["error"]["code"], "invalid_input");
+    let problems = serde_json::json!([
+        { "path": "name", "message": "must have at most 5 characters" },
+        { "path": "admin", "message": "is not a known field" },
+    ]);
+    assert_eq!(body["error"]["problems"], problems);
+    assert!(!wrong.body.contains("secret"));
+
+    for name in ["leak", "undeclared"] {
+        let answer = server.call(name, "");
+        assert_eq!(answer.status, 500);
+        assert!(!answer.body.contains("secret"), "{}", answer.body);
+        assert!(!answer.body.contains("hash"), "{}", answer.body);
+    }
+    server.expect_log("leak returned something that its \"output\" schema does not allow:");
+    server.expect_log("    hash is not a known field");
+    server.expect_log("undeclared returned something, but has no \"output\" schema");
+
+    assert_eq!(server.call("optional", "").body, "0");
+    for (input, status) in [("null", 500), ("{}", 500), ("[]", 400), ("{\"a\":1}", 400)] {
+        assert_eq!(server.call("undeclared", input).status, status, "{input}");
+    }
 }
 
 #[test]

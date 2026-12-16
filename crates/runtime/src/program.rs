@@ -25,6 +25,8 @@ pub enum Failure {
     Memory,
     /// What app code threw, with positions in the developer's files.
     Error(String),
+    /// What is wrong with the result.
+    Output(String),
 }
 
 impl std::fmt::Display for Failure {
@@ -35,6 +37,7 @@ impl std::fmt::Display for Failure {
             Self::Time => write!(f, "was stopped: it took too long"),
             Self::Memory => write!(f, "was stopped: it used too much memory"),
             Self::Error(error) => write!(f, "failed: {error}"),
+            Self::Output(problem) => f.write_str(problem),
         }
     }
 }

@@ -140,9 +140,7 @@ impl Plugin for Server {
     async fn load(&self, _: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
         let code = match args.id {
             ENTRY => self.entry.clone(),
-            LIBRARY_ID => "export const defineApp = (app) => app;
-                 export const defineEndpoint = (endpoint) => endpoint;"
-                .into(),
+            LIBRARY_ID => include_str!("library.js").into(),
             TEST_LIBRARY => include_str!("test_library.js").into(),
             LIBRARY_TEST_ID => format!("export {{ test, expect }} from {TEST_LIBRARY:?};"),
             id => match id.strip_prefix(TEST_FILE) {

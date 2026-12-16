@@ -11,7 +11,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 const ENDPOINT: &str = "const started = Math.random();
-    export default { name: 'a', path: '/a', access: 'public', handler: () => [ANSWER, started] };";
+    export default { name: 'a', path: '/a', access: 'public', output: { type: 'array', items: { type: 'number' } }, handler: () => [ANSWER, started] };";
 
 struct Dev {
     child: Child,

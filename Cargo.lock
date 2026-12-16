@@ -3925,11 +3925,13 @@ dependencies = [
  "mime_guess",
  "oxc_sourcemap",
  "percent-encoding",
+ "regex",
  "sandbox",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]

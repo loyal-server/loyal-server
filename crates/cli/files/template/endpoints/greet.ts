@@ -1,12 +1,16 @@
-import { defineEndpoint } from "script-server";
+import { defineEndpoint, schema } from "script-server";
 
 export default defineEndpoint({
   name: "greet",
   description: "Says hello.",
   path: "/api/greet",
   access: "public",
-  handler({ input }: { input: { name?: string } | null }) {
-    const name = input?.name?.trim() || "stranger";
+  input: schema.object({
+    name: schema.string().max(100).default("").describe("Who to greet"),
+  }),
+  output: schema.object({ text: schema.string() }),
+  handler({ input }) {
+    const name = input.name.trim() || "stranger";
     return { text: `Hello, ${name}!` };
   },
 });

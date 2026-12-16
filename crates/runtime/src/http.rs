@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use app_bundle::Bundle;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::{Method, Response, StatusCode};
@@ -16,6 +16,8 @@ use serde_json::value::RawValue;
 use crate::app::{App, Endpoint};
 use crate::pool::{Options, Rules};
 use crate::program::{Failure, Program};
+use crate::schema::{Invalid, Schema};
+use crate::text::printable;
 use crate::{Result, site};
 
 const MAX_BODY: usize = 1024 * 1024;
@@ -164,8 +166,7 @@ fn is_json(headers: &HeaderMap) -> bool {
     kind.eq_ignore_ascii_case("application/json")
 }
 
-/// The request body, checked to be JSON. An empty one is `null`.
-async fn input(request: Request) -> std::result::Result<Box<RawValue>, Response<Body>> {
+async fn body(request: Request) -> std::result::Result<Bytes, Response<Body>> {
     let is_json = is_json(request.headers());
     let reading = to_bytes(request.into_body(), MAX_BODY);
     let body = match tokio::time::timeout(BODY_TIME, reading).await {
@@ -179,26 +180,53 @@ async fn input(request: Request) -> std::result::Result<Box<RawValue>, Response<
             return Err(error(StatusCode::REQUEST_TIMEOUT, "too_slow", message));
         }
     };
-    if body.is_empty() {
-        return Ok(RawValue::NULL.to_owned());
-    }
     // Other sites can make a browser send a form or plain text here without
     // asking, but not this type.
-    if !is_json {
+    if !is_json && !body.is_empty() {
+        let status = StatusCode::UNSUPPORTED_MEDIA_TYPE;
         let message = "Send JSON, with the content type application/json";
-        return Err(error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "not_json",
-            message,
-        ));
+        return Err(error(status, "not_json", message));
     }
-    serde_json::from_slice(&body).map_err(|_| {
-        error(
-            StatusCode::BAD_REQUEST,
-            "invalid_json",
-            "This is not valid JSON",
-        )
+    Ok(body)
+}
+
+/// What the handler gets. Only data that the schema allows reaches a worker.
+fn input(schema: Option<&Schema>, body: &[u8]) -> std::result::Result<String, Response<Body>> {
+    let bad = StatusCode::BAD_REQUEST;
+    let Some(schema) = schema else {
+        return match body.trim_ascii() {
+            b"" | b"null" | b"{}" => Ok("null".into()),
+            _ => Err(error(bad, "invalid_input", "This takes no input")),
+        };
+    };
+    // So that nothing needs to be sent if every field is optional.
+    let body = match body {
+        b"" if schema.is_object() => b"{}".as_slice(),
+        b"" => b"null",
+        body => body,
+    };
+    schema.check(body).map_err(|invalid| match invalid {
+        Invalid::NotJson => error(bad, "invalid_json", "This is not valid JSON"),
+        Invalid::Problems(problems) => {
+            let message = "The input does not match what this endpoint accepts";
+            let error =
+                json!({ "code": "invalid_input", "message": message, "problems": problems });
+            json_response(bad, json!({ "error": error }).to_string())
+        }
     })
+}
+
+/// What the caller gets. The worker may be under an attacker's control, so this
+/// is the check that counts.
+fn output(schema: Option<&Schema>, output: &str) -> std::result::Result<String, String> {
+    match schema {
+        None if output.trim() == "null" => Ok("null".into()),
+        None => Err("returned something, but has no \"output\" schema".into()),
+        Some(schema) => schema.check(output.as_bytes()).map_err(|invalid| {
+            let invalid = printable(&invalid.to_string());
+            format!("returned something that its \"output\" schema does not allow:\n    {invalid}")
+        }),
+    }
 }
 
 async fn call(
@@ -207,13 +235,21 @@ async fn call(
     endpoint: &Endpoint,
     request: Request,
 ) -> Response<Body> {
-    let input = match input(request).await {
-        Ok(input) => input,
+    let body = match body(request).await {
+        Ok(body) => body,
         Err(response) => return response,
     };
+    let input = match input(endpoint.input.as_ref(), &body) {
+        Ok(input) => RawValue::from_string(input).expect("was just written"),
+        Err(response) => return response,
+    };
+    drop(body);
     let name = &endpoint.name;
     let failure = match endpoints.program.call(name, index, input).await {
-        Ok(output) => return json_response(StatusCode::OK, output.get().into()),
+        Ok(returned) => match output(endpoint.output.as_ref(), returned.get()) {
+            Ok(output) => return json_response(StatusCode::OK, output),
+            Err(problem) => Failure::Output(problem),
+        },
         Err(failure) => failure,
     };
     // The log gets the reason, and the client only an outline.
@@ -229,7 +265,7 @@ async fn call(
             "This took too long",
         ),
         Failure::Memory => (internal, "memory_limit", "This needed too much memory"),
-        Failure::Error(_) => (internal, "internal", "Internal error"),
+        Failure::Error(_) | Failure::Output(_) => (internal, "internal", "Internal error"),
     };
     let mut response = error(status, code, message);
     if status == unavailable {

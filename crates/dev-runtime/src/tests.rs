@@ -11,7 +11,7 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use runtime::{Detail, Endpoints, Failure, Options, Program, Result, Rules, Server};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 
@@ -89,8 +89,15 @@ pub async fn run(app: &Path, tests: &Path) -> Result<bool> {
 #[derive(Deserialize)]
 struct Call {
     call: String,
-    #[serde(default)]
-    input: Value,
+    /// Nothing is sent if the test gives nothing, which is not the same as null.
+    #[serde(default, deserialize_with = "given")]
+    input: Option<Box<RawValue>>,
+}
+
+fn given<'de, D: Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<Box<RawValue>>, D::Error> {
+    Box::<RawValue>::deserialize(input).map(Some)
 }
 
 /// What `app.call` gives: `output` or `error`, or `problem` if the test itself
@@ -112,7 +119,10 @@ async fn send(server: &Server, call: Call) -> Value {
         .method(endpoint.method.as_str())
         .uri(&endpoint.path)
         .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(call.input.to_string()))
+        .body(
+            call.input
+                .map_or_else(Body::empty, |input| Body::from(input.get().to_string())),
+        )
         .expect("was checked when the app was loaded");
     let mut response = server.answer(request).await;
     let status = response.status();

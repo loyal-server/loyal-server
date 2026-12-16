@@ -15,31 +15,124 @@ declare module "script-server" {
 
   export function defineApp(app: App): App;
 
+  const types: unique symbol;
+  const presence: unique symbol;
+
+  /**
+   * Describes JSON. `Got` is what arrives after the check, with defaults filled
+   * in. `Given` is what may be sent.
+   */
+  export interface Schema<Got, Given = Got> {
+    readonly [types]?: [Got, Given];
+    readonly [presence]?: "required";
+    /** For the people and agents who use this. */
+    describe(text: string): this;
+    optional(): Optional<Got, Given>;
+    /** Used if the field is missing. */
+    default(value: Given): WithDefault<Got, Given>;
+    nullable(): Schema<Got | null, Given | null>;
+  }
+  /** A field that may be missing. */
+  export interface Optional<Got, Given = Got> {
+    readonly [types]?: [Got, Given];
+    readonly [presence]?: "optional";
+    describe(text: string): this;
+  }
+  export interface WithDefault<Got, Given = Got> {
+    readonly [types]?: [Got, Given];
+    readonly [presence]?: "default";
+    describe(text: string): this;
+  }
+  export interface TextSchema extends Schema<string> {
+    /** Characters. */
+    min(length: number): this;
+    max(length: number): this;
+    /** Finds a match anywhere, unless the pattern has ^ and $. Cannot look ahead or back. */
+    pattern(pattern: RegExp | string): this;
+    email(): Schema<string>;
+    /** http or https. */
+    url(): Schema<string>;
+    /** Such as "2026-01-31". */
+    date(): Schema<string>;
+    /** Such as "2026-01-31T10:00:00Z", which `toISOString()` writes. */
+    dateTime(): Schema<string>;
+  }
+  export interface NumberSchema extends Schema<number> {
+    min(least: number): this;
+    max(most: number): this;
+  }
+  export interface ListSchema<Got, Given> extends Schema<Got[], Given[]> {
+    min(length: number): this;
+    max(length: number): this;
+  }
+
+  type Field = Schema<any, any> | Optional<any, any> | WithDefault<any, any>;
+  type Fields = Record<string, Field>;
+  type Flat<T> = { [K in keyof T]: T[K] } & {};
+  type GotOf<F> = F extends { readonly [types]?: [infer Got, any] } ? Got : never;
+  type GivenOf<F> = F extends { readonly [types]?: [any, infer Given] } ? Given : never;
+  type GotFields<F extends Fields> = Flat<
+    { [K in keyof F as F[K] extends Optional<any, any> ? never : K]: GotOf<F[K]> } & {
+      [K in keyof F as F[K] extends Optional<any, any> ? K : never]?: GotOf<F[K]>;
+    }
+  >;
+  type GivenFields<F extends Fields> = Flat<
+    { [K in keyof F as F[K] extends Schema<any, any> ? K : never]: GivenOf<F[K]> } & {
+      [K in keyof F as F[K] extends Schema<any, any> ? never : K]?: GivenOf<F[K]>;
+    }
+  >;
+
+  export const schema: {
+    string(): TextSchema;
+    number(): NumberSchema;
+    /** A whole number. */
+    int(): NumberSchema;
+    boolean(): Schema<boolean>;
+    oneOf<const T extends [string, ...string[]] | [number, ...number[]]>(...values: T): Schema<T[number]>;
+    array<S extends Schema<any, any>>(items: S): ListSchema<GotOf<S>, GivenOf<S>>;
+    /** Fields that are not listed are refused. */
+    object<F extends Fields>(fields: F): Schema<GotFields<F>, GivenFields<F>>;
+    /** An object with any field names. */
+    record<S extends Schema<any, any>>(
+      values: S,
+    ): Schema<Record<string, GotOf<S>>, Record<string, GivenOf<S>>>;
+  };
+
   /** What a handler can use. */
   export interface Context<Input> {
-    /** The request's JSON. It is not checked against this type yet. */
+    /** Has been checked. `null` if the endpoint has no `input` schema. */
     input: Input;
     log(...values: unknown[]): void;
     /** Time spent waiting counts towards the time limit. */
     sleep(milliseconds: number): Promise<void>;
   }
 
-  export interface Endpoint<Input, Output> {
+  export interface Endpoint<Name extends string, Input, InputGiven, Output, OutputGiven> {
     /** Unique in the app, such as "orders.create". */
-    name: string;
+    name: Name;
     description?: string;
     /** "POST" if left out. */
     method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     path: `/${string}`;
     /** Who may call it. Other values come with user accounts. */
     access: "public";
-    /** Runs in a fresh copy of the app for every request. Must return JSON. */
-    handler(context: Context<Input>): Output | Promise<Output>;
+    /** Anything else is refused before the handler runs. */
+    input?: Schema<Input, InputGiven>;
+    /** Returning anything else is an error, so that nothing gets out by accident. */
+    output?: Schema<Output, OutputGiven>;
+    /** Runs in a fresh copy of the app for every request. */
+    handler(context: Context<NoInfer<Input>>): NoInfer<OutputGiven> | Promise<NoInfer<OutputGiven>>;
   }
 
-  export function defineEndpoint<Input = unknown, Output = unknown>(
-    endpoint: Endpoint<Input, Output>,
-  ): Endpoint<Input, Output>;
+  export function defineEndpoint<
+    const Name extends string,
+    Input = null,
+    InputGiven = null,
+    Output = null,
+    OutputGiven = null | undefined | void,
+  >(
+    endpoint: Endpoint<Name, Input, InputGiven, Output, OutputGiven>,
+  ): Endpoint<Name, Input, InputGiven, Output, OutputGiven>;
 }
 
 declare module "script-server/test" {
@@ -50,6 +143,8 @@ declare module "script-server/test" {
       code: string;
       message: string;
       status: number;
+      /** What is wrong with the input, such as `{ path: "lines[0].sku", message: "is missing" }`. */
+      problems?: { path: string; message: string }[];
       /** Why a handler failed. Only tests and `dev` see this. */
       detail?: string;
     };

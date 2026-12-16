@@ -146,14 +146,19 @@
   // What the app declares, for Rust to check. `other` names the fields we do not
   // know, since ignoring one could mean ignoring a rule the developer relies on.
   const describe = (app) => {
+    // JSON leaves out functions, which would look like no schema at all.
+    const declared = (schema) => (typeof schema === "function" || typeof schema === "symbol" ? false : schema);
     const endpoints = [];
     for (let i = 0; i < app.endpoints.length; i++) {
       const file = app.endpoints[i][0], endpoint = app.endpoints[i][1];
       let value = { file };
       if (typeof endpoint === "object" && endpoint !== null) {
         const { name, description, method, path, access, handler, ...other } = endpoint;
+        const input = declared(other.input), output = declared(other.output);
+        delete other.input;
+        delete other.output;
         const hasHandler = typeof handler === "function";
-        value = { file, name, description, method, path, access, hasHandler, other: keys(other) };
+        value = { file, name, description, method, path, access, input, output, hasHandler, other: keys(other) };
       }
       // A plain assignment would call setters that app code put on prototypes.
       defineProperty(endpoints, i, { __proto__: null, value, enumerable: true });

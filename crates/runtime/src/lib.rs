@@ -8,6 +8,7 @@ mod load;
 mod pool;
 mod positions;
 mod program;
+mod schema;
 mod site;
 mod text;
 mod wire;
@@ -22,6 +23,7 @@ pub use app::{App, Client, Endpoint};
 pub use http::{Detail, Endpoints, Server, error, serve};
 pub use pool::{Answer, Options, Rules};
 pub use program::{Failure, Program};
+pub use schema::Schema;
 
 pub type Result<T> = std::result::Result<T, String>;
 
