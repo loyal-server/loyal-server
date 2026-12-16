@@ -1,9 +1,7 @@
 //! Makes smaller copies of the public files, for browsers that can unpack them.
 //! The server never compresses anything itself.
 
-use std::io::Write;
-
-use app_bundle::{CLIENT, CLIENT_BROTLI, CLIENT_GZIP};
+use app_bundle::{CLIENT, CLIENT_BROTLI, CLIENT_GZIP, brotli, gzip};
 
 use crate::Files;
 
@@ -20,22 +18,6 @@ fn is_loose(path: &str) -> bool {
     let ends = ["javascript", "json", "xml", "wasm", "manifest"];
     let fonts = ["font/ttf", "font/otf", "image/x-icon", "image/bmp"];
     kind == "text" || ends.iter().any(|end| part.ends_with(end)) || fonts.contains(&part)
-}
-
-fn brotli(bytes: &[u8]) -> Vec<u8> {
-    let quality = if bytes.len() > LARGE { 9 } else { 11 };
-    let mut packed = Vec::new();
-    let mut writer = brotli::CompressorWriter::new(&mut packed, 64 << 10, quality, 22);
-    writer.write_all(bytes).expect("only goes to memory");
-    drop(writer);
-    packed
-}
-
-fn gzip(bytes: &[u8]) -> Vec<u8> {
-    // Says nothing about when or where it was made.
-    let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-    writer.write_all(bytes).expect("only goes to memory");
-    writer.finish().expect("only goes to memory")
 }
 
 /// Adds packed copies where they are smaller.
@@ -55,7 +37,12 @@ pub fn compress(files: &mut Files) {
             let Some((name, bytes)) = next else {
                 return packed;
             };
-            for (folder, copy) in [(CLIENT_BROTLI, brotli(bytes)), (CLIENT_GZIP, gzip(bytes))] {
+            let quality = if bytes.len() > LARGE { 9 } else { 11 };
+            let copies = [
+                (CLIENT_BROTLI, brotli(bytes, quality)),
+                (CLIENT_GZIP, gzip(bytes)),
+            ];
+            for (folder, copy) in copies {
                 if copy.len() + LEAST <= bytes.len() {
                     packed.push((format!("{folder}{name}"), copy));
                 }

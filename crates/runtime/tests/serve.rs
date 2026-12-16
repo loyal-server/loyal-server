@@ -1322,3 +1322,112 @@ fn sends_packed_files_and_parts() {
     let known = get(&known);
     assert_eq!((known.status, known.header("content-range")), (304, None));
 }
+
+#[test]
+fn pages_have_the_public_values() {
+    let mut files = app_with_env(
+        "{ PLACE: { public: true }, MODE: {}, API_KEY: { secret: true } }",
+        &[],
+    );
+    for (path, text) in [
+        ("client/index.html", "<head></head>"),
+        ("client-br/index.html", "old"),
+        ("client-gz/index.html", "old"),
+        ("client/a/b.html", "<p>"),
+        ("client/a.js", "<head></head>"),
+    ] {
+        files.insert(path.into(), text.into());
+    }
+    let start = |place: &str| {
+        let values = [("PLACE", place), ("MODE", "mode"), ("API_KEY", "a secret")];
+        Server::start_with(&files, &[], &values)
+    };
+    let server = start("</script>\u{e9}");
+    let element = |value: &str| {
+        format!(
+            "<script type=\"application/json\" id=\"script-server-env\">{{\"PLACE\":\"{value}\"}}</script>"
+        )
+    };
+    let escaped = element("\\u003c/script>\\u00e9");
+    let page = server.get("/");
+    assert_eq!(page.body, format!("<head>{escaped}</head>"));
+    assert_eq!(server.get("/a/b.html").body, format!("<p>{escaped}"));
+    assert_eq!(server.get("/a.js").body, "<head></head>");
+
+    // The packed copies belong to the new page, and all change with the values.
+    let gzip = |server: &Server| {
+        let mut stream = TcpStream::connect(&server.address).unwrap();
+        let head = "GET / HTTP/1.1\r\nhost: localhost\r\naccept-encoding: gzip\r\nconnection: close\r\n\r\n";
+        stream.write_all(head.as_bytes()).unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).unwrap();
+        let end = answer
+            .windows(4)
+            .position(|end| end == b"\r\n\r\n")
+            .unwrap();
+        let mut page = String::new();
+        let mut reader = flate2::read::GzDecoder::new(&answer[end + 4..]);
+        reader.read_to_string(&mut page).unwrap();
+        page
+    };
+    assert_eq!(gzip(&server), page.body);
+    let other = start("there");
+    assert_eq!(gzip(&other), format!("<head>{}</head>", element("there")));
+    let tag = page.header("etag").unwrap();
+    let known = format!("if-none-match: {tag}\r\n");
+    assert_eq!(server.send("GET /", &known, "").status, 304);
+    assert_eq!(other.send("GET /", &known, "").status, 200);
+    assert_eq!(start("there").get("/").head, other.get("/").head);
+}
+
+#[test]
+fn says_whether_it_works() {
+    // Deleting the program keeps it from starting more workers, but only on macOS.
+    let folder = tempfile::TempDir::new().unwrap();
+    let program = folder.path().join("program");
+    std::fs::copy(RUNTIME, &program).unwrap();
+    let bundle = save(&app(&[("a", "return 1;")]));
+    let mut child = Command::new(&program)
+        .args(["serve", "--port", "0", "--workers", "2"])
+        .arg(bundle.path())
+        .env("PUBLIC_URL", "https://a.example")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    stdout.read_line(&mut line).unwrap();
+    let server = Server {
+        address: line.trim().rsplit_once("http://").unwrap().1.into(),
+        child,
+        log: Arc::default(),
+        _bundle: bundle,
+    };
+    // Not at the public address, as a container's host would ask.
+    assert_eq!(server.get("/").status, 403);
+    for path in ["/_app/health", "/_app/ready"] {
+        let answer = server.get(path);
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (200, "{\"ok\":true}")
+        );
+        assert_eq!(answer.header("cache-control"), Some("no-store"));
+        assert_eq!(server.send(&format!("POST {path}"), "", "").status, 405);
+    }
+    let kill_workers = || {
+        let id = server.child.id().to_string();
+        let _ = Command::new("pkill").args(["-9", "-P", &id]).status();
+    };
+    // Replaced so fast that nobody who watches needs to know.
+    kill_workers();
+    assert_eq!(server.get("/_app/ready").status, 200);
+    if cfg!(target_os = "macos") {
+        std::fs::remove_file(&program).unwrap();
+        kill_workers();
+        std::thread::sleep(Duration::from_millis(200));
+        kill_workers();
+        assert_eq!(server.get("/_app/ready").status, 503);
+        assert_eq!(server.get("/_app/health").status, 200);
+    }
+}

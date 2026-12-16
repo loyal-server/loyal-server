@@ -26,6 +26,8 @@ const SHORTEST: usize = 8;
 pub struct Env {
     /// An object, or null if there are none.
     pub json: Box<RawValue>,
+    /// What the front end may have too.
+    pub public: BTreeMap<String, String>,
     /// The longest first, since one can be part of another.
     secrets: Vec<(String, String)>,
 }
@@ -38,6 +40,7 @@ impl Env {
         environment: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self> {
         let (mut values, mut secrets) = (BTreeMap::new(), Vec::new());
+        let mut public = BTreeMap::new();
         let mut missing = Vec::new();
         for (name, variable) in declared {
             let value = match environment(name) {
@@ -60,6 +63,9 @@ impl Env {
                 }
                 secrets.push((name.clone(), value.clone()));
             }
+            if variable.public && !variable.secret {
+                public.insert(name.clone(), value.clone());
+            }
             values.insert(name, value);
         }
         if !missing.is_empty() {
@@ -71,6 +77,7 @@ impl Env {
         secrets.sort_by_key(|(_, value)| std::cmp::Reverse(value.len()));
         Ok(Self {
             json: to_raw_value(&values).expect("is plain data"),
+            public,
             secrets,
         })
     }
@@ -97,7 +104,13 @@ mod tests {
         };
         let names = ["KEY", "LONG_KEY", "PIN"].map(|name| (name.to_string(), secret));
         let declared: BTreeMap<_, _> = (names.into_iter())
-            .chain([("PLACE".into(), Variable::default())])
+            .chain([(
+                "PLACE".into(),
+                Variable {
+                    secret: false,
+                    public: true,
+                },
+            )])
             .collect();
         let extra = HashMap::from(
             [("KEY", "12345678"), ("PIN", "1234"), ("PLACE", "file")]
@@ -113,6 +126,8 @@ mod tests {
             env.json.get(),
             r#"{"KEY":"12345678","LONG_KEY":"a12345678b","PIN":"1234","PLACE":"a place"}"#
         );
+        let public = BTreeMap::from([("PLACE".to_string(), "a place".to_string())]);
+        assert_eq!(env.public, public);
         assert_eq!(
             env.hide("12345678 a12345678b 1234 a place"),
             "[KEY] [LONG_KEY] 1234 a place"

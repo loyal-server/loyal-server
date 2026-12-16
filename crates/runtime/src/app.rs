@@ -225,6 +225,7 @@ const OWN_ERRORS: &[&str] = &[
     "memory_limit",
     "not_found",
     "not_json",
+    "not_ready",
     "stopped",
     "time_limit",
     "too_large",

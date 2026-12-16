@@ -1,7 +1,7 @@
 // Written by script-server. Changes are lost.
 
 declare module "script-server" {
-  export interface App<Names extends string = string> {
+  export interface App<Variables extends Record<string, Variable> = Record<string, Variable>> {
     name: string;
     version: string;
     /** A front end with a build of its own, such as Vue or Svelte. */
@@ -20,7 +20,7 @@ declare module "script-server" {
      * "PAYMENTS_KEY". The app does not start without them. `dev` and `test` also
      * read them from the file .env.
      */
-    env?: Record<Names, Variable>;
+    env?: Variables;
     /**
      * Other sites that pages can use, such as "https://cdn.example.com". Browsers
      * refuse everything that is not listed.
@@ -71,13 +71,19 @@ declare module "script-server" {
     description: string;
   }
 
-  export function defineApp<const Names extends string = never>(app: App<Names>): App<Names>;
+  export function defineApp<const Variables extends Record<string, Variable> = {}>(
+    app: App<Variables>,
+  ): App<Variables>;
 
   /** The app's config. Filled in by `endpoints.d.ts`. */
   export interface ConfigFile {}
   /** The values that app.config.ts declares. */
-  export type Env = ConfigFile extends { config: { default: App<infer Names> } }
-    ? { readonly [Name in Names]: string }
+  export type Env = ConfigFile extends { config: { default: App<infer Variables> } }
+    ? { readonly [Name in keyof Variables]: string }
+    : Readonly<Record<string, string>>;
+  /** Those that the front end can have. */
+  export type PublicEnv = ConfigFile extends { config: { default: App<infer Variables> } }
+    ? { readonly [Name in keyof Variables as Variables[Name] extends { public: true } ? Name : never]: string }
     : Readonly<Record<string, string>>;
 
   const types: unique symbol;
@@ -318,7 +324,13 @@ declare module "script-server" {
 }
 
 declare module "script-server/client" {
-  import type { Endpoints, InputOf } from "script-server";
+  import type { Endpoints, InputOf, PublicEnv } from "script-server";
+
+  /**
+   * The values that app.config.ts declares as `public`, as they are on the server
+   * that sent the page.
+   */
+  export const env: PublicEnv;
 
   /** Calls an endpoint by its name. Throws a `CallError` if that fails. */
   export function call<Name extends keyof Endpoints>(

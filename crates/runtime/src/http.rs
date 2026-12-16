@@ -30,12 +30,16 @@ use crate::queue::Gate;
 use crate::rate::Rates;
 use crate::room::Room;
 use crate::schema::{Invalid, Schema};
+use crate::site::Site;
 use crate::text::printable;
-use crate::{Result, query, site};
+use crate::{Result, query};
 
 /// Followed by the name of an endpoint. Our own client uses this, so that pages do
 /// not have to contain a list of all endpoints.
 const CALL: &str = "/_app/call/";
+/// Whether this process answers, and whether it can run endpoints.
+const HEALTH: &str = "/_app/health";
+const READY: &str = "/_app/ready";
 const BODY_TIME: Duration = Duration::from_secs(10);
 /// Bytes of input that all calls together can hold.
 const MAX_BODIES: usize = 256 * 1024 * 1024;
@@ -109,7 +113,7 @@ impl Endpoints {
 #[derive(Clone)]
 pub struct Server {
     endpoints: Arc<Endpoints>,
-    site: Arc<Bundle>,
+    site: Arc<Site>,
     address: Arc<Address>,
     proxies: Proxies,
     /// Part of every answer.
@@ -169,6 +173,7 @@ impl Server {
         proxies: Proxies,
     ) -> Self {
         let headers = endpoints.app.browser.headers(&address).into();
+        let site = Site::new(site, &endpoints.program.env().public).into();
         Self {
             endpoints,
             site,
@@ -182,9 +187,19 @@ impl Server {
         &self.endpoints.app
     }
 
+    /// Changes with what browsers get, and only then.
+    pub fn site_id(&self) -> &str {
+        self.site.id()
+    }
+
     /// `peer` is where the request came from. Without it, there are no rate limits.
     pub async fn answer(&self, request: Request, peer: Option<IpAddr>) -> Response<Body> {
         let mut response = match self.address.check(&request) {
+            // Whoever watches the server asks at its own address, not the public one.
+            _ if [HEALTH, READY].contains(&request.uri().path()) => {
+                let is_ready = request.uri().path() == READY;
+                state(self, request.method().clone(), is_ready).await
+            }
             Ok(()) => {
                 let client = peer.and_then(|peer| self.client(peer, request.headers()));
                 route(self, request, client).await
@@ -215,6 +230,18 @@ impl Server {
         }
         client
     }
+}
+
+/// For whatever restarts the server, or sends it requests only while it works.
+async fn state(server: &Server, method: Method, asks_workers: bool) -> Response<Body> {
+    if !matches!(method, Method::GET | Method::HEAD) {
+        return wrong_method("GET, HEAD");
+    }
+    if asks_workers && !server.endpoints.program.is_ready().await {
+        let message = "No worker can take calls";
+        return error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", message);
+    }
+    json_response(StatusCode::OK, json!({ "ok": true }).to_string())
 }
 
 fn refuse(address: &Address, foreign: Foreign) -> Response<Body> {
@@ -266,14 +293,14 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
     }
 
     let headers = request.headers();
-    let file = site::find(&server.site, path).or_else(|| {
+    let file = server.site.find(path).or_else(|| {
         // An address inside the front end, which shows the right view itself.
         let wants_page = headers
             .get(header::ACCEPT)
             .and_then(|accept| accept.to_str().ok())
             .is_some_and(|accept| accept.contains("text/html"));
         let is_own = path.starts_with("/_app/");
-        (wants_page && !is_own).then(|| site::page(&server.site))?
+        (wants_page && !is_own).then(|| server.site.page())?
     });
     let Some(file) = file else {
         return error(StatusCode::NOT_FOUND, "not_found", "There is nothing here");
@@ -281,7 +308,7 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return wrong_method("GET, HEAD");
     }
-    site::respond(&server.site, &file, request.method(), headers)
+    server.site.respond(&file, request.method(), headers)
 }
 
 fn wrong_method(allowed: &str) -> Response<Body> {

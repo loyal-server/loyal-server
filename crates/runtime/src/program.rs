@@ -75,6 +75,15 @@ impl Program {
         Ok((checked, program))
     }
 
+    pub fn env(&self) -> &Env {
+        &self.env
+    }
+
+    /// Whether a worker can take calls, or soon can.
+    pub async fn is_ready(&self) -> bool {
+        self.pool.is_ready().await
+    }
+
     /// Runs one handler, and prints what it logs under `name`. Waits for its turn
     /// until `until`.
     pub async fn call(

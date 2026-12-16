@@ -100,12 +100,15 @@ The server keeps up to 10,000 lines or 16 MB for a reader that is slow, then dro
 ### Public environment values
 
 - The server puts values marked `public` into the page as data, not as a script. Front-end code reads them with `import { env } from "script-server/client"`, with types.
-- The page's cache tag covers them, so a restart with new values reaches browsers.
+- Every HTML file of the front end gets them when the server starts, and its compressed copies are made again. The cache tag covers the values, so a restart with new ones reaches browsers.
+- The types know only the public ones. Using another is a type error, and it is not in the page either.
+- Front ends with their own build import `env` from `.script-server/call.js`. It is empty while their own development server sends the page, such as that of Vite. `script-server dev` fills it in.
 - Apps cannot declare names that the server uses itself: `PUBLIC_URL`, `TRUSTED_PROXIES`, `DATA_DIR` and `ENVIRONMENT_NAME`.
 
 ### Health
 
 - `/_app/health` says whether the process answers, and `/_app/ready` whether a worker can take calls. Neither shows anything else.
+- Both answer at any host name, because Docker, load balancers and others ask at the server's own address. `ready` waits up to 2 s while workers are being replaced, and then says 503.
 
 ## Moved to phase 09
 
@@ -119,7 +122,7 @@ Each ends with something that runs:
 2. **Connections.** Time limits and the most that can be open, with tests for slow clients. Also, the server must go on when nobody reads its log any more: printing to a closed log now stops the task that does it, which can be one that runs workers. *Built 2026-12-16. Tested on macOS and Linux arm64, with a finished app on macOS: 200 connections that never finish their request are closed after 10 s, while others get answers at once. Static files stay at 130,000 requests/s.*
 3. **Rate limits** and trusted proxies. *Built 2026-12-16. Tested on macOS and Linux arm64, and with the example app behind Caddy 2.6 and nginx 1.24 with HTTPS.*
 4. **Static files.** Compression and range requests. *Built 2026-12-16. Tested on macOS and Linux arm64, and with curl and the media player that Safari uses. Not tried in Safari itself.*
-5. **Public environment values and health.** The values change the page when the server starts, so its compressed copies have to be made again then.
+5. **Public environment values and health.** *Built 2026-12-16. Tested on macOS, also in Chrome, and on Linux arm64.*
 6. **Benchmarks in CI**, with targets from spike C.
 
 ## Done when

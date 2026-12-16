@@ -117,14 +117,15 @@ async fn run(port: &str) -> Result<()> {
             Command::Client(file) => {
                 let (version, endpoints) = loaded.as_ref().ok_or(USAGE)?;
                 let site = open(&file)?;
+                let server = Server::new(
+                    endpoints.clone(),
+                    site.into(),
+                    Address::Local.into(),
+                    Proxies::default(),
+                );
                 shown.send_replace(Shown {
-                    version: format!("{version}-{}", site.id()),
-                    server: Some(Server::new(
-                        endpoints.clone(),
-                        site.into(),
-                        Address::Local.into(),
-                        Proxies::default(),
-                    )),
+                    version: format!("{version}-{}", server.site_id()),
+                    server: Some(server),
                     problem: None,
                 });
                 reply(&Ok(()));

@@ -144,7 +144,9 @@ dependencies = [
 name = "app-bundle"
 version = "0.1.0"
 dependencies = [
+ "brotli",
  "bytes",
+ "flate2",
  "serde",
  "serde_json",
  "sha2",
@@ -4044,9 +4046,11 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "engine",
+ "flate2",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "lol_html",
  "mime_guess",
  "oxc_sourcemap",
  "percent-encoding",

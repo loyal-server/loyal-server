@@ -132,7 +132,7 @@ They are arguments of the handler, not globals. Top-level code runs once per ser
 - A value is `{ secret: true }`, `{ public: true }` or `{}`. `env` has types, so a misspelled name is a type error. An empty value counts as missing.
 - The real environment comes before `.env`. While `dev` runs, saving `.env` loads the new values.
 - The log, and the errors that `dev` and tests show, have `[PAYMENTS_KEY]` where the secret would be. `check` and `build` fail if the value of a secret is in any file of the app. Both are for accidents, and ignore secrets shorter than 8 characters.
-- Values marked `public` reach the front end in phase 05, which serves the page.
+- Values marked `public` reach the front end too. See [phase 05](05-http-server.md#public-environment-values).
 
 ### `crypto`
 

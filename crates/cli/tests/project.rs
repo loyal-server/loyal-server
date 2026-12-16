@@ -464,6 +464,41 @@ test('wrong field', async ({ app }) => {
 }
 
 #[test]
+fn front_ends_see_only_public_values() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    let client = |env: &str, code: &str| {
+        let config = format!(
+            "import {{ defineApp }} from 'script-server';
+export default defineApp({{ name: 'shop', version: '1'{env} }});"
+        );
+        save(&project, "app.config.ts", &config);
+        let code = format!("import {{ env }} from 'script-server/client';\n{code}");
+        save(&project, "client/main.ts", &code);
+        run("check", &project)
+    };
+    let some = ", env: { KEY: { secret: true }, PLACE: { public: true }, MODE: {} }";
+    let (is_ok, text) = client(some, "const a: string = env.PLACE; console.log(a);");
+    assert!(is_ok, "{text}");
+    for (env, code) in [
+        (some, "env.KEY;"),
+        (some, "env.MODE;"),
+        (some, "env.OTHER;"),
+        (some, "env.PLACE = '';"),
+        (", env: {}", "env.PLACE;"),
+        ("", "env.PLACE;"),
+    ] {
+        let (is_ok, text) = client(env, code);
+        let is_found = text.contains("client/main.ts:2:");
+        assert!(!is_ok && is_found, "{env} {code}: {text}");
+    }
+    // Handlers have all of them, and mistakes in the config are found too.
+    let wrong = ", env: { KEY: { secret: true, public: true } }";
+    let (is_ok, text) = client(wrong, "");
+    assert!(!is_ok && text.contains("app.config.ts"), "{text}");
+}
+
+#[test]
 fn environment_values_come_from_a_file() {
     let folder = shop();
     let project = folder.path().join("shop");

@@ -9,6 +9,8 @@
 //!
 //! The hashes detect damage. They do not prove who made the app.
 
+mod packed;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+pub use packed::{brotli, gzip};
 
 /// The app's name and version, readable without running its code. See [`About`].
 pub const ABOUT: &str = "app.json";
@@ -96,6 +100,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// As [`Bundle::hash`] gives it.
+pub fn hash(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
 /// Paths are compared with request paths, so each file must have one spelling.
 fn is_plain(path: &str) -> bool {
     !path.contains(['\\', '\0']) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
@@ -112,7 +121,7 @@ pub fn pack(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, Error> {
         let entry = Entry {
             offset: data.len(),
             length: bytes.len(),
-            sha256: hex(&Sha256::digest(bytes)),
+            sha256: hash(bytes),
             checked: false.into(),
         };
         entries.insert(path, entry);
@@ -192,7 +201,7 @@ impl Bundle {
             .map(|end| self.files.slice(entry.offset..end))
             .ok_or_else(|| Error::Damaged(format!("{path} is cut off")))?;
         if !entry.checked.load(Ordering::Relaxed) {
-            if hex(&Sha256::digest(&bytes)) != entry.sha256 {
+            if hash(&bytes) != entry.sha256 {
                 return Err(Error::Damaged(format!("{path} was changed")));
             }
             entry.checked.store(true, Ordering::Relaxed);

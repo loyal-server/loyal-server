@@ -10,7 +10,7 @@ use engine::Limits;
 use sandbox::Handover;
 use serde_json::value::RawValue;
 use tokio::process::Child;
-use tokio::sync::{Mutex, OwnedSemaphorePermit, mpsc, oneshot};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::Result;
@@ -23,6 +23,8 @@ use crate::wire::{Call, Connection, FromWorker, Reply, Requests, ToWorker};
 /// How long past its time limit a call may take before its worker is killed.
 const GRACE: Duration = Duration::from_millis(250);
 const START_TIME: Duration = Duration::from_secs(10);
+/// A spare worker usually takes over in much less.
+const REPLACE_TIME: Duration = Duration::from_secs(2);
 /// How long a call waits for a free runtime, and how many may wait.
 pub const QUEUE_TIME: Duration = Duration::from_secs(5);
 const MAX_QUEUE: usize = 1024;
@@ -157,6 +159,8 @@ pub struct Pool {
     queue: Arc<Queue<Job>>,
     rules: Rules,
     tasks: Vec<JoinHandle<()>>,
+    /// Workers that take calls.
+    running: watch::Receiver<usize>,
 }
 
 impl Drop for Pool {
@@ -256,7 +260,10 @@ impl Pool {
         let spares = Arc::new(Mutex::new(spares));
         let queue = Arc::new(Queue::new(MAX_QUEUE));
         let mut tasks = vec![tokio::spawn(keep_spare(starter, first, send))];
+        let (send, running) = watch::channel(0);
+        let send = Arc::new(send);
         for place in 0..options.workers() {
+            let send = send.clone();
             let (spares, queue, rules) = (spares.clone(), queue.clone(), rules.clone());
             // Spread out, so that workers are not all replaced at once.
             let calls = MAX_CALLS + place as u64 * MAX_CALLS / 10;
@@ -265,7 +272,7 @@ impl Pool {
                     let Some(worker) = spares.lock().await.recv().await else {
                         return;
                     };
-                    if let Some(reason) = run(worker, &queue, &rules, calls).await {
+                    if let Some(reason) = run(worker, &queue, &rules, calls, &send).await {
                         log!("a worker was replaced: {reason}");
                     }
                 }
@@ -275,7 +282,15 @@ impl Pool {
             queue,
             rules,
             tasks,
+            running,
         })
+    }
+
+    /// Waits a moment if all workers are just being replaced.
+    pub async fn is_ready(&self) -> bool {
+        let mut running = self.running.clone();
+        let some = running.wait_for(|count| *count > 0);
+        matches!(tokio::time::timeout(REPLACE_TIME, some).await, Ok(Ok(_)))
     }
 
     /// Waits for a runtime until `until`, and then for the result.
@@ -381,6 +396,7 @@ async fn run(
     queue: &Arc<Queue<Job>>,
     rules: &Rules,
     most: u64,
+    running: &watch::Sender<usize>,
 ) -> Option<String> {
     let calls = Arc::new(AtomicU64::new(0));
     let until = Instant::now() + MAX_AGE;
@@ -389,6 +405,7 @@ async fn run(
         let (queue, rules, calls) = (queue.clone(), rules.clone(), calls.clone());
         slots.spawn(serve(socket, queue, rules, calls, most, until));
     }
+    running.send_modify(|count| *count += 1);
     let mut unanswered = None;
     let reason = loop {
         break tokio::select! {
@@ -408,6 +425,7 @@ async fn run(
             }
         };
     };
+    running.send_modify(|count| *count -= 1);
     // Fails its unfinished calls, and takes no new ones.
     slots.shutdown().await;
     drop(unanswered);

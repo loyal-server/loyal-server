@@ -12,8 +12,6 @@ workspace = true
 # may use them.
 [dependencies]
 app-bundle.workspace = true
-brotli = "9"
-flate2 = "1"
 lightningcss = { version = "=1.0.0-alpha.72", default-features = false, features = ["bundler"] }
 lol_html = "3"
 mime_guess = { version = "2", default-features = false }
@@ -27,5 +25,7 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [dev-dependencies]
+brotli = "9"
+flate2 = "1"
 oxc_sourcemap = "11"
 tokio = { version = "1", features = ["macros"] }

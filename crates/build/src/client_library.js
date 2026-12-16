@@ -42,3 +42,11 @@ export const call = async (name, input, { signal } = {}) => {
   if (typeof answer?.error?.code !== "string") throw unexpected(undefined, response.status);
   throw new CallError({ ...answer.error, status: response.status });
 };
+
+const read = () => {
+  // Not there in workers, or if another server sent the page.
+  const element = globalThis.document?.querySelector("script#script-server-env");
+  return Object.freeze({ __proto__: null, ...JSON.parse(element?.textContent ?? "{}") });
+};
+/// The environment values that the app declares as public.
+export const env = /* @__PURE__ */ read();
