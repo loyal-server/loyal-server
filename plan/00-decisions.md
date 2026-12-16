@@ -47,6 +47,13 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 41 | **No WebSockets or streamed answers from endpoints in v1** | Output is checked as a whole (decision 36), and a stream would get around that. | 05, 10 |
 | 42 | **Strict browser rules by default.** An app lists what else its pages may load | A script that gets into a page cannot send data elsewhere. | 05 |
 | 43 | **Every endpoint has a rate limit per client**, and a proxy on the same machine is trusted to name the client | Forgetting a setting must not block all visitors together. | 05, 07, 10 |
+| 44 | **Every endpoint names the tables it reads and writes**, and the server enforces it. `GET` endpoints cannot write | A bad package or exploited endpoint reaches only those. | 06, 10 |
+| 45 | **One app database** in v1, in SQL with no ORM | A transaction over several files is not safe against a power cut. | 06 |
+| 46 | **A transaction can only use the database**, for at most 1 second | Only one write happens at a time, so a slow one holds up everyone. | 06 |
+| 47 | **A finished write survives a power cut** | An answer such as "order placed" must stay true. Shared commits keep it fast. | 06 |
+| 48 | **Migrations run when the server starts, after a snapshot** | Nobody can forget either. | 06, 11 |
+| 49 | **Feature gates by role or share of users come with phase 07**, and are only on or off before | They need users. | 06, 07 |
+| 50 | **No file uploads in v1** | They need streaming and safe serving, which is a phase of its own. | 06 |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 

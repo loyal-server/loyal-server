@@ -41,11 +41,12 @@ Agent access works with an independent client library, but nobody has connected 
 ### 9. Pre-release build tools
 Lightning CSS is an alpha release, and Rolldown's Rust interface is made mainly for its own Node package. It changes often and removed CSS support. Pin exact versions and keep all use of both in one crate.
 
+### 10. Hostile SQL runs inside the server
+App code that has broken out of V8 can send any SQL to the server. Rights for each table limit what it reaches, but a memory bug in SQLite could still be used against the server process. SQLite's hardening for untrusted SQL is on. A separate process for databases would help more, and can be added later without changing apps.
+
 ## Open questions
 
 | Question | Answer by | Suggested default |
 |---|---|---|
 | Do the sandbox and memory limit work inside Docker? | 11 | The sandbox works in Podman; test Docker. The memory limit may have to come from the container |
-| Should endpoints declare which tables they read and write? | 06 | Yes, enforced by the server. Otherwise any exploited endpoint reaches the whole app database |
-| Can apps store uploaded files? | 06 | Yes, through a storage API confined to the data folder |
 | Which license? | 11 | MIT or Apache-2.0. TrailBase is OSL-3.0, so do not copy its code |

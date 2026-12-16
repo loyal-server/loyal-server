@@ -1,36 +1,149 @@
 # 06: Data
 
+> **Design approved 2026-12-16.**
+
 **Goal:** SQLite as the only database, with safe access from endpoints, migrations and backups.
 
-## Databases
+## What was tried
 
-| Database | Holds | App code access |
-|---|---|---|
-| App (one or more) | The developer's tables | Full, through `db` |
-| System | Users, roles, sessions, tokens, settings, feature gates | Only through specific APIs |
-| Telemetry | Logs, metrics | None |
+With SQLite 3.55 on a Mac and in a Linux arm64 VM, 2026-12-16:
 
-Separate files mean app code cannot query password hashes or sessions, and heavy logging does not hold up app writes.
+| Question | Result |
+|---|---|
+| Can SQLite limit a query to certain tables? | Yes, if the tables must be named exactly. About 45 attempts to get around it failed |
+| Can views grant access to the tables behind them? | **No.** SQLite says which view a read comes through, but a query can fake that: `WITH a_view AS (SELECT * FROM secrets)` got the data |
+| Can two databases be copied as of the same moment while the app writes? | Yes. Two files of 110 MB took 0.25 s, and writers waited 0.03 ms |
+| What does it cost if every write survives a power cut? | At most 4,200 writes/s in the VM and 250/s on a Mac. With 50 writes sharing one commit: 355,000 and 11,000 |
+| Can queries that never end be stopped? | Yes. One with a huge sort took up to 0.3 s longer than its limit |
 
-## Scope
+## Main choices
 
-- A `db` API with bound parameters, transactions and query time limits.
-- WAL mode, one queued writer and several readers per database.
-- Ordered SQL migrations applied at startup. A failure aborts startup and leaves the database unchanged.
-- Snapshots on demand, on a schedule and before migrations, plus a tested restore command. A restore ends all sessions, API tokens and agent grants.
-- Typed app settings and feature gates, readable from endpoints and editable in the dashboard.
+1. **Every endpoint names the tables it uses**, and the server enforces it. Without that, one bad npm package or exploited endpoint reaches all data.
+2. **One app database in v1**, not several. A transaction over several files is not safe against a power cut in SQLite's WAL mode, and each file would need its own migrations and rights.
+3. **SQL, with no ORM.** Values can only be passed as parameters. TypeScript takes the developer's word for the type of a row, while the server still checks the endpoint's output.
+4. **A transaction can do nothing but use the database**, for at most 1 second. Only one write can happen at a time, so waiting for `fetch` inside one would hold up everyone.
+5. **A finished write survives a power cut.** Writes that arrive together share one commit, which makes this affordable.
+6. **Migrations run when the server starts, after a snapshot.** There is also one snapshot a day, and 7 of those are kept.
+7. **Feature gates are only on or off in this phase.** Gates by role or share of users need users, so they come with phase 07.
+8. **No file uploads in v1.** Uploads need requests that are not JSON, streaming, and a way to serve the files safely. That is a phase of its own.
 
-## Approach
+## Details
 
-- Offer batched queries. Each query from app code crosses to another process, and spike C found that this is most of the cost.
-- Enforce database rules in the server, never in the worker. An exploited worker can send any SQL it likes.
-- Block SQL that reaches other files, such as `ATTACH` and extension loading. Otherwise it would bypass the sandbox.
-- A transaction that waits on `fetch` would block every other writer. Suggest transactions that cannot await anything except database calls, with a time limit.
-- Feature gates start simple: on/off, by role, by percentage of users.
-- SQL first, no built-in ORM. Pure-JS query builders should work on top.
+### Files
+
+- `DATA_DIR` names the data folder. An app with migrations or settings does not start without it. `dev` uses `.data/` in the project.
+- `app.db` holds the developer's tables and the list of applied migrations. `system.db` holds settings and gates, and later users and sessions. Phase 08 adds `telemetry.db`. App code can only reach `app.db`.
+- Only the server's own user can read the folder. A lock keeps a second server out. Network drives are not supported, because SQLite needs reliable locks.
+
+### Migrations
+
+```sql
+-- migrations/20261216103000_orders.sql
+-- rollback: safe
+CREATE TABLE orders (
+  id INTEGER PRIMARY KEY,
+  sku TEXT NOT NULL,
+  quantity INTEGER NOT NULL
+) STRICT;
+```
+
+- `script-server migration orders` creates a file with the current time in its name.
+- All new migrations run in one transaction. If one fails, or leaves a broken foreign key, nothing has changed, and the server exits with the file and the problem.
+- The database remembers a hash of each. One that was changed after it ran is an error.
+- `check` runs all of them on an empty database, and warns about tables that are not `STRICT`, since those accept any type in any column.
+- An older version starts only if every migration it does not know is marked `rollback: safe`. Otherwise it names the snapshot to restore.
+
+### In endpoints
+
+```ts
+import { defineEndpoint, schema, sql } from "script-server";
+
+export default defineEndpoint({
+  name: "orders.create",
+  path: "/api/orders",
+  access: "public",
+  db: { read: ["products"], write: ["orders"] },
+  input: schema.object({ sku: schema.string().max(20), quantity: schema.int().min(1).max(100) }),
+  output: schema.object({ id: schema.int() }),
+  errors: { unknown_sku: { status: 404, message: "There is no product with this code" } },
+  async handler({ input, db, error }) {
+    const product = await db.first(sql`SELECT 1 FROM products WHERE sku = ${input.sku}`);
+    if (!product) throw error("unknown_sku");
+    return db.first<{ id: number }>(
+      sql`INSERT INTO orders (sku, quantity) VALUES (${input.sku}, ${input.quantity}) RETURNING id`,
+    );
+  },
+});
+```
+
+| Call | Returns |
+|---|---|
+| `db.all(query)` | All rows |
+| `db.first(query)` | The first row, or `null` |
+| `db.run(query)` | How many rows changed |
+| `db.batch([query, ...])` | All results. One round trip, and all or nothing |
+| `db.transaction(async (tx) => ...)` | What the function returns. An error undoes everything |
+
+- `sql` turns every `${value}` into a parameter. Queries can be parts of others. `sql.name("sku")` is for names of columns, and `sql.text(text, values)` is for query builders.
+- `write` includes reading. An endpoint also has to name tables that its writes change through triggers or foreign keys, and those behind a view. The error says which one is missing.
+- An endpoint marked `readOnly` for agents, or with the method `GET`, cannot list anything under `write`. Other sites can make a browser send a `GET` with the user's cookie, so it must not change anything. This is only about the app's own tables: the server keeps sessions, limits and logs itself, for every request.
+- Creating tables, `PRAGMA`, `ATTACH` and everything else that is not reading or writing rows is refused.
+- Whole numbers beyond what JS can hold exactly are an error, not a rounded number. Binary data is a `Uint8Array`.
+
+### Limits
+
+- A query may take as long as its call has left, and return at most 8 MB. Memory for sorting is limited too.
+- A transaction has 1 second from its first query, and `fetch` and `sleep` fail inside it. If the call ends or its worker dies, the transaction is undone.
+- Reads run at the same time as writes, on one connection for each processor, up to 8.
+- If the disk is full, writes fail and reads go on. The log says so.
+
+### Development and tests
+
+- `dev` applies a new migration when it is saved. If one that already ran has changed, it says so, and `script-server dev --reset` starts over.
+- `seed.ts` fills new databases in `dev` and `test`. It can use all tables.
+- Each test file gets a fresh database with migrations and seed data. Tests can use `db` too, with all tables.
+
+### Snapshots
+
+- Before migrations, once a day, and with `my-app snapshot create`, also while the server runs. Both databases are copied as of the same moment, and each copy is checked.
+- The last 7 daily ones are kept, and those before the last 3 migrations. `SNAPSHOTS=off` is for operators with their own backups.
+- `my-app snapshot restore <name>` works as in [flow 9](01-app-flows.md#9-upgrade-and-roll-back): the server must be stopped, and the current data is kept as another snapshot. It marks the data as restored, so that phase 07 can end all sessions and access of agents.
+- Snapshots are on the same disk. The docs must say clearly that operators have to copy them elsewhere.
+
+### Settings and feature gates
+
+```ts
+settings: {
+  banner: schema.string().max(200).default(""),
+},
+features: {
+  newCheckout: "Use the new checkout page",
+},
+```
+
+- Handlers get `settings.banner` and `features.newCheckout`, with types. Values are in memory, so reading them is free, and a change applies to the next call.
+- Every setting needs a default. A stored value that a new version no longer accepts is ignored, and the log says so.
+- `my-app settings` lists and changes them, also while the server runs. The dashboard follows in phase 09.
+
+## What remains risky
+
+App code that has broken out of V8 can send any SQL it likes to the server. The rights above limit which data it reaches, but the query still runs inside the server process, so a memory bug in SQLite could be used against it. SQLite's own hardening for untrusted SQL is on, including its size limits. Databases in a process of their own would help more, and cost another round trip for each query. This can be added later without changing apps.
+
+## Steps
+
+Each ends with something that runs:
+
+1. **Data folder and migrations**, in `serve`, `dev` and `check`.
+2. **Queries in endpoints**, with rights for each table and limits.
+3. **Transactions**, and writes that share a commit.
+4. **Seed data and tests** with fresh databases.
+5. **Snapshots**, restoring them, and the rules for going back to an older version.
+6. **Settings and feature gates.**
 
 ## Done when
 
 - The example app stores data and survives an upgrade that includes a migration.
 - A failed migration and a restore are both covered by tests.
-- Tests confirm app code cannot read the system database.
+- Tests confirm app code cannot read the system database, or a table that its endpoint does not name.
+- Killing the server during writes loses nothing that was answered, and leaves no half of a transaction.
+- The speed of reads and writes is in the benchmark.
