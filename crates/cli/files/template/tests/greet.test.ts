@@ -7,5 +7,5 @@ test("greets by name", async ({ app }) => {
 
 test("greets a stranger", async ({ app }) => {
   const { output } = await app.call("greet");
-  expect(output.text).toContain("stranger");
+  expect(output?.text).toContain("stranger");
 });

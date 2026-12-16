@@ -114,6 +114,9 @@ export default defineEndpoint({
 fn schemas_give_handlers_their_types() {
     let folder = shop();
     let project = folder.path().join("shop");
+    // These call the endpoint that this replaces.
+    std::fs::remove_dir_all(project.join("tests")).unwrap();
+    std::fs::remove_dir_all(project.join("client")).unwrap();
     let endpoint = |input: &str, output: &str, handler: &str| {
         let text = format!(
             "import {{ defineEndpoint, schema }} from 'script-server';
@@ -192,20 +195,111 @@ export default defineEndpoint({{ name: 'greet', path: '/greet', access: 'public'
 }
 
 #[test]
+fn callers_get_the_types_of_each_endpoint() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    let find = "import { defineEndpoint, schema } from 'script-server';
+export default defineEndpoint({ name: 'find', method: 'GET', path: '/find', access: 'public',
+  input: schema.object({ id: schema.int(), size: schema.oneOf('s', 'm').default('m') }),
+  output: schema.object({ size: schema.string() }), handler: ({ input }) => input });";
+    // Returning more than the schema has is fine for types, but not at runtime.
+    save(&project, "endpoints/deep/find.it.ts", find);
+    // Neither of these may hide mistakes in the others.
+    save(
+        &project,
+        "endpoints/plain.ts",
+        "export default { name: 'plain', path: '/plain', access: 'public', handler() {} };",
+    );
+    save(
+        &project,
+        "endpoints/any.ts",
+        "export default { name: 'any', path: '/any', access: 'public', handler() {} } as any;",
+    );
+    let good = "
+const a: string = (await app.call('find', { id: 1 })).size;
+const b: string = (await app.call('find', { id: 1, size: 's' }, { signal })).size;
+const c: string = (await app.call('greet')).text;
+const d: string = (await app.call('greet', {})).text;
+";
+    let client = |code: &str| {
+        let code = code.replace("app.call", "call");
+        let code = format!(
+            "import {{ call }} from 'script-server/client';\nconst {{ signal }} = new AbortController();{code}"
+        );
+        save(&project, "client/main.ts", &code);
+        run("check", &project)
+    };
+    let (is_ok, text) = client(good);
+    assert!(is_ok, "{text}");
+    let bad = "
+await app.call('find');
+await app.call('find', { id: '1' });
+await app.call('find', { id: 1, size: 'l' });
+await app.call('find', { id: 1, other: 1 });
+(await app.call('find', { id: 1 })).other;
+await app.call('other');
+await app.call('plain');
+await app.call('any');
+";
+    let (is_ok, text) = client(bad);
+    assert!(!is_ok);
+    for line in 3..11 {
+        assert!(
+            text.contains(&format!("client/main.ts:{line}:")),
+            "{line}: {text}"
+        );
+    }
+    // Tests have the same types, but get errors as a value.
+    client("");
+    save(
+        &project,
+        "tests/types.test.ts",
+        "import { test } from 'script-server/test';
+test('a', async ({ app }) => {
+  const { output, error } = await app.call('find', { id: 1 });
+  if (error) error.code.length; else output.size.length;
+  await app.call('find', { id: '1' });
+  output.size;
+});",
+    );
+    let (is_ok, text) = run("check", &project);
+    assert!(!is_ok);
+    for line in 1..7 {
+        let expected = line > 4;
+        let found = text.contains(&format!("tests/types.test.ts:{line}:"));
+        assert_eq!(found, expected, "{line}: {text}");
+    }
+
+    // Front ends with a build of their own use a file, with the same types.
+    std::fs::remove_file(project.join("tests/types.test.ts")).unwrap();
+    save(
+        &project,
+        "client/main.ts",
+        "import { call } from '../.script-server/call.js';
+const { text } = await call('greet');
+await call('other');
+document.title = text;",
+    );
+    let (is_ok, text) = run("check", &project);
+    assert!(!is_ok && text.contains("client/main.ts:3:12: "), "{text}");
+    assert_eq!(text.matches("client/main.ts").count(), 1, "{text}");
+}
+
+#[test]
 fn tests_use_the_real_app() {
     let folder = shop();
     let project = folder.path().join("shop");
     save(
         &project,
         "endpoints/a.ts",
-        "import { schema } from 'script-server';
+        "import { defineEndpoint, schema } from 'script-server';
 const text = schema.string(); let calls = 0;
-export default { name: 'a', method: 'PUT', path: '/a', access: 'public', input: text, output: schema.array(text),
-  handler: async ({ input, request, sleep }) => {
+export default defineEndpoint({ name: 'a', method: 'PUT', path: '/a', access: 'public', input: text, output: schema.array(text),
+  handler: async ({ input, ...rest }) => {
     if (input === 'loop') while (true);
     if (input === 'throw') throw new Error('why');
-    return [`${++calls}`, typeof request, input];
-  } };",
+    return [`${++calls}`, typeof (rest as any).request, input];
+  } });",
     );
     save(
         &project,
@@ -247,8 +341,7 @@ test('matchers', async () => {
     let (is_ok, text) = run("test", &project);
     assert!(is_ok && text.contains("6 passed"), "{text}");
     let (is_ok, text) = run("check", &project);
-    // `a.ts` is written without types on purpose.
-    assert!(!is_ok && !text.contains("tests/"), "{text}");
+    assert!(is_ok, "{text}");
 
     save(
         &project,
@@ -258,7 +351,7 @@ test('wrong', () => {
   expect(1).toBe(2);
 });
 test('unknown', async ({ app }) => {
-  await app.call('b');
+  await (app.call as any)('b');
 });
 test('not awaited', () => {
   void expect(() => 1).toThrow();

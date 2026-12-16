@@ -448,6 +448,28 @@ fn declared_errors_and_queries() {
     assert_eq!(server.send("POST /api/save?q=1", json, "{}").status, 400);
     assert_eq!(server.get("/api/none?q=1").status, 400);
     assert_eq!(server.get("/api/none").status, 200);
+    // By name, every endpoint takes a POST request with JSON.
+    let found = server.send("POST /_app/call/find", json, r#"{"n":1}"#);
+    assert_eq!((found.status, found.body.as_str()), (200, r#"{"n":1}"#));
+    assert_eq!(server.send("POST /_app/call/find", json, "").body, "{}");
+    assert_eq!(
+        server
+            .send("POST /_app/call/find", json, r#"{"n":"1"}"#)
+            .status,
+        400
+    );
+    assert_eq!(
+        server.send("POST /_app/call/find?n=1", json, "").status,
+        400
+    );
+    assert_eq!(server.send("POST /_app/call/gone", json, "").status, 410);
+    // Other sites can send requests without this header.
+    assert_eq!(server.send("POST /_app/call/none", "", "").status, 415);
+    assert_eq!(server.get("/_app/call/none").status, 405);
+    for name in ["other", "", "find/", "/api/find", "%66ind"] {
+        let answer = server.send(&format!("POST /_app/call/{name}"), json, "{}");
+        assert_eq!(answer.status, 404, "{name}");
+    }
     // None of this is worth a line in the log.
     assert_eq!(*server.log.lock().unwrap(), log);
 }

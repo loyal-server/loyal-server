@@ -119,6 +119,11 @@ pub async fn problems(project: &Path, has_own_client: bool) -> Result<Vec<String
     if !has_own_client && project.join("client").is_dir() {
         let client = settings("client/tsconfig.json", "client.json");
         for problem in run(&compiler, project, &client).await? {
+            // Seen here only for their types, with a browser's globals. The other
+            // half of this check has the right ones.
+            if problem.starts_with("endpoints/") {
+                continue;
+            }
             // Code that both halves use is checked twice.
             if !found.contains(&problem) {
                 found.push(problem);

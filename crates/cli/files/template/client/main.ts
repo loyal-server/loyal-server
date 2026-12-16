@@ -1,14 +1,16 @@
+import { call, CallError } from "script-server/client";
+
 const form = document.querySelector("form")!;
 const status = document.querySelector("[role=status]")!;
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const name = new FormData(form).get("name");
-  const response = await fetch("/api/greet", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  const result = await response.json();
-  status.textContent = response.ok ? result.text : result.error.message;
+  const name = String(new FormData(form).get("name"));
+  try {
+    const { text } = await call("greet", { name });
+    status.textContent = text;
+  } catch (error) {
+    if (!(error instanceof CallError)) throw error;
+    status.textContent = error.message;
+  }
 });

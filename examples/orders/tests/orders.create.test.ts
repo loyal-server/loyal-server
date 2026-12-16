@@ -11,6 +11,7 @@ test("refuses unknown products", async ({ app }) => {
 });
 
 test("refuses quantity 0 and unknown fields", async ({ app }) => {
+  // @ts-expect-error
   const { error } = await app.call("orders.create", { sku: "A1", quantity: 0, price: 1 });
   expect(error).toMatchObject({ status: 400, code: "invalid_input" });
   expect(error?.problems).toEqual([

@@ -6,6 +6,7 @@ test("lists everything, or only what is cheap enough", async ({ app }) => {
 });
 
 test("refuses a price that is not a number", async ({ app }) => {
+  // @ts-expect-error
   const { error } = await app.call("prices.list", { most: "cheap" });
   expect(error?.problems).toEqual([{ path: "most", message: "must be a whole number" }]);
 });

@@ -191,6 +191,25 @@ async fn server_code_cannot_end_up_in_the_browser() {
 }
 
 #[tokio::test]
+async fn the_page_can_call_endpoints_without_listing_them() {
+    let project = Project::new(&[
+        ("client/index.html", PAGE),
+        (
+            "client/main.ts",
+            "import { call } from 'script-server/client'; call('orders.create');",
+        ),
+        ("endpoints/x.ts", "export default { name: 'admin.delete' };"),
+    ]);
+    let files = project.files().await;
+    let script = find(&files, "client/_app/main-", ".js").1;
+    assert!(script.contains("/_app/call/"), "{script}");
+    for (path, bytes) in files.iter().filter(|(path, _)| path.starts_with("client")) {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(!text.contains("admin.delete"), "{path}");
+    }
+}
+
+#[tokio::test]
 async fn mistakes_are_explained() {
     let script = |code| [("client/index.html", PAGE), ("client/main.ts", code)];
     let css = |css| {

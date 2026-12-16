@@ -19,6 +19,10 @@ use std::path::{Path, PathBuf};
 
 /// What app code imports for `defineApp` and `defineEndpoint`.
 const LIBRARY: &str = "script-server";
+/// What front ends import to call endpoints.
+const CLIENT_LIBRARY: &str = "script-server/client";
+/// Its code, for front ends with a build of their own. It needs no others.
+pub const CLIENT_LIBRARY_CODE: &str = include_str!("client_library.js");
 const CONFIG: &str = "app.config.ts";
 const ENDPOINTS: &str = "endpoints";
 
@@ -62,6 +66,14 @@ fn absolute(project: &Path) -> Result<PathBuf, Problems> {
 /// The config and endpoints.
 pub async fn server(project: &Path, mode: Mode) -> Result<Files, Problems> {
     server::build(&absolute(project)?, mode).await
+}
+
+/// The files with endpoints, such as `endpoints/orders/create.ts`.
+pub fn endpoint_files(project: &Path) -> Result<Vec<String>, Problems> {
+    let project = &absolute(project)?;
+    let files = server::endpoint_files(project)?;
+    let name = |file: &PathBuf| short(project, file.to_str().expect("was checked")).to_string();
+    Ok(files.iter().map(name).collect())
 }
 
 /// All tests of a project, shaped like an app whose endpoints are the tests.

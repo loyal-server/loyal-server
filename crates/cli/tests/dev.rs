@@ -166,6 +166,17 @@ fn saving_updates_the_app() {
     dev.save("endpoints/a.ts", &ENDPOINT.replace("ANSWER", "2"));
     dev.expect("endpoints/a.ts: ready in");
     assert_eq!(dev.call()[0], 2);
+    let list = || {
+        let list = dev.project.path().join(".script-server/endpoints.d.ts");
+        std::fs::read_to_string(list).unwrap()
+    };
+    assert!(!list().contains("endpoints/b.js"));
+    dev.save(
+        "endpoints/b.ts",
+        "export default { name: 'b', path: '/b', access: 'public', handler() {} }",
+    );
+    dev.expect("endpoints/b.ts: ready in");
+    assert!(list().contains("endpoints/b.js"), "{}", list());
     let (third, _) = dev.state();
 
     // One problem from the bundler, two from loading, and one in the page. Each

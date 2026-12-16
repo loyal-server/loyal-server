@@ -79,6 +79,10 @@ struct Dev<'a> {
 impl Dev<'_> {
     /// Returns what is wrong with the project, if anything is.
     async fn update(&mut self) -> Result<std::result::Result<(), String>> {
+        // The list of endpoints can be different now.
+        if let Err(problem) = project::prepare(self.project) {
+            return self.problem(problem.to_string()).await;
+        }
         let files = match app_build::server(self.project, Mode::Development).await {
             Ok(files) => files,
             Err(problems) => return self.problem(problems.to_string()).await,

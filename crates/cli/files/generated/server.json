@@ -12,6 +12,6 @@
     "types": [],
     "lib": ["esnext"]
   },
-  "include": ["../**/*", "./script-server.d.ts", "./server.d.ts"],
+  "include": ["../**/*", "./script-server.d.ts", "./endpoints.d.ts", "./server.d.ts"],
   "exclude": ["../client", "../dist", "../**/node_modules"]
 }

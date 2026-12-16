@@ -6,6 +6,9 @@ use std::path::Path;
 /// to this version of the CLI, so they are written again by every command.
 const GENERATED: &[(&str, &str)] = &[
     (".gitignore", "*\n"),
+    // For front ends with a build of their own, which cannot find our modules.
+    ("call.d.ts", include_str!("../files/generated/call.d.ts")),
+    ("call.js", app_build::CLIENT_LIBRARY_CODE),
     (
         "client.d.ts",
         include_str!("../files/generated/client.d.ts"),
@@ -78,7 +81,9 @@ pub fn prepare(project: &Path) -> Result<()> {
     if !project.join("app.config.ts").is_file() {
         return Err(format!("{} has no app.config.ts", project.display()).into());
     }
-    for (name, text) in GENERATED {
+    let endpoints = endpoints(&app_build::endpoint_files(project)?);
+    let generated = GENERATED.iter().copied();
+    for (name, text) in generated.chain([("endpoints.d.ts", endpoints.as_str())]) {
         let path = project.join(FOLDER).join(name);
         // Editors reload everything when these files change.
         if std::fs::read(&path).is_ok_and(|current| current == text.as_bytes()) {
@@ -87,6 +92,24 @@ pub fn prepare(project: &Path) -> Result<()> {
         write(&path, text)?;
     }
     Ok(())
+}
+
+/// Tells TypeScript which files have endpoints. It reads the rest from them.
+fn endpoints(files: &[String]) -> String {
+    let mut text = "// Written by script-server. Changes are lost.
+
+declare module \"script-server\" {
+  interface EndpointFiles {
+"
+    .to_string();
+    for file in files {
+        // TypeScript wants the name that the file would have once compiled.
+        let compiled = file.strip_suffix(".ts").map(|name| format!("{name}.js"));
+        let import = format!("../{}", compiled.as_ref().unwrap_or(file));
+        let [name, import] = [file, &import].map(|text| serde_json::Value::from(text.as_str()));
+        text += &format!("    {name}: typeof import({import});\n");
+    }
+    text + "  }\n}\n"
 }
 
 fn write(path: &Path, text: &str) -> Result<()> {

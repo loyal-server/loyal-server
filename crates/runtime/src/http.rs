@@ -20,10 +20,22 @@ use crate::schema::{Invalid, Schema};
 use crate::text::printable;
 use crate::{Result, query, site};
 
+/// Followed by the name of an endpoint. Our own client uses this, so that pages do
+/// not have to contain a list of all endpoints.
+const CALL: &str = "/_app/call/";
 const MAX_BODY: usize = 1024 * 1024;
 const BODY_TIME: Duration = Duration::from_secs(10);
 /// How long unfinished requests get when the server stops.
 const STOP_TIME: Duration = Duration::from_secs(10);
+
+/// How a request names its endpoint.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// With the endpoint's own method and path.
+    Path,
+    /// Always a POST request with JSON.
+    Name,
+}
 
 /// A loaded app, with workers ready to run its endpoints.
 pub struct Endpoints {
@@ -119,11 +131,23 @@ impl Server {
 
 async fn route(server: &Server, request: Request) -> Response<Body> {
     let path = request.uri().path();
+    if let Some(name) = path.strip_prefix(CALL) {
+        let endpoints = &server.endpoints;
+        let mut list = endpoints.app.endpoints.iter();
+        let Some(index) = list.position(|endpoint| endpoint.name == name) else {
+            let message = "There is no endpoint with this name";
+            return error(StatusCode::NOT_FOUND, "not_found", message);
+        };
+        return match *request.method() {
+            Method::POST => call(endpoints, index, Way::Name, request).await,
+            _ => wrong_method("POST"),
+        };
+    }
     let mut methods = Vec::new();
     for (index, endpoint) in server.endpoints.app.endpoints.iter().enumerate() {
         if endpoint.path == path {
             if endpoint.method == request.method().as_str() {
-                return call(&server.endpoints, index, endpoint, request).await;
+                return call(&server.endpoints, index, Way::Path, request).await;
             }
             methods.push(endpoint.method.as_str());
         }
@@ -166,7 +190,7 @@ fn is_json(headers: &HeaderMap) -> bool {
     kind.eq_ignore_ascii_case("application/json")
 }
 
-async fn body(request: Request) -> std::result::Result<Bytes, Response<Body>> {
+async fn body(request: Request, way: Way) -> std::result::Result<Bytes, Response<Body>> {
     let is_json = is_json(request.headers());
     let reading = to_bytes(request.into_body(), MAX_BODY);
     let body = match tokio::time::timeout(BODY_TIME, reading).await {
@@ -182,7 +206,7 @@ async fn body(request: Request) -> std::result::Result<Bytes, Response<Body>> {
     };
     // Other sites can make a browser send a form or plain text here without
     // asking, but not this type.
-    if !is_json && !body.is_empty() {
+    if !is_json && (way == Way::Name || !body.is_empty()) {
         let status = StatusCode::UNSUPPORTED_MEDIA_TYPE;
         let message = "Send JSON, with the content type application/json";
         return Err(error(status, "not_json", message));
@@ -193,6 +217,7 @@ async fn body(request: Request) -> std::result::Result<Bytes, Response<Body>> {
 /// What the handler gets. Only data that the schema allows reaches a worker.
 fn input(
     endpoint: &Endpoint,
+    way: Way,
     query: &str,
     body: &[u8],
 ) -> std::result::Result<String, Response<Body>> {
@@ -206,7 +231,7 @@ fn input(
     };
     // Input in the wrong place would otherwise be ignored without a word.
     let from_query;
-    let body = if query::is_used_by(&endpoint.method) {
+    let body = if way == Way::Path && query::is_used_by(&endpoint.method) {
         if !body.is_empty() {
             return invalid("Send the input in the address, such as ?name=value");
         }
@@ -250,18 +275,14 @@ fn output(schema: Option<&Schema>, output: &str) -> std::result::Result<String, 
     }
 }
 
-async fn call(
-    endpoints: &Endpoints,
-    index: usize,
-    endpoint: &Endpoint,
-    request: Request,
-) -> Response<Body> {
+async fn call(endpoints: &Endpoints, index: usize, way: Way, request: Request) -> Response<Body> {
+    let endpoint = &endpoints.app.endpoints[index];
     let query = request.uri().query().unwrap_or_default().to_string();
-    let body = match body(request).await {
+    let body = match body(request, way).await {
         Ok(body) => body,
         Err(response) => return response,
     };
-    let input = match input(endpoint, &query, &body) {
+    let input = match input(endpoint, way, &query, &body) {
         Ok(input) => RawValue::from_string(input).expect("was just written"),
         Err(response) => return response,
     };

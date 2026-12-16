@@ -150,28 +150,96 @@ declare module "script-server" {
     Code extends string = never,
   >(
     endpoint: Endpoint<Name, Input, InputGiven, Output, OutputGiven, Code>,
-  ): Endpoint<Name, Input, InputGiven, Output, OutputGiven, Code>;
+  ): Defined<Name, InputGiven, Output>;
+
+  const defined: unique symbol;
+
+  /** An endpoint, as its callers see it. */
+  export interface Defined<Name extends string, Input, Output> {
+    readonly [defined]: { name: Name; input: Input; output: Output };
+  }
+
+  /** The app's files with endpoints. Filled in by `endpoints.d.ts`. */
+  export interface EndpointFiles {}
+
+  // A file that is not finished, or does not use `defineEndpoint`, must not turn
+  // the others into `any`.
+  type IsAny<T> = 0 extends 1 & T ? true : false;
+  type NameIn<File> = File extends { default: infer Endpoint }
+    ? IsAny<Endpoint> extends true
+      ? never
+      : Endpoint extends Defined<infer Name, any, any>
+        ? string extends Name
+          ? never
+          : Name
+        : never
+    : never;
+
+  /** What each endpoint takes and returns, by its name. */
+  export type Endpoints = {
+    [File in keyof EndpointFiles as NameIn<EndpointFiles[File]>]: EndpointFiles[File] extends {
+      default: Defined<any, infer Input, infer Output>;
+    }
+      ? { input: Input; output: Output }
+      : never;
+  };
+  /** The input can be left out if nothing in it is required. */
+  export type InputOf<Name extends keyof Endpoints> = null extends Endpoints[Name]["input"]
+    ? [input?: Endpoints[Name]["input"]]
+    : {} extends Endpoints[Name]["input"]
+      ? [input?: Endpoints[Name]["input"]]
+      : [input: Endpoints[Name]["input"]];
+}
+
+declare module "script-server/client" {
+  import type { Endpoints, InputOf } from "script-server";
+
+  /** Calls an endpoint by its name. Throws a `CallError` if that fails. */
+  export function call<Name extends keyof Endpoints>(
+    name: Name,
+    ...rest: [...input: InputOf<Name>, options?: { /** Stops the call. */ signal?: AbortSignal }]
+  ): Promise<Endpoints[Name]["output"]>;
+
+  export class CallError extends Error {
+    /**
+     * One of the endpoint's own `errors`, or one that every endpoint can have, such
+     * as "invalid_input", "internal", "time_limit" or "busy". It is "unreachable"
+     * without a connection.
+     */
+    readonly code: string;
+    /** The HTTP status, or 0 without a connection. */
+    readonly status: number;
+    /** What is wrong with the input, such as `{ path: "lines[0].sku", message: "is missing" }`. */
+    readonly problems: { path: string; message: string }[];
+    /** Why the handler failed. Only `dev` tells. */
+    readonly detail?: string;
+  }
 }
 
 declare module "script-server/test" {
-  /** Exactly one of `output` and `error` is there. */
-  export interface Result {
-    output?: any;
-    error?: {
-      code: string;
-      message: string;
-      status: number;
-      /** What is wrong with the input, such as `{ path: "lines[0].sku", message: "is missing" }`. */
-      problems?: { path: string; message: string }[];
-      /** Why a handler failed. Only tests and `dev` see this. */
-      detail?: string;
-    };
+  import type { Endpoints, InputOf } from "script-server";
+
+  export interface Failure {
+    code: string;
+    message: string;
+    status: number;
+    /** What is wrong with the input, such as `{ path: "lines[0].sku", message: "is missing" }`. */
+    problems?: { path: string; message: string }[];
+    /** Why a handler failed. Only tests and `dev` see this. */
+    detail?: string;
   }
+  export type Result<Output> = { output: Output; error?: undefined } | { output?: undefined; error: Failure };
 
   export interface TestContext {
     app: {
-      /** Calls an endpoint by its name, the way a visitor's browser would. */
-      call(endpoint: string, input?: unknown): Promise<Result>;
+      /**
+       * Calls an endpoint by its name, with its own method and path. To test input
+       * that is wrong on purpose, put `// @ts-expect-error` above it.
+       */
+      call<Name extends keyof Endpoints>(
+        name: Name,
+        ...input: InputOf<Name>
+      ): Promise<Result<Endpoints[Name]["output"]>>;
     };
   }
 

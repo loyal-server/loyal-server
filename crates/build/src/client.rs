@@ -9,16 +9,56 @@ use rolldown::{BundlerOptions, InputItem, OutputFormat, Platform, RawMinifyOptio
 use rolldown_common::side_effects::HookSideEffects;
 use rolldown_common::{ModuleType, Output, OutputChunk};
 use rolldown_plugin::{
-    HookLoadArgs, HookLoadOutput, HookLoadReturn, HookUsage, Plugin, SharedLoadPluginContext,
+    HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput,
+    HookResolveIdReturn, HookUsage, Plugin, PluginContext, SharedLoadPluginContext,
 };
 
 use crate::assets::{self, Assets};
 use crate::bundler::{self, Importers};
 use crate::styles::Styles;
-use crate::{CONFIG, ENDPOINTS, Files, Mode, Problems, folder, html, short};
+use crate::{
+    CLIENT_LIBRARY, CLIENT_LIBRARY_CODE, CONFIG, ENDPOINTS, Files, Mode, Problems, folder, html,
+    short,
+};
 
 const PAGE: &str = "client/index.html";
 const PUBLIC: &str = "client/public";
+
+/// Provides `script-server/client`, which is not a file. The zero byte keeps
+/// other plugins and the disk out.
+#[derive(Debug)]
+struct Library;
+const LIBRARY_ID: &str = "\0client-library";
+
+impl Plugin for Library {
+    fn name(&self) -> Cow<'static, str> {
+        "library".into()
+    }
+
+    async fn resolve_id(
+        &self,
+        _: &PluginContext,
+        args: &HookResolveIdArgs<'_>,
+    ) -> HookResolveIdReturn {
+        Ok(
+            (args.specifier == CLIENT_LIBRARY).then(|| HookResolveIdOutput {
+                id: LIBRARY_ID.into(),
+                ..Default::default()
+            }),
+        )
+    }
+
+    async fn load(&self, _: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
+        Ok((args.id == LIBRARY_ID).then(|| HookLoadOutput {
+            code: CLIENT_LIBRARY_CODE.into(),
+            ..Default::default()
+        }))
+    }
+
+    fn register_hook_usage(&self) -> HookUsage {
+        HookUsage::ResolveId | HookUsage::Load
+    }
+}
 
 impl Plugin for Styles {
     fn name(&self) -> Cow<'static, str> {
@@ -174,6 +214,7 @@ async fn scripts_to_chunks(
         ..bundler::options(project, mode)
     };
     let plugins = vec![
+        Plugin::new_shared(Library),
         Plugin::new_shared(styles.clone()),
         Plugin::new_shared(importers.clone()),
     ];

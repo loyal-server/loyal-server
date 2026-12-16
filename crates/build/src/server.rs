@@ -235,15 +235,19 @@ pub async fn build_tests(project: &Path) -> Result<Option<Files>, Problems> {
     bundle(project, Mode::Development, entry).await.map(Some)
 }
 
+pub fn endpoint_files(project: &Path) -> Result<Vec<PathBuf>, Problems> {
+    let folder = project.join(ENDPOINTS);
+    match folder.is_dir() {
+        true => find(&folder, |name| is_code(name) && !is_test(name)),
+        false => Ok(Vec::new()),
+    }
+}
+
 pub async fn build(project: &Path, mode: Mode) -> Result<Files, Problems> {
     if !project.join(CONFIG).is_file() {
         return Err(Problems::one(format!("{CONFIG} is missing")));
     }
-    let folder = project.join(ENDPOINTS);
-    let files = match folder.is_dir() {
-        true => find(&folder, |name| is_code(name) && !is_test(name))?,
-        false => Vec::new(),
-    };
+    let files = endpoint_files(project)?;
     bundle(project, mode, entry(project, &files)).await
 }
 
