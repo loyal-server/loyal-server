@@ -1,11 +1,12 @@
 //! What an app declares. This comes from app code, so everything is checked.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Result;
+use crate::query;
 use crate::schema::Schema;
 use crate::text::printable;
 
@@ -19,7 +20,25 @@ pub struct App {
     pub version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<Client>,
+    /// By name.
+    pub scopes: BTreeMap<String, Scope>,
     pub endpoints: Vec<Endpoint>,
+}
+
+/// Something users can allow an agent to do.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    pub access: Access,
+    /// Shown to users when they are asked.
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    Read,
+    Write,
 }
 
 /// A front end with a build of its own. Only the CLI uses this.
@@ -39,12 +58,44 @@ pub struct Endpoint {
     pub description: Option<String>,
     pub method: String,
     pub path: String,
+    /// Who may call it. Always "public" so far.
+    pub access: &'static str,
     /// `None` if it takes no input.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Schema>,
     /// `None` if it returns nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Schema>,
+    /// What can go wrong as part of normal use, by code.
+    pub errors: BTreeMap<String, DeclaredError>,
+    /// `None` if agents cannot see it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<Exposed>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclaredError {
+    pub status: u16,
+    /// Sent to whoever made the request.
+    pub message: String,
+}
+
+/// How agents can use an endpoint.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Exposed {
+    pub scope: String,
+    pub read_only: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeclaredMcp {
+    expose: bool,
+    scope: Option<String>,
+    #[serde(default)]
+    read_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +116,8 @@ struct DeclaredEndpoint {
     access: Option<Value>,
     input: Option<Value>,
     output: Option<Value>,
+    errors: Option<Value>,
+    mcp: Option<Value>,
     has_handler: Option<bool>,
     #[serde(default)]
     other: Vec<String>,
@@ -98,6 +151,153 @@ impl Problems {
     }
 }
 
+/// What the server itself answers, in `http.rs`. An app's error with the same
+/// code would mean two things.
+const OWN_ERRORS: &[&str] = &[
+    "busy",
+    "internal",
+    "invalid_input",
+    "invalid_json",
+    "memory_limit",
+    "not_found",
+    "not_json",
+    "stopped",
+    "time_limit",
+    "too_large",
+    "too_slow",
+    "wrong_method",
+];
+
+/// Long enough for a sentence or two.
+fn is_sentence(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= 500
+}
+
+fn is_code(text: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+    let starts_well = text.starts_with(|c: char| c.is_ascii_lowercase());
+    starts_well && text.len() <= 64 && text.chars().all(allowed)
+}
+
+/// Two or more parts, which keeps clear of the names that OAuth gives a meaning,
+/// such as "email".
+fn is_scope(text: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_');
+    let part = |part: &str| !part.is_empty() && part.chars().all(allowed);
+    text.len() <= 64 && text.contains(':') && text.split(':').all(part)
+}
+
+impl Problems {
+    /// An object whose values are each a `T`.
+    fn map<T: serde::de::DeserializeOwned>(
+        &mut self,
+        file: &str,
+        field: &str,
+        value: Option<&Value>,
+        rule: &str,
+    ) -> BTreeMap<String, T> {
+        let Some(value) = value else {
+            return BTreeMap::new();
+        };
+        let Some(values) = value.as_object() else {
+            self.add(file, format!("\"{field}\" must be an object"));
+            return BTreeMap::new();
+        };
+        let mut map = BTreeMap::new();
+        for (name, value) in values {
+            match T::deserialize(value) {
+                Ok(value) => drop(map.insert(name.clone(), value)),
+                Err(_) => self.add(file, format!("{field}.{name}: must be {rule}")),
+            }
+        }
+        map
+    }
+
+    fn scopes(&mut self, file: &str, value: Option<&Value>) -> BTreeMap<String, Scope> {
+        let rule = "{ access: \"read\" or \"write\", description: \"...\" }";
+        let scopes: BTreeMap<_, Scope> = self.map(file, "scopes", value, rule);
+        for (name, scope) in &scopes {
+            if !is_scope(name) {
+                let rule = "the name must be lowercase and have two parts, such as \"orders:read\"";
+                self.add(file, format!("scopes.{name}: {rule}"));
+            }
+            if !is_sentence(&scope.description) {
+                let rule = "the description must be 1 to 500 characters, since users see it";
+                self.add(file, format!("scopes.{name}: {rule}"));
+            }
+        }
+        scopes
+    }
+
+    fn errors(&mut self, file: &str, value: Option<&Value>) -> BTreeMap<String, DeclaredError> {
+        let rule = "{ status: 404, message: \"...\" }";
+        let errors: BTreeMap<_, DeclaredError> = self.map(file, "errors", value, rule);
+        for (code, error) in &errors {
+            let mut add = |problem: &str| self.add(file, format!("errors.{code}: {problem}"));
+            if !is_code(code) {
+                add("the code must be lowercase, such as \"unknown_sku\"");
+            } else if OWN_ERRORS.contains(&code.as_str()) {
+                add("the server uses this code itself");
+            }
+            if !(400..500).contains(&error.status) {
+                add("the status must be from 400 to 499");
+            }
+            if !is_sentence(&error.message) {
+                add("the message must be 1 to 500 characters");
+            }
+        }
+        errors
+    }
+
+    /// Checks everything that agents and the users who approve them rely on.
+    fn exposed(
+        &mut self,
+        file: &str,
+        value: Option<&Value>,
+        scopes: &BTreeMap<String, Scope>,
+        description: Option<&str>,
+        input: Option<&Schema>,
+    ) -> Option<Exposed> {
+        let Ok(mcp) = DeclaredMcp::deserialize(value?) else {
+            let rule = "{ expose: true, scope: \"orders:read\", readOnly: true }";
+            self.add(file, format!("\"mcp\" must be like {rule}"));
+            return None;
+        };
+        if !mcp.expose {
+            return None;
+        }
+        if !description.is_some_and(|text| !text.trim().is_empty()) {
+            self.add(file, "mcp: agents need a \"description\" of the endpoint");
+        }
+        if input.is_some_and(|input| !input.is_object()) {
+            self.add(file, "mcp: agents can only send an object as \"input\"");
+        }
+        let Some(name) = mcp.scope else {
+            self.add(file, "mcp: an exposed endpoint needs a \"scope\"");
+            return None;
+        };
+        match scopes.get(&name) {
+            None => self.add(
+                file,
+                format!("mcp: app.config.ts does not declare the scope \"{name}\""),
+            ),
+            // Users would allow reading, and get changes.
+            Some(scope) if scope.access == Access::Read && !mcp.read_only => {
+                let rule = "so the endpoint must be \"readOnly\"";
+                self.add(
+                    file,
+                    format!("mcp: the scope \"{name}\" is only for reading, {rule}"),
+                );
+            }
+            Some(_) => {}
+        }
+        Some(Exposed {
+            scope: name,
+            read_only: mcp.read_only,
+        })
+    }
+}
+
 fn is_name(text: &str) -> bool {
     let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
     // It becomes part of a file name.
@@ -128,7 +328,7 @@ impl App {
         let rule = "a version such as \"1.0.0\"";
         let version = problems.text(config, "version", fields.get("version"), rule, is_name);
         for field in fields.keys() {
-            if !matches!(field.as_str(), "name" | "version" | "client") {
+            if !matches!(field.as_str(), "name" | "version" | "client" | "scopes") {
                 problems.add(config, format!("\"{field}\" is not supported yet"));
             }
         }
@@ -138,6 +338,8 @@ impl App {
             let rule = "\"client\" must be { command: \"...\", output: \"...\" }";
             client.map_err(|_| problems.add(config, rule)).ok()
         });
+
+        let scopes = problems.scopes(config, fields.get("scopes"));
 
         let mut endpoints = Vec::new();
         let (mut names, mut routes) = (HashMap::new(), HashMap::new());
@@ -190,6 +392,21 @@ impl App {
                     None
                 }
             };
+            if let Some(input) = input.as_ref().filter(|_| query::is_used_by(&method))
+                && let Err(problem) = input.check_for_query()
+            {
+                let problem =
+                    format!("input: {problem}, since {method} requests have it in the address");
+                problems.add(file, problem);
+            }
+            let errors = problems.errors(file, endpoint.errors.as_ref());
+            let mcp = problems.exposed(
+                file,
+                endpoint.mcp.as_ref(),
+                &scopes,
+                description.as_deref(),
+                input.as_ref(),
+            );
             if let Some(other) = names.insert(name.clone(), file.to_string())
                 && !name.is_empty()
             {
@@ -207,8 +424,11 @@ impl App {
                 description,
                 method,
                 path,
+                access: "public",
                 input,
                 output,
+                errors,
+                mcp,
             });
         }
         if problems.0.is_empty() {
@@ -216,6 +436,7 @@ impl App {
                 name,
                 version,
                 client,
+                scopes,
                 endpoints,
             })
         } else {
@@ -311,6 +532,116 @@ mod tests {
                 .unwrap_err()
                 .contains("\"client\" must be")
         );
+    }
+
+    #[test]
+    fn checks_what_agents_and_users_rely_on() {
+        let config = |scopes: Value| json!({ "name": "a", "version": "1", "scopes": scopes });
+        let scopes = json!({
+            "a:read": { "access": "read", "description": "See" },
+            "a:write": { "access": "write", "description": "Change" },
+        });
+        let exposed = |mcp: Value| json!({ "description": "Does it", "mcp": mcp });
+        for (mcp, read_only) in [
+            (json!({ "expose": true, "scope": "a:write" }), Some(false)),
+            (
+                json!({ "expose": true, "scope": "a:read", "readOnly": true }),
+                Some(true),
+            ),
+            (json!({ "expose": false }), None),
+        ] {
+            let app = parse(config(scopes.clone()), &[endpoint(exposed(mcp))]).unwrap();
+            let found = app.endpoints[0].mcp.as_ref().map(|mcp| mcp.read_only);
+            assert_eq!(found, read_only);
+        }
+        let good = json!({ "expose": true, "scope": "a:write" });
+        for (changes, problem) in [
+            (json!({ "mcp": good }), "agents need a \"description\""),
+            (exposed(json!(true)), "\"mcp\" must be like"),
+            (exposed(json!({ "expose": "true" })), "\"mcp\" must be like"),
+            (
+                exposed(json!({ "expose": true, "readonly": true })),
+                "\"mcp\" must be like",
+            ),
+            (exposed(json!({ "expose": true })), "needs a \"scope\""),
+            (
+                exposed(json!({ "expose": true, "scope": "b:c" })),
+                "does not declare the scope \"b:c\"",
+            ),
+            (
+                exposed(json!({ "expose": true, "scope": "a:read" })),
+                "only for reading",
+            ),
+            (
+                json!({ "description": "x", "mcp": good, "input": { "type": "string" } }),
+                "can only send an object",
+            ),
+        ] {
+            let error = parse(config(scopes.clone()), &[endpoint(changes)]).unwrap_err();
+            assert!(error.contains(problem), "{problem}: {error}");
+        }
+        for (scopes, problem) in [
+            (json!([]), "\"scopes\" must be an object"),
+            (
+                json!({ "email": { "access": "read", "description": "x" } }),
+                "two parts",
+            ),
+            (
+                json!({ "A:b": { "access": "read", "description": "x" } }),
+                "must be lowercase",
+            ),
+            (
+                json!({ "a:b": { "access": "read", "description": " " } }),
+                "users see it",
+            ),
+            (
+                json!({ "a:b": { "access": "all", "description": "x" } }),
+                "scopes.a:b: must be {",
+            ),
+        ] {
+            let error = parse(config(scopes), &[]).unwrap_err();
+            assert!(error.contains(problem), "{problem}: {error}");
+        }
+    }
+
+    #[test]
+    fn checks_errors_and_queries() {
+        let config = json!({ "name": "a", "version": "1" });
+        let error = |code: &str, status: u32, message: &str| json!({ "errors": { code: { "status": status, "message": message } } });
+        assert!(parse(config.clone(), &[endpoint(error("gone", 410, "Gone"))]).is_ok());
+        let list = json!({ "type": "array", "items": { "type": "string" } });
+        let object = |field: &Value| json!({ "type": "object", "additionalProperties": false, "properties": { "f": field } });
+        let get = |input: Value| json!({ "method": "GET", "input": input });
+        assert!(parse(config.clone(), &[endpoint(get(object(&list)))]).is_ok());
+        let lists = json!({ "type": "array", "items": list });
+        for (changes, problem) in [
+            (
+                error("Gone", 410, "x"),
+                "errors.Gone: the code must be lowercase",
+            ),
+            (
+                error("internal", 410, "x"),
+                "the server uses this code itself",
+            ),
+            (error("gone", 200, "x"), "the status must be"),
+            (error("gone", 500, "x"), "the status must be"),
+            (error("gone", 410, ""), "the message must be"),
+            (
+                json!({ "errors": { "gone": 410 } }),
+                "errors.gone: must be {",
+            ),
+            (json!({ "errors": false }), "\"errors\" must be an object"),
+            (get(json!({ "type": "string" })), "input: must be an object"),
+            (get(object(&lists)), "input: \"f\" can only be text"),
+            (get(object(&object(&list))), "input: \"f\" can only be text"),
+            (
+                get(json!({ "anyOf": [object(&list), { "type": "null" }] })),
+                "cannot be null",
+            ),
+        ] {
+            let found = parse(config.clone(), &[endpoint(changes)]).unwrap_err();
+            assert!(found.contains(problem), "{problem}: {found}");
+        }
     }
 
     #[test]

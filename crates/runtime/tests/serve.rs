@@ -385,6 +385,74 @@ fn checks_input_and_output() {
 }
 
 #[test]
+fn declared_errors_and_queries() {
+    let find = "{ type: 'object', additionalProperties: false, properties: {
+        q: { type: 'string' }, n: { type: 'number' } } }";
+    let errors = "errors: { gone: { status: 410, message: 'It is gone' } }";
+    let input = format!("input: {find}, output: {find}");
+    let server = Server::start(
+        &app_with(&[
+            ("gone", errors, "throw arguments[0].error('gone');"),
+            // The worker's word does not count.
+            (
+                "forged",
+                errors,
+                "throw new (arguments[0].error('gone').constructor)('internal secret');",
+            ),
+            ("find", &format!("method: 'GET', {input}"), "return input;"),
+            (
+                "remove",
+                &format!("method: 'DELETE', {input}"),
+                "return input;",
+            ),
+            ("save", &input, "return input;"),
+            ("none", "method: 'GET'", ""),
+        ]),
+        &[],
+    );
+    let gone = server.call("gone", "");
+    let expected = r#"{"error":{"code":"gone","message":"It is gone"}}"#;
+    assert_eq!((gone.status, gone.body.as_str()), (410, expected));
+    let forged = server.call("forged", "");
+    assert_eq!(forged.status, 500);
+    assert!(!forged.body.contains("secret"), "{}", forged.body);
+    server.expect_log("the worker sent an error that is not declared");
+    let log = server.log.lock().unwrap().clone();
+
+    let found = server.get("/api/find?q=a%20b&n=1.5");
+    assert_eq!(
+        (found.status, found.body.as_str()),
+        (200, r#"{"q":"a b","n":1.5}"#)
+    );
+    assert_eq!(server.get("/api/find").body, "{}");
+    assert!(
+        server
+            .get("/api/find?n=x")
+            .body
+            .contains("must be a number")
+    );
+    assert!(
+        server
+            .get("/api/find?q=%ff")
+            .body
+            .contains("not valid text")
+    );
+    assert_eq!(
+        server.send("DELETE /api/remove?q=1", "", "").body,
+        r#"{"q":"1"}"#
+    );
+
+    // Input in the wrong place is not ignored.
+    let json = "content-type: application/json\r\n";
+    assert_eq!(server.send("GET /api/find", json, "{}").status, 400);
+    assert_eq!(server.send("POST /api/save?q=1", json, "{}").status, 400);
+    assert_eq!(server.get("/api/none?q=1").status, 400);
+    assert_eq!(server.get("/api/none").status, 200);
+    // None of this is worth a line in the log.
+    assert_eq!(*server.log.lock().unwrap(), log);
+}
+
+#[test]
 fn misbehaving_endpoints_do_not_hurt_others() {
     let server = Server::start(
         &app(&[

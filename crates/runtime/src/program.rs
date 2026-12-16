@@ -25,6 +25,9 @@ pub enum Failure {
     Memory,
     /// What app code threw, with positions in the developer's files.
     Error(String),
+    /// The code of an error that the endpoint should have declared. This is the
+    /// worker's word, so look it up.
+    Declared(String),
     /// What is wrong with the result.
     Output(String),
 }
@@ -37,6 +40,7 @@ impl std::fmt::Display for Failure {
             Self::Time => write!(f, "was stopped: it took too long"),
             Self::Memory => write!(f, "was stopped: it used too much memory"),
             Self::Error(error) => write!(f, "failed: {error}"),
+            Self::Declared(code) => write!(f, "ended with the error {code:?}"),
             Self::Output(problem) => f.write_str(problem),
         }
     }
@@ -84,6 +88,7 @@ impl Program {
         match reply.outcome {
             Outcome::Done(output) => Ok(output),
             Outcome::Failed(error) => Err(Failure::Error(translate(&error))),
+            Outcome::Declared(code) => Err(Failure::Declared(code)),
             Outcome::Time => Err(Failure::Time),
             Outcome::Memory => Err(Failure::Memory),
         }

@@ -81,8 +81,9 @@ pub fn attach(bundle: Vec<u8>, target: Target) -> Result<Vec<u8>> {
     Ok(program)
 }
 
-/// Loads the app, which checks its config and endpoints.
-pub fn describe(files: &Files) -> Result<App> {
+/// Loads the app, which checks its config and endpoints. Also returns everything
+/// it declares, as JSON.
+pub fn describe(files: &Files) -> Result<(App, String)> {
     let mut bundle = tempfile::NamedTempFile::new()?;
     bundle.write_all(&app_bundle::pack(files)?)?;
     let runtime = path(PRODUCTION, None)?;
@@ -98,7 +99,8 @@ pub fn describe(files: &Files) -> Result<App> {
             error => error.into(),
         });
     }
-    Ok(serde_json::from_slice(&output.stdout)?)
+    let json = String::from_utf8(output.stdout)?;
+    Ok((serde_json::from_str(&json)?, json))
 }
 
 /// Runs the tests, which print their own results.

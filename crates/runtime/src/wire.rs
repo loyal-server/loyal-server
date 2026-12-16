@@ -54,6 +54,8 @@ pub struct Reply {
 pub enum Outcome {
     Done(Box<RawValue>),
     Failed(String),
+    /// One of the endpoint's errors, by its code.
+    Declared(String),
     Time,
     Memory,
 }

@@ -9,7 +9,7 @@
   "use strict";
   const { op_log, op_request, op_sleep } = Deno.core.ops;
   const { parse, stringify } = JSON;
-  const { freeze, keys } = Object;
+  const { freeze, hasOwn, keys } = Object;
   const { construct, defineProperty, deleteProperty, getOwnPropertyDescriptor, isExtensible, ownKeys, setPrototypeOf } =
     Reflect;
   const toText = String;
@@ -40,6 +40,20 @@
     if (typeof text !== "string") throw new TypeError("the request is not a JSON value");
     return parse(await op_request(text));
   });
+
+  // Tells a handler's declared errors from all others. App code can make one with
+  // any code, through `constructor`, so Rust checks what the endpoint declares.
+  let codeOf;
+  class DeclaredError extends Error {
+    #code;
+    constructor(code) {
+      super(code);
+      this.#code = code;
+    }
+    static {
+      codeOf = (value) => (typeof value === "object" && value !== null && #code in value ? value.#code : undefined);
+    }
+  }
 
   const allowed = { __proto__: null };
   for (const name of allowedGlobals) allowed[name] = true;
@@ -145,20 +159,24 @@
 
   // What the app declares, for Rust to check. `other` names the fields we do not
   // know, since ignoring one could mean ignoring a rule the developer relies on.
+  const checkedFields = ["input", "output", "errors", "mcp"];
   const describe = (app) => {
-    // JSON leaves out functions, which would look like no schema at all.
-    const declared = (schema) => (typeof schema === "function" || typeof schema === "symbol" ? false : schema);
+    // JSON leaves out functions, which would look as if nothing was declared.
+    const declared = (value) => (typeof value === "function" || typeof value === "symbol" ? false : value);
     const endpoints = [];
     for (let i = 0; i < app.endpoints.length; i++) {
       const file = app.endpoints[i][0], endpoint = app.endpoints[i][1];
       let value = { file };
       if (typeof endpoint === "object" && endpoint !== null) {
         const { name, description, method, path, access, handler, ...other } = endpoint;
-        const input = declared(other.input), output = declared(other.output);
-        delete other.input;
-        delete other.output;
+        const checked = { __proto__: null };
+        for (let j = 0; j < checkedFields.length; j++) {
+          const field = checkedFields[j];
+          checked[field] = declared(other[field]);
+          delete other[field];
+        }
         const hasHandler = typeof handler === "function";
-        value = { file, name, description, method, path, access, input, output, hasHandler, other: keys(other) };
+        value = { file, name, description, method, path, access, ...checked, hasHandler, other: keys(other) };
       }
       // A plain assignment would call setters that app code put on prototypes.
       defineProperty(endpoints, i, { __proto__: null, value, enumerable: true });
@@ -167,9 +185,25 @@
   };
 
   const invoke = async (app, index, inputJson, mayRequest) => {
-    const context = { input: parse(inputJson), log, sleep };
+    const endpoint = app.endpoints[index][1];
+    const error = freeze((code) => {
+      const { errors } = endpoint;
+      if (typeof code !== "string" || typeof errors !== "object" || errors === null || !hasOwn(errors, code)) {
+        throw new TypeError(`"errors" does not declare ${format(code)}`);
+      }
+      return new DeclaredError(code);
+    });
+    const context = { input: parse(inputJson), error, log, sleep };
     if (mayRequest) defineProperty(context, "request", { __proto__: null, value: request, enumerable: true });
-    const output = await app.endpoints[index][1].handler(context);
+    let output;
+    try {
+      output = await endpoint.handler(context);
+    } catch (thrown) {
+      const code = codeOf(thrown);
+      if (code === undefined) throw thrown;
+      // The only result that is not text.
+      return [code];
+    }
     const text = stringify(output === undefined ? null : output);
     if (text === undefined) throw new TypeError("the handler did not return a JSON value");
     return text;

@@ -18,7 +18,7 @@ use crate::pool::{Options, Rules};
 use crate::program::{Failure, Program};
 use crate::schema::{Invalid, Schema};
 use crate::text::printable;
-use crate::{Result, site};
+use crate::{Result, query, site};
 
 const MAX_BODY: usize = 1024 * 1024;
 const BODY_TIME: Duration = Duration::from_secs(10);
@@ -191,13 +191,34 @@ async fn body(request: Request) -> std::result::Result<Bytes, Response<Body>> {
 }
 
 /// What the handler gets. Only data that the schema allows reaches a worker.
-fn input(schema: Option<&Schema>, body: &[u8]) -> std::result::Result<String, Response<Body>> {
+fn input(
+    endpoint: &Endpoint,
+    query: &str,
+    body: &[u8],
+) -> std::result::Result<String, Response<Body>> {
     let bad = StatusCode::BAD_REQUEST;
-    let Some(schema) = schema else {
+    let invalid = |message| Err(error(bad, "invalid_input", message));
+    let Some(schema) = &endpoint.input else {
         return match body.trim_ascii() {
-            b"" | b"null" | b"{}" => Ok("null".into()),
-            _ => Err(error(bad, "invalid_input", "This takes no input")),
+            b"" | b"null" | b"{}" if query.is_empty() => Ok("null".into()),
+            _ => invalid("This takes no input"),
         };
+    };
+    // Input in the wrong place would otherwise be ignored without a word.
+    let from_query;
+    let body = if query::is_used_by(&endpoint.method) {
+        if !body.is_empty() {
+            return invalid("Send the input in the address, such as ?name=value");
+        }
+        match query::read(query, schema) {
+            Some(json) => from_query = json,
+            None => return invalid("The address is not valid text"),
+        }
+        from_query.as_bytes()
+    } else if !query.is_empty() {
+        return invalid("Send the input as JSON, not in the address");
+    } else {
+        body
     };
     // So that nothing needs to be sent if every field is optional.
     let body = match body {
@@ -235,11 +256,12 @@ async fn call(
     endpoint: &Endpoint,
     request: Request,
 ) -> Response<Body> {
+    let query = request.uri().query().unwrap_or_default().to_string();
     let body = match body(request).await {
         Ok(body) => body,
         Err(response) => return response,
     };
-    let input = match input(endpoint.input.as_ref(), &body) {
+    let input = match input(endpoint, &query, &body) {
         Ok(input) => RawValue::from_string(input).expect("was just written"),
         Err(response) => return response,
     };
@@ -249,6 +271,14 @@ async fn call(
         Ok(returned) => match output(endpoint.output.as_ref(), returned.get()) {
             Ok(output) => return json_response(StatusCode::OK, output),
             Err(problem) => Failure::Output(problem),
+        },
+        Err(Failure::Declared(code)) => match endpoint.errors.get(&code) {
+            // Expected, so it is not logged.
+            Some(declared) => {
+                let status = StatusCode::from_u16(declared.status).expect("was checked");
+                return error(status, &code, &declared.message);
+            }
+            None => Failure::Error("the worker sent an error that is not declared".into()),
         },
         Err(failure) => failure,
     };
@@ -265,7 +295,9 @@ async fn call(
             "This took too long",
         ),
         Failure::Memory => (internal, "memory_limit", "This needed too much memory"),
-        Failure::Error(_) | Failure::Output(_) => (internal, "internal", "Internal error"),
+        Failure::Error(_) | Failure::Output(_) | Failure::Declared(_) => {
+            (internal, "internal", "Internal error")
+        }
     };
     let mut response = error(status, code, message);
     if status == unavailable {

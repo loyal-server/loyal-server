@@ -8,7 +8,12 @@ use common::App;
 use serde_json::{Value, json};
 
 /// The functions written in JS, not built into V8, that app code may hold.
-const HOST_FUNCTIONS: &[&str] = &["context.log", "globalThis.queueMicrotask", "context.sleep"];
+const HOST_FUNCTIONS: &[&str] = &[
+    "context.error",
+    "context.log",
+    "globalThis.queueMicrotask",
+    "context.sleep",
+];
 
 /// Any change to surface.txt is a change to what app code can reach, for example
 /// after a V8 upgrade. Review the diff, then run with UPDATE_SURFACE=1.

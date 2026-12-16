@@ -121,17 +121,19 @@ impl Runtime {
         // A stop can also make the call end with an error of its own.
         let result = match (self.stop.failure(), result) {
             (Some(failure), _) => Err(failure),
-            (None, Ok(result)) => result.map_err(Failure::App),
+            (None, Ok(result)) => result,
             (None, Err(_)) => Err(Failure::Time),
         };
         (result, self.logs.take())
     }
 
-    async fn run(&mut self, endpoint: u32, input: &str) -> Result<String, AppError> {
+    async fn run(&mut self, endpoint: u32, input: &str) -> Result<String, Failure> {
         let arguments = {
             scope!(scope, &mut self.runtime);
             let index = v8::Integer::new_from_unsigned(scope, endpoint);
-            let input = v8::String::new(scope, input).ok_or("the input is too large")?;
+            let input = v8::String::new(scope, input);
+            let input = input.ok_or(AppError::from("the input is too large"));
+            let input = input.map_err(Failure::App)?;
             let requests = v8::Boolean::new(scope, self.requests);
             [
                 self.app.clone(),
@@ -144,9 +146,16 @@ impl Runtime {
         let output = self
             .runtime
             .with_event_loop_promise(call, PollEventLoopOptions::default())
-            .await?;
+            .await
+            .map_err(|error| Failure::App(error.into()))?;
         scope!(scope, &mut self.runtime);
-        Ok(v8::Local::new(scope, output).to_rust_string_lossy(scope))
+        let output = v8::Local::new(scope, output);
+        if let Ok(declared) = output.try_cast::<v8::Array>() {
+            let code = declared.get_index(scope, 0);
+            let code = code.map(|code| code.to_rust_string_lossy(scope));
+            return Err(Failure::Declared(code.unwrap_or_default()));
+        }
+        Ok(output.to_rust_string_lossy(scope))
     }
 }
 

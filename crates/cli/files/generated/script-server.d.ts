@@ -11,6 +11,14 @@ declare module "script-server" {
       /** The folder it writes to. Everything in it becomes public. */
       output: string;
     };
+    /** What users can allow agents to do, by a name such as "orders:read". */
+    scopes?: Record<`${string}:${string}`, Scope>;
+  }
+
+  export interface Scope {
+    access: "read" | "write";
+    /** Users see this when an agent asks for access. */
+    description: string;
   }
 
   export function defineApp(app: App): App;
@@ -99,19 +107,21 @@ declare module "script-server" {
   };
 
   /** What a handler can use. */
-  export interface Context<Input> {
+  export interface Context<Input, Code extends string> {
     /** Has been checked. `null` if the endpoint has no `input` schema. */
     input: Input;
+    /** Makes one of the endpoint's `errors`. Use it as `throw error("unknown_sku")`. */
+    error(code: Code): Error;
     log(...values: unknown[]): void;
     /** Time spent waiting counts towards the time limit. */
     sleep(milliseconds: number): Promise<void>;
   }
 
-  export interface Endpoint<Name extends string, Input, InputGiven, Output, OutputGiven> {
+  export interface Endpoint<Name extends string, Input, InputGiven, Output, OutputGiven, Code extends string> {
     /** Unique in the app, such as "orders.create". */
     name: Name;
     description?: string;
-    /** "POST" if left out. */
+    /** "POST" if left out. "GET" and "DELETE" take their input from the address. */
     method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     path: `/${string}`;
     /** Who may call it. Other values come with user accounts. */
@@ -120,8 +130,15 @@ declare module "script-server" {
     input?: Schema<Input, InputGiven>;
     /** Returning anything else is an error, so that nothing gets out by accident. */
     output?: Schema<Output, OutputGiven>;
+    /**
+     * What can go wrong in normal use, by a code such as "unknown_sku". Whoever
+     * made the request gets the code and the message.
+     */
+    errors?: Record<Code, { /** From 400 to 499. */ status: number; message: string }>;
+    /** Whether agents can use it on behalf of a user. Needs a `description`. */
+    mcp?: { expose: true; scope: string; /** Changes nothing. */ readOnly?: boolean } | { expose: false };
     /** Runs in a fresh copy of the app for every request. */
-    handler(context: Context<NoInfer<Input>>): NoInfer<OutputGiven> | Promise<NoInfer<OutputGiven>>;
+    handler(context: Context<NoInfer<Input>, NoInfer<Code>>): NoInfer<OutputGiven> | Promise<NoInfer<OutputGiven>>;
   }
 
   export function defineEndpoint<
@@ -130,9 +147,10 @@ declare module "script-server" {
     InputGiven = null,
     Output = null,
     OutputGiven = null | undefined | void,
+    Code extends string = never,
   >(
-    endpoint: Endpoint<Name, Input, InputGiven, Output, OutputGiven>,
-  ): Endpoint<Name, Input, InputGiven, Output, OutputGiven>;
+    endpoint: Endpoint<Name, Input, InputGiven, Output, OutputGiven, Code>,
+  ): Endpoint<Name, Input, InputGiven, Output, OutputGiven, Code>;
 }
 
 declare module "script-server/test" {

@@ -46,6 +46,9 @@ enum Command {
         /// The project's folder
         #[arg(default_value = ".")]
         project: PathBuf,
+        /// Print the app's config and endpoints as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Run the tests of a project, in files named like tests/orders.test.ts
     Test {
@@ -88,9 +91,12 @@ async fn run(command: Command) -> Result<ExitCode> {
             println!("  cd {}\n  script-server dev", project.display());
         }
         Command::Dev { project, port } => dev::run(&project, port).await?,
-        Command::Check { project } => {
-            let (_, app) = check(&project).await?;
-            println!("{app}\n\nno problems");
+        Command::Check { project, json } => {
+            let Checked { app, declared, .. } = check(&project).await?;
+            match json {
+                true => print!("{declared}"),
+                false => println!("{app}\n\nno problems"),
+            }
         }
         Command::Test { project } => return test(&project).await,
         Command::Build { project, target } => build(&project, target).await?,
@@ -98,22 +104,33 @@ async fn run(command: Command) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+struct Checked {
+    files: Files,
+    app: App,
+    /// Everything the app declares, as JSON.
+    declared: String,
+}
+
 /// Builds everything, and reports all that is wrong at once.
-async fn check(project: &Path) -> Result<(Files, App)> {
+async fn check(project: &Path) -> Result<Checked> {
     project::prepare(project)?;
     let project = &project.canonicalize()?;
     let build = async {
         let mut files = app_build::server(project, Mode::Production).await?;
         // Whether the front end has a build of its own is up to the app's config.
-        let app = runtime::describe(&files)?;
+        let (app, declared) = runtime::describe(&files)?;
         files.extend(match &app.client {
             Some(client) => app_build::own_client(project, &client.command, &client.output)?,
             None => app_build::client(project, Mode::Production).await?,
         });
-        Result::Ok((files, app))
+        Result::Ok(Checked {
+            files,
+            app,
+            declared,
+        })
     };
     let built = build.await;
-    let has_own_client = built.as_ref().is_ok_and(|(_, app)| app.client.is_some());
+    let has_own_client = built.as_ref().is_ok_and(|built| built.app.client.is_some());
     let types = typescript::problems(project, has_own_client).await;
     let types = types.map_err(|error| error.to_string())?.join("\n");
     match built {
@@ -138,7 +155,7 @@ async fn build(project: &Path, mut targets: Vec<Target>) -> Result<()> {
     if targets.is_empty() {
         targets.push(Target::own().ok_or("apps cannot run on this system, so name a --target")?);
     }
-    let (mut files, app) = check(project).await?;
+    let Checked { mut files, app, .. } = check(project).await?;
     let about = About {
         name: app.name.clone(),
         version: app.version.clone(),

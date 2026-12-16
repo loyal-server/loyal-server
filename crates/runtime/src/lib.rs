@@ -8,6 +8,7 @@ mod load;
 mod pool;
 mod positions;
 mod program;
+mod query;
 mod schema;
 mod site;
 mod text;
@@ -23,6 +24,7 @@ pub use app::{App, Client, Endpoint};
 pub use http::{Detail, Endpoints, Server, error, serve};
 pub use pool::{Answer, Options, Rules};
 pub use program::{Failure, Program};
+pub use query::{is_used_by as uses_query, write as write_query};
 pub use schema::Schema;
 
 pub type Result<T> = std::result::Result<T, String>;

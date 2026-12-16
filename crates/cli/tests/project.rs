@@ -59,8 +59,23 @@ fn the_example_is_in_order() {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/orders");
     let (is_ok, text) = run("check", &project);
     assert!(is_ok, "{text}");
+    let output = Command::new(env!("CARGO_BIN_EXE_script-server"))
+        .args(["check", "--json"])
+        .arg(&project)
+        .output()
+        .unwrap();
+    let app: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(app["scopes"]["orders:read"]["access"], "read");
+    let create = &app["endpoints"][0];
+    assert_eq!(create["access"], "public");
+    assert_eq!(create["errors"]["unknown_sku"]["status"], 404);
+    assert_eq!(create["input"]["properties"]["quantity"]["maximum"], 100);
+    assert_eq!(
+        app["endpoints"][1]["mcp"],
+        serde_json::json!({ "scope": "orders:read", "readOnly": true })
+    );
     let (is_ok, text) = run("test", &project);
-    assert!(is_ok && text.contains("3 passed"), "{text}");
+    assert!(is_ok && text.contains("5 passed"), "{text}");
 }
 
 #[test]
@@ -128,7 +143,15 @@ export default defineEndpoint({{ name: 'greet', path: '/greet', access: 'public'
     );
     assert!(is_ok, "{text}");
 
+    let errors = "errors: { gone: { status: 410, message: 'Gone' } },";
+    let throws = |code: &str| format!("handler: ({{ error }}) => {{ throw error('{code}'); }},");
+    let (is_ok, text) = endpoint(errors, "", &throws("gone"));
+    assert!(is_ok, "{text}");
+
     for (input, output, handler) in [
+        (errors, "", throws("other").as_str()),
+        ("", "", throws("gone").as_str()),
+        ("mcp: { expose: true },", "", "handler() {},"),
         (input, output, "handler: ({ input }) => ({ n: input.b }),"),
         (input, output, "handler: ({ input }) => ({ n: input.z }),"),
         (input, output, "handler: () => ({ n: 'text' }),"),

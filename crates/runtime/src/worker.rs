@@ -155,6 +155,7 @@ fn outcome(result: std::result::Result<String, Failure>) -> Outcome {
             Err(error) => Outcome::Failed(format!("the result is not valid JSON: {error}")),
         },
         Err(Failure::App(error)) => Outcome::Failed(error.to_string()),
+        Err(Failure::Declared(code)) => Outcome::Declared(code),
         Err(Failure::Time) => Outcome::Time,
         Err(Failure::Memory) => Outcome::Memory,
     }

@@ -79,7 +79,70 @@ impl Schema {
     }
 
     pub fn is_object(&self) -> bool {
-        matches!(self.kind, Kind::Object(_) | Kind::Record(_))
+        matches!(self.kind, Kind::Object(_) | Kind::Record(_)) && !self.nullable
+    }
+
+    /// One field of an object.
+    pub fn field(&self, name: &str) -> Option<&Schema> {
+        let Kind::Object(fields) = &self.kind else {
+            return None;
+        };
+        let field = fields.iter().find(|field| field.name == name);
+        field.map(|field| &field.schema)
+    }
+
+    /// How to write this in an address, and whether it is a list. `None` if that
+    /// is not possible.
+    pub fn plain(&self) -> Option<(bool, Plain)> {
+        let plain = match &self.kind {
+            _ if self.nullable => return None,
+            Kind::Text { .. } | Kind::OneOfTexts(_) => Plain::Text,
+            Kind::Number { .. } | Kind::OneOfNumbers(_) => Plain::Number,
+            Kind::Boolean => Plain::Boolean,
+            Kind::List { items, .. } => {
+                let (is_list, plain) = items.plain()?;
+                return (!is_list).then_some((true, plain));
+            }
+            Kind::Object(_) | Kind::Record(_) => return None,
+        };
+        Some((false, plain))
+    }
+
+    /// Whether all of it can be written in an address.
+    pub fn check_for_query(&self) -> Result<(), String> {
+        let Kind::Object(fields) = &self.kind else {
+            return Err("must be an object with a list of fields".into());
+        };
+        if self.nullable {
+            return Err("cannot be null".into());
+        }
+        match fields.iter().find(|field| field.schema.plain().is_none()) {
+            Some(Field { name, .. }) => Err(format!(
+                "\"{name}\" can only be text, a number, a boolean or a list of these"
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A value that can be written without JSON.
+#[derive(Debug, Clone, Copy)]
+pub enum Plain {
+    Text,
+    Number,
+    Boolean,
+}
+
+impl Plain {
+    /// Anything that does not fit stays text.
+    pub fn json(self, text: String) -> Value {
+        let is_number = || text.starts_with(|c: char| c == '-' || c.is_ascii_digit());
+        let value = match self {
+            Self::Number if is_number() => serde_json::from_str(&text).map(Value::Number).ok(),
+            Self::Boolean => text.parse().map(Value::Bool).ok(),
+            _ => None,
+        };
+        value.unwrap_or(Value::String(text))
     }
 }
 

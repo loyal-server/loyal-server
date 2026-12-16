@@ -245,3 +245,40 @@ fn ordinary_buffers_still_work() {
         "returned: [true,8,6,false,true,true,true,true,\"[object ArrayBuffer]\",\"ArrayBuffer\"]"
     );
 }
+
+#[test]
+fn declared_errors_are_told_apart_from_others() {
+    let handler = |body: &str| {
+        let app = format!(
+            "export default {{ config: {{}}, endpoints: [['a.js', {{
+               errors: {{ gone: {{}} }}, async handler({{ error }}) {{ {body} }} }}]] }};"
+        );
+        App::load(&app)
+            .unwrap()
+            .calls(&[(0, json!(null))])
+            .remove(0)
+    };
+    for (body, expected) in [
+        ("throw error('gone')", "declared: gone"),
+        ("await null; throw error('gone')", "declared: gone"),
+        (
+            "try { throw error('gone') } catch { return 1 }",
+            "returned: 1",
+        ),
+        (
+            "const e = error('gone'); e.message = 'x'; throw e",
+            "declared: gone",
+        ),
+        (
+            "error('other')",
+            "threw: TypeError: \"errors\" does not declare other",
+        ),
+        ("error('toString')", "does not declare toString"),
+        ("throw { ...error('gone') }", "threw: "),
+        ("throw Object.create(error('gone'))", "threw: "),
+        ("return ['gone']", r#"returned: ["gone"]"#),
+    ] {
+        let result = handler(body);
+        assert!(result.contains(expected), "{body}: {result}");
+    }
+}

@@ -115,15 +115,27 @@ async fn send(server: &Server, call: Call) -> Value {
     let Some(endpoint) = endpoints.iter().find(|endpoint| endpoint.name == call.call) else {
         return json!({ "problem": format!("there is no endpoint \"{}\"", call.call) });
     };
+    let mut uri = endpoint.path.clone();
+    let mut body = Body::empty();
+    if let Some(input) = call.input {
+        if runtime::uses_query(&endpoint.method) {
+            let input = serde_json::from_str(input.get()).unwrap_or_default();
+            let Some(query) = runtime::write_query(&input) else {
+                let method = &endpoint.method;
+                let problem = format!("the input of a {method} endpoint must be an object");
+                return json!({ "problem": problem });
+            };
+            uri += &format!("?{query}");
+        } else {
+            body = Body::from(input.get().to_string());
+        }
+    }
     let request = Request::builder()
         .method(endpoint.method.as_str())
-        .uri(&endpoint.path)
+        .uri(uri)
         .header(CONTENT_TYPE, "application/json")
-        .body(
-            call.input
-                .map_or_else(Body::empty, |input| Body::from(input.get().to_string())),
-        )
-        .expect("was checked when the app was loaded");
+        .body(body)
+        .expect("the path was checked and the query encoded");
     let mut response = server.answer(request).await;
     let status = response.status();
     let detail = response.extensions_mut().remove();

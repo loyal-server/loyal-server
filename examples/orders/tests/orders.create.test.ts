@@ -7,8 +7,7 @@ test("adds up the price", async ({ app }) => {
 
 test("refuses unknown products", async ({ app }) => {
   const { error } = await app.call("orders.create", { sku: "nope", quantity: 1 });
-  expect(error).toMatchObject({ status: 500, code: "internal" });
-  expect(error?.detail).toContain("unknown sku nope");
+  expect(error).toMatchObject({ status: 404, code: "unknown_sku" });
 });
 
 test("refuses quantity 0 and unknown fields", async ({ app }) => {

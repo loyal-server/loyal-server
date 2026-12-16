@@ -10,6 +10,8 @@ pub fn build(project: &Path, command: &str, output: &str) -> Result<Files, Strin
     let status = Command::new("sh")
         .args(["-c", command])
         .current_dir(project)
+        // Our own output can be meant for another program.
+        .stdout(std::io::stderr())
         .status()
         .map_err(|error| format!("cannot run \"{command}\": {error}"))?;
     if !status.success() {

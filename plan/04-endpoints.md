@@ -64,14 +64,16 @@ export default defineEndpoint({
 
 | | |
 |---|---|
-| Input | The JSON body, or the query string for `GET` and `DELETE`. The schema decides whether `5` is a number or text. Query strings cannot hold nested objects, so such an endpoint does not start |
+| Input | The JSON body, or the query string for `GET` and `DELETE`. The schema decides whether `5` is a number or text. A list repeats its name, as in `?size=s&size=m`. Query strings cannot hold nested objects or null, so such an endpoint does not start. Input in the wrong place is refused, not ignored |
 | Invalid input | Status 400, code `invalid_input`, and a list of `{ path, message }`. At most 20 problems. The sent values are not repeated |
-| Declared error | Its own status, code and message. The message is fixed text from the definition, so it cannot leak data |
+| Declared error | Its own status, code and message. The message is fixed text from the definition, so it cannot leak data. The status is from 400 to 499, and codes that the server uses itself are refused. It is not logged as a failure |
 | Invalid output, or any other throw | Status 500 without details. The log, tests and `dev` get the reason |
 
 ### Scopes and agents
 
 - Scopes are declared once in `app.config.ts`, as in [flow 2](01-app-flows.md#2-expose-an-endpoint-to-agents).
+- A scope's name has at least two parts, such as `orders:read`. This keeps clear of names that OAuth gives a meaning, such as `email`.
+- Agents can only send objects, so an exposed endpoint needs an object as `input`, or none.
 - An exposed endpoint does not start without a description and a declared scope, or if it can write but its scope is only for reading.
 - This phase checks and exports these fields. Phase 10 acts on them, and phase 06 enforces `readOnly` on the database.
 
@@ -142,7 +144,7 @@ fetch: {
 Each ends with something that runs:
 
 1. **Schemas.** `schema`, its types, and validation of input and output in the server. `orders` uses them, and a failed check names the field. *Built 2026-12-15. Tested on macOS and Linux arm64.*
-2. **The rest of the format.** Declared errors, scopes, `mcp`, query strings, and `script-server check --json`, which exports the registry.
+2. **The rest of the format.** Declared errors, scopes, `mcp`, query strings, and `script-server check --json`, which exports the registry. *Built 2026-12-16. Tested on macOS and Linux arm64.*
 3. **Typed client**, for the front end and tests.
 4. **Limits and reuse** per endpoint.
 5. **`fetch`**, with tests that try to get around the list.

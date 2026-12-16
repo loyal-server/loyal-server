@@ -123,6 +123,7 @@ fn describe((result, logs): (Result<String, Failure>, Logs)) -> String {
     let mut text = match result {
         Ok(output) => format!("returned: {output}"),
         Err(Failure::App(error)) => format!("threw: {error}"),
+        Err(Failure::Declared(code)) => format!("declared: {code}"),
         Err(limit) => format!("stopped: {limit:?}"),
     };
     for line in logs.lines.iter().take(10) {

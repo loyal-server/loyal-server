@@ -49,6 +49,8 @@ pub enum Failure {
     Time,
     Memory,
     App(AppError),
+    /// The handler threw one of its endpoint's declared errors, by this code.
+    Declared(String),
 }
 
 /// Something app code threw.
