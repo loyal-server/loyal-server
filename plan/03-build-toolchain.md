@@ -86,9 +86,12 @@ The command runs in the project's folder. Everything in the output folder become
 ### Attaching
 
 - `libsui`, as tested in spike E. The CLI refuses apps over 2 GB and runtimes that already have an app.
+- `build --target linux-x64` writes `dist/my-app-1.4.0-linux-x64`. Without `--target`, it builds for the developer's own system.
+- Each runtime contains a note with its version and system. The CLI refuses one that does not match.
+- A running server keeps working when a deploy replaces its file, because on Linux its workers start from the original program. On macOS, which is for development only, it needs a restart.
 - Startup checks the hash of the app's index, and each file on first use.
 - The executable records the app version, runtime version and a content hash.
-- The runtime's own V8 snapshot is made when the runtime is built. The app's is made by the server at startup (decision 32).
+- A runtime is a single stripped file, without a V8 snapshot of its own. The server makes one from the app at startup (decision 32).
 
 ## Code layout
 
@@ -98,6 +101,7 @@ Product code starts in a new Cargo workspace at the top of the repository. It do
 |---|---|
 | `bundle` | The app bundle format, shared by both programs |
 | `build` | Rolldown, Lightning CSS and the rules above |
+| `executable` | Attaching a bundle to a runtime, and finding it again |
 | `cli` | The commands |
 | `engine` | All use of `deno_core` (risk 1) |
 | `sandbox` | Starts worker processes and locks them down |
@@ -109,7 +113,7 @@ Each ends with something that runs:
 
 1. **Workspace, bundle format and bundler.** `build` writes `dist/app.bundle`. CI runs the tests on macOS and Linux. *Built 2026-12-15. Tested on macOS and Linux arm64; CI has not run yet, because the repository is not on GitHub.*
 2. **Engine and runtime.** Also the first step that can read `app.config.ts`, so front ends with their own build command start here. The runtime serves a bundle's static files, and runs its endpoints in locked-down workers. Only as much HTTP as `dev` needs; phase 05 does the rest. *Built 2026-12-15. Tested on macOS and Linux arm64.*
-3. **Executables.** `build --target` attaches the app.
+3. **Executables.** `build --target` attaches the app. Runtimes are files next to the CLI, such as `script-server-runtime-linux-x64`. Downloading them starts with the first release, in phase 11. *Built 2026-12-15. macOS and Linux arm64 each built a program for the other, with identical bytes. Linux x64 is untested.*
 4. **`dev`.** Watching, reloading and errors in the browser. It must check the `Host` header, or any website could reach the dev server through its own domain name.
 5. **`check`, `test` and `new`.** Type checking, a basic test runner and the template. Access rules, databases and test users arrive with phases 04, 06 and 07.
 

@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// The app's name and version, readable without running its code. See [`About`].
+pub const ABOUT: &str = "app.json";
 /// The app's config and endpoints as one JS module.
 pub const SERVER: &str = "server/app.js";
 /// Its source map.
@@ -28,8 +30,8 @@ pub const CLIENT_MAPS: &str = "client-maps/";
 /// keep them forever.
 pub const CLIENT_HASHED: &str = "client/_app/";
 
-/// The last byte is the format version.
-const MAGIC: &[u8; 8] = b"SSAPP\0\0\x01";
+/// A bundle starts with this. The last byte is the format version.
+pub const MAGIC: &[u8; 8] = b"SSAPP\0\0\x01";
 const HEADER: usize = 8 + 4 + 32;
 const ALIGN: usize = 16;
 /// Offsets in macOS executables are 32 bits, and the tool that attaches apps
@@ -68,6 +70,13 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// The content of [`ABOUT`].
+#[derive(Debug, Serialize, Deserialize)]
+pub struct About {
+    pub name: String,
+    pub version: String,
+}
 
 #[derive(Serialize, Deserialize)]
 struct Entry {

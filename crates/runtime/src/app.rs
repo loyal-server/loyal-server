@@ -91,7 +91,9 @@ impl Problems {
 
 fn is_name(text: &str) -> bool {
     let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
-    (1..=64).contains(&text.len()) && text.chars().all(allowed)
+    // It becomes part of a file name.
+    let starts_well = text.starts_with(|c: char| c.is_ascii_alphanumeric());
+    starts_well && text.len() <= 64 && text.chars().all(allowed)
 }
 
 /// Only characters that mean the same before and after decoding a URL.
@@ -268,6 +270,10 @@ mod tests {
         ] {
             let error = parse(config.clone(), &[endpoint(json!({ "path": path }))]).unwrap_err();
             assert!(error.contains("\"path\" must be"), "{path}: {error}");
+        }
+        for name in ["", "a b", "../a", "-a", "."] {
+            let config = json!({ "name": name, "version": "1" });
+            assert!(parse(config, &[]).unwrap_err().contains("\"name\" must be"));
         }
         for config in [
             json!(null),

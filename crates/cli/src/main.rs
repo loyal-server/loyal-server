@@ -1,10 +1,15 @@
 mod runtime;
 
+use std::fs::Permissions;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use app_build::Mode;
+use app_bundle::{ABOUT, About, Bundle};
+use app_executable::Target;
 use clap::{Parser, Subcommand};
 
 /// Builds an app server from a folder of JavaScript or TypeScript.
@@ -17,18 +22,22 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Bundle a project into dist/app.bundle
+    /// Build a project into one executable, in dist/
     Build {
         /// The project's folder
         #[arg(default_value = ".")]
         project: PathBuf,
+        /// The system it is for: linux-x64, linux-arm64 or macos-arm64. Can be
+        /// given several times [default: this one]
+        #[arg(long)]
+        target: Vec<Target>,
     },
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let Command::Build { project } = Args::parse().command;
-    match build(&project).await {
+    let Command::Build { project, target } = Args::parse().command;
+    match build(&project, target).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -37,8 +46,11 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn build(project: &Path) -> Result<(), Box<dyn std::error::Error>> {
+async fn build(project: &Path, mut targets: Vec<Target>) -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
+    if targets.is_empty() {
+        targets.push(Target::own().ok_or("apps cannot run on this system, so name a --target")?);
+    }
     let mut files = app_build::server(project, Mode::Production).await?;
     // Whether the front end has a build of its own is up to the app's config.
     let app = runtime::describe(&files)?;
@@ -46,35 +58,46 @@ async fn build(project: &Path) -> Result<(), Box<dyn std::error::Error>> {
         Some(client) => app_build::own_client(project, &client.command, &client.output)?,
         None => app_build::client(project, Mode::Production).await?,
     });
+    let about = About {
+        name: app.name.clone(),
+        version: app.version.clone(),
+    };
+    files.insert(ABOUT.into(), serde_json::to_vec(&about)?);
     let bundle = app_bundle::pack(&files)?;
-    let folder = project.join("dist");
-    let output = folder.join("app.bundle");
-    write(&folder, &output, &bundle).map_err(|error| format!("{}: {error}", output.display()))?;
+    let id = Bundle::open(&bundle)?.id()[..12].to_string();
 
     for (path, bytes) in &files {
         println!("  {path:<44} {:>10}", size(bytes.len()));
     }
-    let id = app_bundle::Bundle::open(&bundle)?.id()[..12].to_string();
     println!();
     println!("{} {}", app.name, app.version);
     for endpoint in &app.endpoints {
         println!("  {:<6} {}", endpoint.method, endpoint.path);
     }
     println!();
-    println!("{}  {}", output.display(), size(bundle.len()));
+    for target in targets {
+        let program = runtime::attach(bundle.clone(), target)?;
+        let name = format!("{}-{}-{target}", app.name, app.version);
+        let output = project.join("dist").join(name);
+        write(&output, &program).map_err(|error| format!("{}: {error}", output.display()))?;
+        println!("{}  {}", output.display(), size(program.len()));
+    }
     println!("content {id}, built in {} ms", start.elapsed().as_millis());
     Ok(())
 }
 
-/// A build that is cut off leaves the previous bundle in place.
-fn write(folder: &Path, output: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Replaces the file in one step, so it is never half written. macOS also needs
+/// a new file each time: it kills programs whose file was changed in place.
+fn write(output: &Path, program: &[u8]) -> std::io::Result<()> {
+    let folder = output.parent().expect("is in dist/");
     std::fs::create_dir_all(folder)?;
-    let unfinished = folder.join(format!(".app.bundle.{}", std::process::id()));
-    std::fs::write(&unfinished, bytes)
-        .and_then(|()| std::fs::rename(&unfinished, output))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&unfinished);
-        })
+    let mut file = tempfile::Builder::new()
+        .prefix(".unfinished-")
+        .permissions(Permissions::from_mode(0o755))
+        .tempfile_in(folder)?;
+    file.write_all(program)?;
+    file.persist(output)?;
+    Ok(())
 }
 
 fn size(bytes: usize) -> String {

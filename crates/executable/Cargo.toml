@@ -1,0 +1,14 @@
+[package]
+name = "app-executable"
+description = "Attaches an app bundle to a prebuilt runtime, and finds it again"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+app-bundle.workspace = true
+libsui = "=0.16.4"
+memchr = "2"

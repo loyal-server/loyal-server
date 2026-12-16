@@ -10,9 +10,10 @@ workspace = true
 
 [dependencies]
 app-bundle.workspace = true
+app-executable.workspace = true
 async-channel = "2"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "string"] }
 engine.workspace = true
 mime_guess = { version = "2", default-features = false }
 oxc_sourcemap = "11"

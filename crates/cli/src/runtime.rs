@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use app_build::Files;
+use app_executable::Target;
 use serde::Deserialize;
 
-/// For trying a runtime other than the one next to this program.
-const RUNTIME: &str = "SCRIPT_SERVER_RUNTIME";
+/// A folder with runtimes, if they are not next to this program.
+const RUNTIMES: &str = "SCRIPT_SERVER_RUNTIMES";
 
 /// What the runtime says about an app. It has checked all of this.
 #[derive(Deserialize)]
@@ -33,22 +34,43 @@ pub struct Client {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn find() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os(RUNTIME) {
-        return Ok(path.into());
+/// The runtime for our own system has no suffix, as `cargo build` makes it.
+fn path(target: Option<Target>) -> Result<PathBuf> {
+    let folder = match std::env::var_os(RUNTIMES) {
+        Some(folder) => folder.into(),
+        None => {
+            let own = std::env::current_exe()?;
+            own.parent().ok_or("this program has no folder")?.to_owned()
+        }
+    };
+    let mut name = "script-server-runtime".to_string();
+    if let Some(target) = target.filter(|target| Some(*target) != Target::own()) {
+        name += &format!("-{target}");
     }
-    let path = std::env::current_exe()?.with_file_name("script-server-runtime");
+    let path = folder.join(name);
     if path.is_file() {
         return Ok(path);
     }
-    Err(format!("the runtime is missing: {}", path.display()).into())
+    // Downloading them comes with the first release (phase 11).
+    let system = target.map_or("this system".into(), |target| target.to_string());
+    Err(format!("the runtime for {system} is missing: {}", path.display()).into())
+}
+
+/// A program that consists of the app and the runtime for `target`.
+pub fn attach(bundle: Vec<u8>, target: Target) -> Result<Vec<u8>> {
+    let path = path(Some(target))?;
+    let problem = |error: String| format!("cannot use {}: {error}", path.display());
+    let runtime = std::fs::read(&path).map_err(|error| problem(error.to_string()))?;
+    let mut program = Vec::new();
+    app_executable::attach(runtime, bundle, target, &mut program).map_err(problem)?;
+    Ok(program)
 }
 
 /// Loads the app, which checks its config and endpoints.
 pub fn describe(files: &Files) -> Result<App> {
     let mut bundle = tempfile::NamedTempFile::new()?;
     bundle.write_all(&app_bundle::pack(files)?)?;
-    let runtime = find()?;
+    let runtime = path(None)?;
     let output = Command::new(&runtime)
         .arg("describe")
         .arg(bundle.path())

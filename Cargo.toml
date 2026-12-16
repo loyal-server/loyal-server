@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 app-build = { path = "crates/build" }
 app-bundle = { path = "crates/bundle" }
+app-executable = { path = "crates/executable" }
 engine = { path = "crates/engine" }
 sandbox = { path = "crates/sandbox" }
 
@@ -20,3 +21,5 @@ unsafe_code = "deny"
 
 [profile.release]
 debug = false
+# Must happen before an app is attached: on Linux, stripping would remove it.
+strip = true

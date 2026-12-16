@@ -52,6 +52,13 @@ pub fn command(arguments: &[&str], handover: Handover) -> io::Result<Command> {
     let open: Vec<OwnedFd> = files.chain(sockets).collect();
     let numbers: Vec<String> = open.iter().map(|fd| fd.as_raw_fd().to_string()).collect();
 
+    // On Linux, this is the program that is running, even if a deploy has put
+    // another one in its place. A new version's worker could not read our app.
+    #[cfg(target_os = "linux")]
+    let mut command = Command::new("/proc/self/exe");
+    #[cfg(target_os = "linux")]
+    command.arg0(std::env::current_exe()?);
+    #[cfg(not(target_os = "linux"))]
     let mut command = Command::new(std::env::current_exe()?);
     command
         .args(arguments)
