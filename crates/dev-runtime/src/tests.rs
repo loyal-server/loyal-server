@@ -13,8 +13,8 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_TYPE, HOST};
 use runtime::{
-    Address, Answer, Asks, Detail, Endpoints, Failure, Given, Options, Program, QUEUE_TIME, Result,
-    Rules, Server, Terms,
+    Address, Answer, Asks, Detail, Endpoints, Failure, Given, Options, Program, Proxies,
+    QUEUE_TIME, Result, Rules, Server, Terms,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
@@ -44,7 +44,12 @@ pub async fn run(app: &Path, tests: &Path, env: &HashMap<String, String>) -> Res
     let fetches = Fetches::default();
     let endpoints = Endpoints::start(&app, &Options::small(), fetches.outside(), env).await?;
     // The app's own bundle holds no front end.
-    let server = Server::new(endpoints.into(), app.into(), Address::Local.into());
+    let server = Server::new(
+        endpoints.into(),
+        app.into(),
+        Address::Local.into(),
+        Proxies::default(),
+    );
     let answerer = fetches.clone();
     let answer: Answer = Arc::new(move |text| answer(&server, &answerer, &text));
     let rules = |_: &Tests| {
@@ -180,7 +185,7 @@ async fn send(server: &Server, call: Call) -> Value {
         .header(CONTENT_TYPE, "application/json")
         .body(body)
         .expect("the path was checked and the query encoded");
-    let mut response = server.answer(request).await;
+    let mut response = server.answer(request, None).await;
     let status = response.status();
     let detail = response.extensions_mut().remove();
     let body = to_bytes(response.into_body(), usize::MAX).await;

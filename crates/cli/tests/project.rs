@@ -72,7 +72,7 @@ fn the_example_is_in_order() {
     assert_eq!(create["input"]["properties"]["quantity"]["maximum"], 100);
     assert_eq!(
         app["endpoints"][1]["limits"],
-        serde_json::json!({ "seconds": 0.5, "memoryMB": 64, "bodyKB": 1024, "atOnce": 2 })
+        serde_json::json!({ "seconds": 0.5, "memoryMB": 64, "bodyKB": 1024, "atOnce": 2, "perMinute": 300 })
     );
     assert_eq!(app["endpoints"][2]["reuse"], true);
     assert_eq!(

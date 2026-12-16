@@ -113,6 +113,9 @@ pub struct Limits {
     /// `None` is half of what the server can run.
     #[serde(rename = "atOnce", skip_serializing_if = "Option::is_none")]
     pub at_once: Option<usize>,
+    /// For each client.
+    #[serde(rename = "perMinute")]
+    pub per_minute: u32,
 }
 
 impl Default for Limits {
@@ -123,6 +126,7 @@ impl Default for Limits {
             memory_mb: terms.memory >> 20,
             body_kb: 1024,
             at_once: None,
+            per_minute: 300,
         }
     }
 }
@@ -224,6 +228,7 @@ const OWN_ERRORS: &[&str] = &[
     "stopped",
     "time_limit",
     "too_large",
+    "too_many",
     "too_slow",
     "wrong_host",
     "wrong_method",
@@ -413,6 +418,7 @@ impl Problems {
                 "memoryMB" => limits.memory_mb = read(64.0, 512.0, true) as usize,
                 "bodyKB" => limits.body_kb = read(1.0, 8192.0, true) as usize,
                 "atOnce" => limits.at_once = Some(read(1.0, 10_000.0, true) as usize),
+                "perMinute" => limits.per_minute = read(1.0, 10_000_000.0, true) as u32,
                 _ => self.add(file, format!("limits.{name}: there is no such limit")),
             }
         }
@@ -851,6 +857,10 @@ mod tests {
             (
                 json!({ "limits": { "atOnce": 0 } }),
                 "limits.atOnce: must be",
+            ),
+            (
+                json!({ "limits": { "perMinute": 0.5 } }),
+                "limits.perMinute: must be a whole number from 1 to",
             ),
             (
                 json!({ "limits": { "time": 5 } }),

@@ -80,6 +80,7 @@ export default defineEndpoint({
 ### Limits
 
 - Defaults: 5 seconds, 64 MB, a 1 MB body, and half of all runtimes at once. The definition can change them, up to 60 seconds, 512 MB and 8 MB. Memory cannot go below 64 MB, since the app itself needs some. Binary data gets as much again.
+- Since phase 05, each client can make 300 calls a minute to an endpoint, or what its `perMinute` says.
 - An endpoint with its own memory limit cannot use a runtime prepared in advance. Each call starts one, which took about 0.6 ms with a small app and takes longer with a large one.
 - Above `atOnce`, up to 256 calls wait, for at most 5 seconds. The others get status 503, like when the whole server is full.
 - A call keeps its place until the worker is done with it, even if the caller has left. Otherwise, opening and closing connections would get around the limit.

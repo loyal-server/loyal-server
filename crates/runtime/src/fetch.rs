@@ -22,7 +22,7 @@ use serde_json::value::to_raw_value;
 use tokio::sync::Semaphore;
 use url::Url;
 
-pub use hosts::Allowed;
+pub use hosts::{Allowed, is_public};
 use network::Network;
 
 use crate::pool::Given;

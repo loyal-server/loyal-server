@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use app_bundle::Bundle;
-use runtime::{Address, Endpoints, Options, Outside, Result, Server};
+use runtime::{Address, Endpoints, Options, Outside, Proxies, Result, Server};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
@@ -123,6 +123,7 @@ async fn run(port: &str) -> Result<()> {
                         endpoints.clone(),
                         site.into(),
                         Address::Local.into(),
+                        Proxies::default(),
                     )),
                     problem: None,
                 });

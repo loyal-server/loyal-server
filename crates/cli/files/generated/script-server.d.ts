@@ -251,6 +251,11 @@ declare module "script-server" {
       bodyKB?: number;
       /** How many calls can run at once, on this server. Half of what it can run if left out. */
       atOnce?: number;
+      /**
+       * How many calls each client can make in a minute, also all at once. 300 if
+       * left out. Others get status 429.
+       */
+      perMinute?: number;
     };
     /**
      * Skips making a fresh copy of the app for every request, which is faster.

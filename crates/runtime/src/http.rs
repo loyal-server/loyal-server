@@ -2,7 +2,8 @@
 //! for the open internet.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_bundle::Bundle;
@@ -18,6 +19,7 @@ use tokio::sync::Semaphore;
 
 use crate::address::{Address, Foreign};
 use crate::app::{App, Endpoint};
+use crate::client::Proxies;
 use crate::connection::{self, Limits};
 use crate::env::Env;
 use crate::fetch::{Fetcher, Outside};
@@ -25,6 +27,7 @@ use crate::log::log;
 use crate::pool::{Asks, Options, QUEUE_TIME, Rules};
 use crate::program::{Failure, Program};
 use crate::queue::Gate;
+use crate::rate::Rates;
 use crate::room::Room;
 use crate::schema::{Invalid, Schema};
 use crate::text::printable;
@@ -52,6 +55,9 @@ pub struct Endpoints {
     program: Program,
     /// One for each endpoint.
     gates: Vec<Gate>,
+    rates: Rates,
+    /// When the log last said that clients of an endpoint went over its limit.
+    warned: Vec<Mutex<Option<Instant>>>,
     bodies: Arc<Semaphore>,
 }
 
@@ -83,10 +89,13 @@ impl Endpoints {
         let half = (options.runtimes() / 2).max(1);
         let gate = |endpoint: &Endpoint| Gate::new(endpoint.limits.at_once.unwrap_or(half));
         let gates = app.endpoints.iter().map(gate).collect();
+        let warned = app.endpoints.iter().map(|_| Mutex::default()).collect();
         Ok(Self {
             app,
             program,
             gates,
+            rates: Rates::new(),
+            warned,
             bodies: Arc::new(Semaphore::new(MAX_BODIES)),
         })
     }
@@ -102,6 +111,7 @@ pub struct Server {
     endpoints: Arc<Endpoints>,
     site: Arc<Bundle>,
     address: Arc<Address>,
+    proxies: Proxies,
     /// Part of every answer.
     headers: Arc<HeaderMap>,
 }
@@ -118,9 +128,9 @@ pub async fn serve(listener: tokio::net::TcpListener, server: Server) {
         asked_to_stop().await;
         let _ = stop.send(true);
     });
-    let answer = move |request| {
+    let answer = move |request, peer| {
         let server = server.clone();
-        async move { server.answer(request).await }
+        async move { server.answer(request, Some(peer)).await }
     };
     connection::serve(listener, Limits::for_this_system(), stopping, answer).await;
 }
@@ -152,12 +162,18 @@ fn json_response(status: StatusCode, body: String) -> Response<Body> {
 
 impl Server {
     /// `site` holds the static files.
-    pub fn new(endpoints: Arc<Endpoints>, site: Arc<Bundle>, address: Arc<Address>) -> Self {
+    pub fn new(
+        endpoints: Arc<Endpoints>,
+        site: Arc<Bundle>,
+        address: Arc<Address>,
+        proxies: Proxies,
+    ) -> Self {
         let headers = endpoints.app.browser.headers(&address).into();
         Self {
             endpoints,
             site,
             address,
+            proxies,
             headers,
         }
     }
@@ -166,15 +182,38 @@ impl Server {
         &self.endpoints.app
     }
 
-    pub async fn answer(&self, request: Request) -> Response<Body> {
+    /// `peer` is where the request came from. Without it, there are no rate limits.
+    pub async fn answer(&self, request: Request, peer: Option<IpAddr>) -> Response<Body> {
         let mut response = match self.address.check(&request) {
-            Ok(()) => route(self, request).await,
+            Ok(()) => {
+                let client = peer.and_then(|peer| self.client(peer, request.headers()));
+                route(self, request, client).await
+            }
             Err(foreign) => refuse(&self.address, foreign),
         };
         let headers = self.headers.iter();
         let headers = headers.map(|(name, value)| (name.clone(), value.clone()));
         response.headers_mut().extend(headers);
         response
+    }
+
+    /// `None` if we cannot know. Counting all of them as one would let a single
+    /// client use up the limits of everyone.
+    fn client(&self, peer: IpAddr, headers: &HeaderMap) -> Option<IpAddr> {
+        let client = self.proxies.client(peer, headers);
+        if client.is_none() && *self.address == Address::Local {
+            // Someone tries the app, and there is no proxy.
+            return Some(peer);
+        }
+        if client.is_none() {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| {
+                log!(
+                    "the proxy does not say who its visitors are, so there are no rate limits for them. It must set the X-Forwarded-For header"
+                );
+            });
+        }
+        client
     }
 }
 
@@ -184,7 +223,7 @@ fn refuse(address: &Address, foreign: Foreign) -> Response<Body> {
     if foreign == Foreign::Host {
         FIRST.call_once(|| {
             log!(
-                "refused a request for another host name. The app answers only at {}. A proxy must pass on the Host header. Later ones are not logged",
+                "refused a request for another host name. The app answers only at {}. A proxy must pass on the Host header, and add the client to X-Forwarded-For. Later ones are not logged",
                 match address {
                     Address::Local => "localhost, until PUBLIC_URL is set".into(),
                     Address::Public(url) => url.to_string(),
@@ -199,7 +238,7 @@ fn refuse(address: &Address, foreign: Foreign) -> Response<Body> {
     error(StatusCode::FORBIDDEN, code, message)
 }
 
-async fn route(server: &Server, request: Request) -> Response<Body> {
+async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Response<Body> {
     let path = request.uri().path();
     if let Some(name) = path.strip_prefix(CALL) {
         let endpoints = &server.endpoints;
@@ -209,7 +248,7 @@ async fn route(server: &Server, request: Request) -> Response<Body> {
             return error(StatusCode::NOT_FOUND, "not_found", message);
         };
         return match *request.method() {
-            Method::POST => call(endpoints, index, Way::Name, request).await,
+            Method::POST => call(endpoints, index, Way::Name, request, client).await,
             _ => wrong_method("POST"),
         };
     }
@@ -217,7 +256,7 @@ async fn route(server: &Server, request: Request) -> Response<Body> {
     for (index, endpoint) in server.endpoints.app.endpoints.iter().enumerate() {
         if endpoint.path == path {
             if endpoint.method == request.method().as_str() {
-                return call(&server.endpoints, index, Way::Path, request).await;
+                return call(&server.endpoints, index, Way::Path, request, client).await;
             }
             methods.push(endpoint.method.as_str());
         }
@@ -390,7 +429,36 @@ fn output(schema: Option<&Schema>, output: &str) -> std::result::Result<String, 
     }
 }
 
-async fn call(endpoints: &Endpoints, index: usize, way: Way, request: Request) -> Response<Body> {
+/// Says how long to wait, if `client` calls too often.
+fn too_many(endpoints: &Endpoints, index: usize, client: IpAddr) -> Option<Response<Body>> {
+    let endpoint = &endpoints.app.endpoints[index];
+    let most = endpoint.limits.per_minute;
+    let wait = endpoints.rates.count(client, index, most).err()?;
+    let mut warned = endpoints.warned[index].lock().expect("nothing panics");
+    if warned.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
+        *warned = Some(Instant::now());
+        let name = &endpoint.name;
+        log!("{name} refused a client that called more than {most} times a minute");
+    }
+    let seconds = wait.as_secs_f64().ceil();
+    let message = format!("Too many calls. Try again in {seconds} s");
+    let mut response = error(StatusCode::TOO_MANY_REQUESTS, "too_many", &message);
+    let retry = HeaderValue::from(seconds as u64);
+    response.headers_mut().insert(header::RETRY_AFTER, retry);
+    Some(response)
+}
+
+async fn call(
+    endpoints: &Endpoints,
+    index: usize,
+    way: Way,
+    request: Request,
+    client: Option<IpAddr>,
+) -> Response<Body> {
+    // Before anything that costs more.
+    if let Some(refusal) = client.and_then(|client| too_many(endpoints, index, client)) {
+        return refusal;
+    }
     let endpoint = &endpoints.app.endpoints[index];
     let query = request.uri().query().unwrap_or_default().to_string();
     // Held until the call is over, since a copy of the input waits with it.

@@ -128,9 +128,10 @@ impl Server {
 }
 
 /// An app whose endpoints are `POST /api/<name>`. They take nothing and return a
-/// number or nothing.
+/// number or nothing, as often as a test likes.
 fn app(handlers: &[(&str, &str)]) -> Files {
-    let output = "output: { anyOf: [{ type: 'number' }, { type: 'null' }] }";
+    let output =
+        "output: { anyOf: [{ type: 'number' }, { type: 'null' }] }, limits: { perMinute: 1000000 }";
     let handlers = handlers.iter().map(|(name, body)| (*name, output, *body));
     app_with(&handlers.collect::<Vec<_>>())
 }
@@ -711,7 +712,7 @@ fn one_endpoint_cannot_take_every_runtime() {
 #[test]
 fn only_endpoints_that_ask_for_it_share_a_runtime() {
     let count = "return ++count;";
-    let number = "output: { type: 'number' }";
+    let number = "output: { type: 'number' }, limits: { perMinute: 1000000 }";
     let reuse = format!("{number}, reuse: true");
     let server = Server::start(
         &app_with(&[
@@ -1202,4 +1203,56 @@ fn bodies_must_arrive_complete_and_fit() {
     send("content-length: 10", "\"a\"", true);
     send(chunked, "3\r\n\"a", true);
     assert_eq!(server.call("a", "\"b\"").body, "\"b\"");
+}
+
+#[test]
+fn each_client_has_its_own_limit() {
+    let output = "output: { type: 'number' }";
+    let few = format!("{output}, limits: {{ perMinute: 3 }}");
+    let files = app_with(&[("a", &few, "return 1;"), ("b", output, "return 1;")]);
+    let json = "content-type: application/json\r\n";
+    let call = |server: &Server, name: &str, headers: &str| {
+        server.send(
+            &format!("POST /api/{name}"),
+            &format!("{json}{headers}"),
+            "",
+        )
+    };
+    let statuses = |server: &Server, headers: &str| -> Vec<u16> {
+        (0..5).map(|_| call(server, "a", headers).status).collect()
+    };
+    let limited = [200, 200, 200, 429, 429];
+
+    // Nothing in between: this computer is the client.
+    let server = Server::start(&files, &["--workers", "1"]);
+    assert_eq!(statuses(&server, ""), limited);
+    let refused = server.send("POST /_app/call/a", json, "");
+    assert_eq!(refused.status, 429);
+    let wait: u64 = refused.header("retry-after").unwrap().parse().unwrap();
+    assert!((1..=20).contains(&wait), "{wait}");
+    assert!(refused.body.contains("too_many"), "{}", refused.body);
+    // Too large as well, but that is not even looked at.
+    let large = "x".repeat(2_000_000);
+    assert_eq!(server.call("a", &large).status, 429);
+    assert_eq!(call(&server, "b", "").status, 200);
+    server.expect_log("a refused a client that called more than 3 times a minute");
+    let log = server.log.lock().unwrap().clone();
+    assert_eq!(log.matches("refused a client").count(), 1, "{log}");
+
+    // Behind a proxy on this computer.
+    let public = ("PUBLIC_URL", "http://localhost");
+    let server = Server::start_with(&files, &["--workers", "1"], &[public]);
+    let from = |ip: &str| format!("x-forwarded-for: {ip}\r\n");
+    assert_eq!(statuses(&server, &from("1.1.1.1")), limited);
+    assert_eq!(statuses(&server, &from("1.1.1.2")), limited);
+    assert_eq!(statuses(&server, &from("9.9.9.9, 1.1.1.2")), [429; 5]);
+    assert_eq!(statuses(&server, &from("1.1.1.1, 10.0.0.5")), limited);
+    // One that says nothing must not make all visitors share a limit.
+    assert_eq!(statuses(&server, ""), [200; 5]);
+    server.expect_log("It must set the X-Forwarded-For header");
+
+    let proxies = ("TRUSTED_PROXIES", "10.0.0.0/8");
+    let server = Server::start_with(&files, &["--workers", "1"], &[public, proxies]);
+    assert_eq!(statuses(&server, &from("1.1.1.1, 10.0.0.5")), limited);
+    assert_eq!(statuses(&server, &from("1.1.1.2, 10.0.0.5")), limited);
 }

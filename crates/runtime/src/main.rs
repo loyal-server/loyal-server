@@ -8,7 +8,9 @@ use std::process::ExitCode;
 
 use app_bundle::{ABOUT, About, Bundle};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use runtime::{Address, Endpoints, Options, Outside, PUBLIC_URL, Result, Server};
+use runtime::{
+    Address, Endpoints, Options, Outside, PUBLIC_URL, Proxies, Result, Server, TRUSTED_PROXIES,
+};
 
 /// Lets the CLI read our version and system from the file.
 #[used]
@@ -136,10 +138,12 @@ async fn describe(bundle: Bundle) -> Result<()> {
 }
 
 async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<()> {
-    let public = match std::env::var(PUBLIC_URL) {
-        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{PUBLIC_URL} is not valid text")),
-        value => Address::parse(value.ok().as_deref()),
-    }?;
+    let value = |name| match std::env::var(name) {
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not valid text")),
+        value => Ok(value.ok()),
+    };
+    let public = Address::parse(value(PUBLIC_URL)?.as_deref())?;
+    let proxies = Proxies::parse(value(TRUSTED_PROXIES)?.as_deref())?;
     let endpoints =
         Endpoints::start(&bundle, &options, Outside::network(), &HashMap::new()).await?;
     let title = format!("{} {}", endpoints.app().name, endpoints.app().version);
@@ -152,7 +156,7 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         ),
         Address::Public(url) => (format!("  {url} at"), String::new()),
     };
-    let server = Server::new(endpoints.into(), bundle.into(), public.into());
+    let server = Server::new(endpoints.into(), bundle.into(), public.into(), proxies);
     let listener = runtime::listen(address).await?;
     let address = listener.local_addr().map_err(|error| error.to_string())?;
     // A script may read only the first line and go. `println!` would then end this

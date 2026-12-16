@@ -2,6 +2,7 @@
 //! reloads it and shows problems.
 
 use std::convert::Infallible;
+use std::net::Ipv4Addr;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -59,7 +60,9 @@ async fn answer(State(watching): State<Watching>, mut request: Request) -> Respo
     };
     // Pages change without their file changing, because of the version we add.
     request.headers_mut().remove(header::IF_NONE_MATCH);
-    let mut response = server.answer(request).await;
+    // Only this computer can connect.
+    let peer = Ipv4Addr::LOCALHOST.into();
+    let mut response = server.answer(request, Some(peer)).await;
     if let Some(Detail(reason)) = response.extensions_mut().remove() {
         return explain(response, &reason).await;
     }

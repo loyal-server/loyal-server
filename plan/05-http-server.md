@@ -77,10 +77,18 @@ The server keeps up to 10,000 lines or 16 MB for a reader that is slow, then dro
 
 ### Rate limits
 
-- `limits: { perMinute: 20 }` sets it for one endpoint. Short bursts are allowed.
-- Past the limit, the answer is 429 with `Retry-After`, and no worker is used.
-- Counted in memory, so a restart starts again. An IPv6 client counts by its /64 network, since one client has that many addresses.
+- `limits: { perMinute: 20 }` sets it for one endpoint. A client may make all 20 calls at once, and gets them back evenly over a minute.
+- Past the limit, the answer is 429 with `Retry-After`, and no worker is used. The log says so at most once a minute for each endpoint, without the client's address.
+- The limits also apply in `dev` and when trying a finished app at `localhost`, where this computer is one client. They do not apply in `test`.
+- Counted in memory, so a restart starts again. The table has a fixed size of 8 MB, so clients with many addresses cannot fill the memory. An IPv6 client counts by its /64 network, since one client has that many addresses.
 - Sign-in gets its own limits in phase 07, and agents get limits per grant in phase 10.
+
+### Who the client is
+
+- It is the address that connects to us. If that is a trusted proxy, it is the last address in `X-Forwarded-For` that is not a trusted proxy. Clients can send this header too, so what comes before that does not count.
+- `TRUSTED_PROXIES` lists addresses or networks, such as `172.16.0.0/12` for a proxy in another Docker container. With a service such as Cloudflare in front of the proxy, its networks must be listed too.
+- If the proxy does not send the header, there are no rate limits, and the log says so. The same goes for the log if an unlisted proxy in a private network seems to pass on requests: all its visitors count as one client until it is listed.
+- Nginx passes on the header as the client wrote it, unless told otherwise. It needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, and we cannot notice if it is missing. Caddy does the right thing by itself.
 
 ### Static files
 
@@ -108,7 +116,7 @@ Each ends with something that runs:
 
 1. **Who may ask.** `PUBLIC_URL`, checks of host and origin, security headers, and `browser` in the config. *Built 2026-12-16. Tested on macOS, also in Chrome, and on Linux arm64. Not tried with a real Vue or Svelte project.*
 2. **Connections.** Time limits and the most that can be open, with tests for slow clients. Also, the server must go on when nobody reads its log any more: printing to a closed log now stops the task that does it, which can be one that runs workers. *Built 2026-12-16. Tested on macOS and Linux arm64, with a finished app on macOS: 200 connections that never finish their request are closed after 10 s, while others get answers at once. Static files stay at 130,000 requests/s.*
-3. **Rate limits** and trusted proxies.
+3. **Rate limits** and trusted proxies. *Built 2026-12-16. Tested on macOS and Linux arm64, and with the example app behind Caddy 2.6 and nginx 1.24 with HTTPS.*
 4. **Static files.** Compression and range requests.
 5. **Public environment values and health.**
 6. **Benchmarks in CI**, with targets from spike C.
@@ -119,5 +127,5 @@ Each ends with something that runs:
 - A crashed worker restarts without manual action.
 - Spike D's probes run in CI on Linux x64 and arm64, and all are blocked. The workflow exists, but has never run: the repository is not on GitHub, and nothing has been tested on Linux x64.
 - Overload, slow clients, oversized bodies and requests from other sites are covered by tests.
-- The example app works behind a real reverse proxy with HTTPS.
+- The example app works behind a real reverse proxy with HTTPS. *Tried by hand with step 3.*
 - **Milestone 1:** the example app runs as a single executable.

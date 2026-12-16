@@ -5,6 +5,7 @@
 mod address;
 mod app;
 mod browser;
+mod client;
 mod connection;
 mod env;
 mod fetch;
@@ -16,6 +17,7 @@ mod positions;
 mod program;
 mod query;
 mod queue;
+mod rate;
 mod room;
 mod schema;
 mod site;
@@ -30,6 +32,7 @@ use tokio::net::TcpListener;
 
 pub use address::{Address, PUBLIC_URL};
 pub use app::{App, Client, Endpoint};
+pub use client::{Proxies, TRUSTED_PROXIES};
 pub use fetch::{Answer as FetchAnswer, Outside, Question as FetchQuestion};
 pub use http::{Detail, Endpoints, Server, error, serve};
 pub use log::finish as finish_log;

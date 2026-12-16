@@ -2,6 +2,7 @@
 //! send too slowly, stop reading, or stay without asking for anything.
 
 use std::io;
+use std::net::IpAddr;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
@@ -249,7 +250,7 @@ pub async fn serve<A>(
     listener: TcpListener,
     limits: Limits,
     mut stopping: watch::Receiver<bool>,
-    answer: impl Fn(Request) -> A + Clone + Send + Sync + 'static,
+    answer: impl Fn(Request, IpAddr) -> A + Clone + Send + Sync + 'static,
 ) where
     A: Future<Output = Response<Body>> + Send + 'static,
 {
@@ -275,8 +276,9 @@ pub async fn serve<A>(
             _ = stopping.wait_for(|stop| *stop) => break,
         };
         match accepted {
-            Ok((stream, _)) => {
+            Ok((stream, peer)) => {
                 let (stopping, answer) = (stopping.clone(), answer.clone());
+                let answer = move |request| answer(request, peer.ip());
                 tokio::spawn(async move {
                     talk(stream, limits, stopping, answer).await;
                     drop(place);
@@ -411,7 +413,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, stopping) = watch::channel(false);
-        let answer = |request: Request| async move {
+        let answer = |request: Request, _| async move {
             match request.uri().path() {
                 "/large" => Response::new(Body::from(vec![b'a'; 64 << 20])),
                 "/slow" => {
