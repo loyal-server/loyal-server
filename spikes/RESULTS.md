@@ -302,5 +302,80 @@ With a 256 MB limit, a call that uses over 2 GB got its worker killed in 0.65 s,
 
 - Running on x64. The filter compiles for it but has not been run, and the system calls differ slightly. CI must run these tests there.
 - Older kernels and other distributions.
-- Docker, where neither the sandbox nor the memory limit has been tried.
+- Docker. The sandbox worked under Podman in spike E, but the memory limit has not been tried in a container.
 - Whether the remaining system calls can be narrowed further.
+
+## E. Executable: pass
+
+2026-12-15. Same Mac and Ubuntu virtual machine (arm64). `libsui` 0.16.4.
+
+One tool attaches an app to a prebuilt macOS or Linux runtime, from either system. The output is one file that starts in milliseconds whatever the app's size, and a sandboxed worker can still read the app from it.
+
+### Run it
+
+```
+cargo test --release -p spike-executable
+B=target/release
+$B/spike-runtime snapshot /tmp/snapshot
+$B/spike-attach $B/spike-runtime /tmp/snapshot engine/fixtures/orders.create.js <static folder> /tmp/app
+/tmp/app serve 4000
+```
+
+### Pass checks
+
+| Check | Result |
+|---|---|
+| Runs with no developer tools | Pass on Linux, in ten container images including one with no shell. On macOS it links only to system libraries, but has not been tried on a clean Mac |
+| `codesign --verify --strict` | Pass, whether attached on macOS or Linux |
+| Startup does not grow with app size | Pass, after the first launch on macOS |
+| Base size recorded | Pass, below |
+
+### Numbers
+
+| | macOS | Linux |
+|---|---|---|
+| Runtime | 65 MB | 74 MB |
+| Runtime, stripped | 48 MB | 53 MB |
+| Stripped, gzip | 17 MB | 18 MB |
+| Start, 1 MB app | 3 ms | 1 ms |
+| Start, 200 MB app | 3.5 ms | 1 ms |
+| First launch of a new file, 1 MB / 200 MB app | 0.6 s / 1.6 s | no difference |
+| Memory after start, 200 MB app | 3 MB | 5 MB |
+| Attach a 200 MB app | 0.3 s | not measured |
+
+Attaching the 200 MB app used about 940 MB of memory, because `libsui` works on copies.
+
+### How it works
+
+- The app is an index followed by the files. The system loads pages from the executable only when they are touched.
+- **Startup checks the hash of the index. Each file is checked on first use.** Hashing everything at startup would make it slower for bigger apps. A `verify` command checks all of them.
+- Attaching the same app to the same runtime gives identical bytes, on macOS or Linux.
+
+### Signing
+
+- The macOS signature needs no Apple tools, so **a Linux CI machine can build the macOS version**.
+- One changed byte makes macOS kill the program. If the signature is made valid again, our own hash reports the damaged file by name.
+- Notarization requires the hardened runtime, under which V8 crashes unless the signature has the `allow-jit` entitlement. With it, everything works. `libsui` cannot add entitlements, so a notarized build needs a second signing step with a real signing tool.
+- Gatekeeper rejects the ad-hoc signature, as expected. An app downloaded in a browser will be blocked until it is notarized.
+
+### Linux versions
+
+The runtime needs at least the glibc of the system it was built on, so build on an old one. Built on Rocky Linux 8 (**glibc 2.28**), it ran on Debian 11 to 13, Ubuntu 20.04 and 22.04, Rocky 8 and 9, Amazon Linux 2023 and a distroless image. Alpine does not use glibc and will not work.
+
+Spike D's sandbox also worked in all of those containers, under Podman.
+
+### Surprises
+
+1. **The V8 snapshot belongs to one runtime build**, and two builds of it differ. Each prebuilt runtime has to ship with its own.
+2. **Attaching twice gives a macOS program that passes `codesign` but does not start.** The tool refuses.
+3. **Running `strip` on a finished Linux executable removes the app.** It then reports that no app is attached. Strip the runtime before attaching.
+4. **macOS scans a new executable on its first launch**, and takes longer for bigger files. Deploys should allow for it.
+
+### What this changes
+
+- **Phase 03:** a runtime release is a stripped binary plus its snapshot, per platform. The CLI downloads that pair and checks it. App size is limited to 2 GB, since macOS file offsets are 32 bits and `libsui` does not check.
+- **Phase 11:** build the Linux runtime on glibc 2.28. Notarizing is a separate signing step with `allow-jit`.
+
+### Not covered
+
+x64 on either system (`libsui` handles Intel Macs differently and calls Apple's `codesign`), Windows, a real Developer ID, notarization, and a clean Mac.

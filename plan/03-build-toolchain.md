@@ -17,6 +17,9 @@
 - A server bundle that imports a Node built-in or native addon fails, naming the package and the import chain.
 - Dev and production use the same runtime and limits, so sandbox errors show up during development.
 - The V8 snapshot is created when the runtime is built, in its own process. V8 aborts if one process both builds a snapshot and runs without one.
+- A runtime release is a stripped binary and its V8 snapshot, one pair per platform. Each snapshot works only with the build it came from.
+- Attaching uses `libsui`, as tested in spike E. The CLI refuses apps over 2 GB and runtimes that already have an app.
+- Startup checks the hash of the app's index, and each file on first use.
 - The executable records the app version, runtime version and a content hash.
 
 ## Done when

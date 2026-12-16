@@ -7,6 +7,8 @@
 - **Name:** choose a new one and check npm, crates.io, GitHub, domains and trademarks. Do this early, since renaming gets harder as the code grows.
 - **License:** choose it before accepting outside contributions.
 - **Pipelines:** signed runtime and CLI builds for each platform, checksums, a dependency list, and automated release notes.
+- **Linux runtime:** built on a system with glibc 2.28, so that it runs on older distributions.
+- **macOS notarization:** a second signing step after the app is attached, with the hardened runtime and the `allow-jit` entitlement. Decide whether app developers do this with their own Developer ID.
 - **Runtime updates:** when V8 or our runtime has a security fix, every app must be rebuilt to get it. Define how fast we respond, how developers hear about it, and have the dashboard show when the runtime is out of date.
 - **Deployment:** a systemd unit with `Delegate=yes`, which the per-worker memory limit needs, and a tested answer for Docker.
 - **Security:** a written threat model, with the OAuth authorization server as a focus area, fuzzing of the host functions and parsers, an outside review, and a `SECURITY.md` with a private reporting route.

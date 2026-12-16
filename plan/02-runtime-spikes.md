@@ -107,7 +107,7 @@ Endpoints to measure: return a constant, validate input and return it, run one S
 
 ## D. OS sandbox
 
-> **Passed on 2026-12-15** on Linux arm64, and macOS can do it too. An attacker who escapes V8 can still send the server any message a worker may send, so the server must check them all. x64 and Docker are untested. See [results](../spikes/RESULTS.md#d-os-sandbox-pass).
+> **Passed on 2026-12-15** on Linux arm64, and macOS can do it too. An attacker who escapes V8 can still send the server any message a worker may send, so the server must check them all. x64 is untested. It also worked in Podman containers. See [results](../spikes/RESULTS.md#d-os-sandbox-pass).
 
 **Build:** take the JS worker from C and restrict it before any app code loads.
 
@@ -129,6 +129,8 @@ Watch for:
 **If it fails:** the threat model in decision 3 has to be weakened in writing, or the worker needs a stronger boundary.
 
 ## E. Executable
+
+> **Passed on 2026-12-15** on arm64. One file, starts in milliseconds at any app size, and Linux can build the macOS version. Notarization, x64 and a clean Mac are untested. See [results](../spikes/RESULTS.md#e-executable-pass).
 
 **Build:** a runtime binary that looks for an attached app and serves it, and a separate tool that attaches one. Try `libsui` first. Deno's team maintains it for this purpose, and it supports Linux, macOS and Windows formats.
 

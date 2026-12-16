@@ -32,6 +32,7 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 26 | **One request at a time per runtime**, many runtimes per worker, one spare worker, killed 250 ms after a missed limit | Keeps requests from affecting each other. Measured in [spike C](../spikes/RESULTS.md#c-process-layout-pass). | 05 |
 | 27 | **Every request gets a fresh runtime by default.** Reuse is an opt-in per endpoint | Leftover state cannot leak between users. Costs about 1 ms of CPU per request. | 04, 05 |
 | 28 | **Workers are locked down by the operating system** before app code loads. If that fails, the server does not run app code | An attacker who escapes V8 finds no files, network or programs. Measured in [spike D](../spikes/RESULTS.md#d-os-sandbox-pass). | 05, 06, 11 |
+| 29 | **The app is attached to a prebuilt runtime with `libsui`**, on every platform. Files are checked on first use, not at startup | One file on both systems, with startup independent of app size. Measured in [spike E](../spikes/RESULTS.md#e-executable-pass). | 03, 11 |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 
