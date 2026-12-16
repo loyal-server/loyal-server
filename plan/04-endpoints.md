@@ -36,6 +36,7 @@ export default defineEndpoint({
 - An exposed endpoint without a scope and a description fails to register.
 - Handlers receive capabilities as arguments, which keeps them easy to test.
 - The `fetch` allowlist is enforced in Rust, on every redirect and on the resolved IP address. Private network addresses are blocked unless declared.
+- Top-level code runs once per server start, and what it computes is shared by every request (decision 32). Host functions, environment values and secrets are available only inside handlers, and the docs must say so.
 - Every host function limits the size and number of its inputs. In spike B, an unlimited `log` let an app use 10 GB.
 - Reuse an existing schema library if one is pure JS and converts cleanly to JSON Schema.
 

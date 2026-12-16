@@ -9,7 +9,11 @@ pub async fn reachable(snapshot: Option<&'static [u8]>) -> Vec<(String, Option<b
     let mut engine = Engine::load(include_str!("../walk.js"), snapshot)
         .await
         .unwrap();
-    let found = engine.call(&serde_json::json!({})).await.unwrap();
+    list(&engine.call(&serde_json::json!({})).await.unwrap())
+}
+
+/// Reads what `walk.js` returned.
+pub fn list(found: &serde_json::Value) -> Vec<(String, Option<bool>)> {
     let entry = |e: &serde_json::Value| {
         (
             e["path"].as_str().unwrap().to_string(),

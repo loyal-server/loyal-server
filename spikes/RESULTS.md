@@ -442,3 +442,82 @@ Sign in as `sam` or `alex` with the password `password`.
 - Whether a model explains a refusal well, or keeps trying. There was no model in these tests.
 - The consent screen in a real browser. A simulated one sent the forms.
 - Public HTTPS, storage that survives a restart, and rate limits.
+
+## G. Bundler: pass
+
+2026-12-15. A check for [phase 03](../plan/03-build-toolchain.md), not one of the six spikes. Rolldown 1.5.0, Lightning CSS 1.0.0-alpha.72, TypeScript 7.0.2.
+
+Rolldown works in the same workspace as `deno_core`, and needs no Node. It also showed that npm packages make a fresh runtime five times slower to start, and a way to avoid that.
+
+### Run it
+
+```
+cd spikes/bundler/sample && npm install --ignore-scripts && cd ../..
+cargo test -p spike-bundler -p spike-engine
+cargo run --release -p spike-bundler -- bundler/sample /tmp/out
+```
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Builds beside `deno_core` | Pass. No version conflicts |
+| An endpoint using Zod and TypeScript runs in the engine | Pass, including validation and JSON Schema output |
+| A React page with CSS modules renders | Pass, in headless Chrome |
+| A package that needs `fs` fails with a clear message | Pass. Names the package and every file on the way to it |
+| Errors lead back to a TypeScript line | Pass, through the source map |
+| Same project, same output | Pass, also from another folder |
+| Type checking without Node | Pass. TypeScript 7 is a native program: 24 MB, 9 MB compressed |
+
+The tests also pass on Linux arm64, apart from the last check and the page, which were tried only on macOS.
+
+### Numbers
+
+| Measure | Result |
+|---|---|
+| Build the sample's endpoints | 10-28 ms |
+| Build the sample's React client | 38 ms |
+| Build 3,100 small files | 75 ms |
+| Type check the sample | 0.42 s |
+| The bundler program | 32 MB |
+
+Rebuilding everything on each save is fast enough. No incremental builds are needed.
+
+### Saving the loaded app
+
+Spike A measured a fresh runtime at 0.73 ms, but with a tiny endpoint. Adding Zod raised it to 5 ms, because every request loaded the library again. [Decision 27](../plan/00-decisions.md) relies on fresh runtimes being cheap.
+
+The fix is to load the app once, save it in a V8 snapshot, and start every request from that copy:
+
+| Fresh runtime | macOS | Linux arm64 |
+|---|---|---|
+| Sample with Zod, loading each time | 4.99 ms | 5.58 ms |
+| Sample with Zod, saved | 0.97 ms | 1.10 ms |
+| Tiny endpoint, saved | 0.65 ms | |
+| 3.4 MB bundle with 40,000 functions, saved | 8.2 ms | |
+
+Making the copy takes about 30 ms for the sample. The cost now follows the size of the app, so a very large one is still slow to start.
+
+App code now runs *before* V8 starts, so it can lay traps for it. Spike A's surface map is unchanged when started this way. New tests cover the traps, and spike B's attacks are still stopped (300 of 300, also inside the Linux sandbox).
+
+### Surprises
+
+1. **V8 puts removed globals back** at every start from a snapshot: `WebAssembly` and `SharedArrayBuffer`. An app that defined its own `WebAssembly` got the real one. We now delete everything that is not on the allowlist at each start, then restore the app's own globals.
+2. **An ordinary app could crash V8 at every start.** V8 adds a few features late, such as `Iterator.concat` and `Error.stackTraceLimit`, and crashes if the app has set them. We set the app's versions aside and put them back. A test fails if a V8 upgrade changes the list.
+3. **`deno_core` fixes the random seed while building a snapshot.** Every build would have had the same "random" values. We start V8 ourselves to avoid it.
+4. **One process can use only one snapshot.** Two different ones crash V8. Our workers run a single app, so this fits.
+5. **Rolldown no longer handles CSS**, and only warns about missing imports. Both are fixed in our plugin code.
+
+### What this changes
+
+- **Top-level code runs once per server start**, not once per request. Random values, times and other state computed there are shared by every request. Host functions, including environment values and secrets, should exist only inside handlers.
+- **`Temporal` is missing in top-level code**, though handlers have it.
+- **Apps may not freeze `Error`, `Iterator`, `Date.prototype` or the global object.** The build says so.
+- **The server makes the copy at startup**, in a locked-down worker. The CLI cannot make it for another platform, and at 30 ms there is no need to store it.
+
+### Not covered
+
+- `@import` and `url()` in CSS, images, and code splitting.
+- Frameworks with their own compilers, such as Vue and Svelte, and Tailwind. Their tools are JS programs that need Node.
+- Making the copy inside the sandbox, large real-world dependencies, Windows, and Linux x64.
+- Hundreds of different npm packages. Only Zod and React were tried.

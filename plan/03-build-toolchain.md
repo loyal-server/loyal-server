@@ -1,5 +1,7 @@
 # 03: Build toolchain
 
+> **Design approved 2026-12-15.** The bundler has been checked: see [results](../spikes/RESULTS.md#g-bundler-pass).
+
 **Goal:** one CLI that turns a project into a running dev server or a finished executable.
 
 ## Scope
@@ -10,17 +12,92 @@
 - Attaching the bundle to a prebuilt runtime for a chosen platform.
 - Dev server: file watching, endpoint reload, browser refresh, errors shown in terminal and browser.
 
-## Approach
+## Design
 
-- Evaluate [Rolldown](https://crates.io/crates/rolldown) as the bundler. It is Rust-based, so the CLI needs no Node install. Check for dependency conflicts with `deno_core` first (risk 1).
-- Bundlers strip types without checking them, so `check` runs the TypeScript compiler separately. Decide how it is supplied without requiring Node.
-- A server bundle that imports a Node built-in or native addon fails, naming the package and the import chain.
-- Dev and production use the same runtime and limits, so sandbox errors show up during development.
-- The V8 snapshot is created when the runtime is built, in its own process. V8 aborts if one process both builds a snapshot and runs without one.
-- A runtime release is a stripped binary and its V8 snapshot, one pair per platform. Each snapshot works only with the build it came from.
-- Attaching uses `libsui`, as tested in spike E. The CLI refuses apps over 2 GB and runtimes that already have an app.
+Two programs, with one file format between them:
+
+```
+CLI                                    Runtime
+bundles, type checks, watches files    V8, sandbox, HTTP, later SQLite and auth
+contains no V8                         one build per platform
+        |                                  ^
+        +------------ app bundle ----------+
+          a folder of files plus an index with their hashes
+```
+
+The CLI never runs app code. When it needs to, it starts a runtime as a separate process.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `new` | Writes the template from [flow 3](01-app-flows.md#3-create-and-develop). Needs no network |
+| `dev` | Bundles, starts the development runtime, and repeats on every save |
+| `build` | Runs `check`, bundles, then attaches the bundle to the runtime for `--target` |
+| `check` | Bundles, checks types, and has the runtime load the app to validate config and endpoints |
+| `test` | Bundles the tests and runs them in the development runtime |
+
+### Two runtime builds
+
+- **Production**, one per platform. This is what apps ship in.
+- **Development**, only for the developer's own machine. It is the same code and limits, plus passwordless sign-in and test helpers. Those features are left out of production builds at compile time.
+
+The CLI downloads runtimes and the TypeScript compiler when first needed, and compares them with checksums built into the CLI. After that it works offline.
+
+### On every save
+
+1. Bundle everything again. The largest test took 75 ms.
+2. Send the new bundle to the runtime, which loads it in a new worker.
+3. If it loads, switch to it and refresh the browser. If not, keep the old version running and show the error in the browser and terminal.
+4. Check types in the background, so that type errors never delay a refresh.
+
+v1 reloads the whole page. Keeping page state during updates can come later.
+
+### Front ends
+
+The built-in build covers TypeScript, JSX and CSS, including CSS modules. That is enough for React, Preact, Lit or no framework, without Node.
+
+Vue, Svelte and Tailwind need compilers that run on Node. These projects name their own build in `app.config.ts`, and we use the files it produces:
+
+```ts
+client: { command: "npm run build", output: "client/dist" },
+```
+
+### Rules for endpoint bundles
+
+- A package that needs a Node built-in or native addon fails the build, with its name and the import chain. An installed package with the same name as a built-in, such as `buffer`, is used instead.
+- Missing imports are errors.
+- Source maps are stored in the executable for readable errors, and never served to browsers.
+- The same source, packages and CLI version give the same bundle.
+
+### Attaching
+
+- `libsui`, as tested in spike E. The CLI refuses apps over 2 GB and runtimes that already have an app.
 - Startup checks the hash of the app's index, and each file on first use.
 - The executable records the app version, runtime version and a content hash.
+- The runtime's own V8 snapshot is made when the runtime is built. The app's is made by the server at startup (decision 32).
+
+## Code layout
+
+Product code starts in a new Cargo workspace at the top of the repository. It does not import from `spikes/`; useful parts are rewritten with tests.
+
+| Crate | Holds |
+|---|---|
+| `bundle` | The app bundle format, shared by both programs |
+| `build` | Rolldown, Lightning CSS and the rules above |
+| `cli` | The commands |
+| `engine` | All use of `deno_core` (risk 1) |
+| `runtime` | The server process and its workers |
+
+## Steps
+
+Each ends with something that runs:
+
+1. **Workspace, bundle format and bundler.** `build` writes a bundle folder. CI runs the tests on macOS and Linux.
+2. **Engine and runtime.** The runtime serves a bundle's static files, and runs its endpoints in locked-down workers. Only as much HTTP as `dev` needs; phase 05 does the rest.
+3. **Executables.** `build --target` attaches the app.
+4. **`dev`.** Watching, reloading and errors in the browser.
+5. **`check`, `test` and `new`.** Type checking, a basic test runner and the template. Access rules, databases and test users arrive with phases 04, 06 and 07.
 
 ## Done when
 

@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use spike_limits::attacks::{ATTACKS, Expect, bundle};
+use spike_limits::attacks::{ATTACKS, Expect, bundle, saved_bundle};
 use spike_limits::{Failure, Limited, Limits};
 
 const GOOD: &str = include_str!("../../engine/fixtures/orders.create.js");
 const USAGE: &str = "usage: spike-limits list | attack <name> | soak <count> | bench
+       SPIKE_SAVED=1 starts every runtime from an app saved in its snapshot
        SPIKE_SANDBOX=full locks the process down first (Linux, no memory figures)";
 
 fn main() -> ExitCode {
@@ -17,7 +18,11 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let attacks: Vec<_> = match args.as_slice() {
         ["snapshot", file] => {
-            std::fs::write(file, spike_engine::build_snapshot().unwrap()).unwrap();
+            let snapshot = match saved() {
+                true => spike_engine::build_app_snapshot(saved_bundle(GOOD)),
+                false => spike_engine::build_snapshot(),
+            };
+            std::fs::write(file, snapshot.unwrap()).unwrap();
             return ExitCode::SUCCESS;
         }
         ["list"] => {
@@ -46,6 +51,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     run(&attacks)
+}
+
+fn saved() -> bool {
+    std::env::var_os("SPIKE_SAVED").is_some()
+}
+
+async fn load(bundle: &str, snapshot: &'static [u8]) -> Result<Limited, Failure> {
+    match saved() {
+        true => Limited::start_app(snapshot, Limits::default(), None).await,
+        false => Limited::load(bundle, Some(snapshot), Limits::default()).await,
+    }
 }
 
 /// V8 does not allow building a snapshot in the process that uses it.
@@ -143,9 +159,7 @@ fn run(attacks: &[(&'static str, Expect, &'static str)]) -> ExitCode {
         for _ in 0..4 {
             scope.spawn(|| {
                 block_on(async {
-                    let mut app = Limited::load(GOOD, Some(snapshot), Limits::default())
-                        .await
-                        .unwrap();
+                    let mut app = load(GOOD, snapshot).await.unwrap();
                     while !stop.load(Ordering::Relaxed) {
                         let start = Instant::now();
                         let input = json!({ "sku": "A1", "quantity": 3, "delay": 1 });
@@ -177,10 +191,8 @@ fn run(attacks: &[(&'static str, Expect, &'static str)]) -> ExitCode {
                     {
                         let start = Instant::now();
                         let result = block_on(async {
-                            let mut app =
-                                Limited::load(&bundle(body), Some(snapshot), Limits::default())
-                                    .await?;
-                            app.call(&json!({})).await
+                            let mut app = load(&bundle(body), snapshot).await?;
+                            app.call(&json!({ "attack": name })).await
                         });
                         let took = start.elapsed();
                         let ok = result

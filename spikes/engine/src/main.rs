@@ -1,10 +1,13 @@
 use std::time::{Duration, Instant};
 
-use spike_engine::{Engine, Error, build_snapshot};
+use spike_engine::{Engine, Error, build_app_snapshot, build_snapshot};
 
 const USAGE: &str = "usage:
   spike-engine run <bundle.js> <json>
   spike-engine snapshot <output>
+  spike-engine app-snapshot <bundle.js> <output>
+  spike-engine run-app <app snapshot> <json>...     a fresh runtime for each
+  spike-engine bench-app <app snapshot> <json>
   spike-engine bench <bundle.js> <json> [snapshot]";
 
 fn main() -> Result<(), Error> {
@@ -14,6 +17,10 @@ fn main() -> Result<(), Error> {
     if let ["snapshot", output] = args.as_slice() {
         return Ok(std::fs::write(output, build_snapshot()?)?);
     }
+    if let ["app-snapshot", bundle, output] = args.as_slice() {
+        let snapshot = build_app_snapshot(std::fs::read_to_string(bundle)?)?;
+        return Ok(std::fs::write(output, snapshot)?);
+    }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -21,6 +28,18 @@ fn main() -> Result<(), Error> {
 }
 
 async fn run(args: &[&str]) -> Result<(), Error> {
+    if let ["bench-app", snapshot, json] = args {
+        let snapshot = Box::leak(std::fs::read(snapshot)?.into());
+        return bench_app(snapshot, &serde_json::from_str(json)?).await;
+    }
+    if let ["run-app", snapshot, inputs @ ..] = args {
+        let snapshot: &'static [u8] = Box::leak(std::fs::read(snapshot)?.into());
+        for input in inputs {
+            let mut engine = Engine::start_app(snapshot, None, |_| {})?;
+            println!("{}", engine.call(&serde_json::from_str(input)?).await?);
+        }
+        return Ok(());
+    }
     let (command, path, json, snapshot) = match args {
         [command, path, json] => (*command, path, json, None),
         [command, path, json, file] => (
@@ -80,5 +99,19 @@ async fn bench(
         engine.logs.borrow_mut().clear();
     }
     report("call, reused runtime", calls);
+    Ok(())
+}
+
+async fn bench_app(snapshot: &'static [u8], input: &serde_json::Value) -> Result<(), Error> {
+    let (mut starts, mut calls) = (Vec::new(), Vec::new());
+    for _ in 0..500 {
+        let start = Instant::now();
+        let mut engine = Engine::start_app(snapshot, None, |_| {})?;
+        starts.push(start.elapsed());
+        engine.call(input).await?;
+        calls.push(start.elapsed());
+    }
+    report("start, app included", starts);
+    report("start and first call", calls);
     Ok(())
 }

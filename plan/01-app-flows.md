@@ -159,7 +159,7 @@ While `dev` runs:
 - Outgoing email prints to the terminal.
 - Limits and blocked features match production.
 
-Passwordless dev sign-in exists only in the CLI. It is not compiled into the runtime that ships.
+Passwordless dev sign-in exists only in the development runtime that the CLI starts. It is not compiled into the runtime that ships.
 
 ### app.config.ts
 

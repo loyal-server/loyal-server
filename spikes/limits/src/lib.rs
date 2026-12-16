@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use deno_core::v8;
+use deno_core::{JsRuntime, v8};
 use serde_json::Value;
 use spike_engine::{Call, Engine, HostDb};
 use tokio::time::Sleep;
@@ -96,6 +96,32 @@ impl Limited {
         limits: Limits,
         db: Option<HostDb>,
     ) -> Result<Self, Failure> {
+        Self::limit(limits, db, async |params, prepare| {
+            Engine::load_with(bundle, snapshot, Some(params), prepare).await
+        })
+        .await
+    }
+
+    /// Starts an app that is already loaded in its snapshot.
+    pub async fn start_app(
+        snapshot: &'static [u8],
+        limits: Limits,
+        db: Option<HostDb>,
+    ) -> Result<Self, Failure> {
+        Self::limit(limits, db, async |params, prepare| {
+            Engine::start_app(snapshot, Some(params), prepare)
+        })
+        .await
+    }
+
+    async fn limit(
+        limits: Limits,
+        db: Option<HostDb>,
+        load: impl AsyncFnOnce(
+            v8::CreateParams,
+            Box<dyn FnOnce(&mut JsRuntime) + '_>,
+        ) -> Result<Engine, spike_engine::Error>,
+    ) -> Result<Self, Failure> {
         let stop = Arc::new(StopReason::default());
         let params = v8::CreateParams::default()
             .heap_limits(0, limits.heap)
@@ -105,7 +131,7 @@ impl Limited {
         let mut isolate = None;
         let mut armed = None;
         let deadline = Instant::now() + limits.time;
-        let loading = Engine::load_with(bundle, snapshot, Some(params), |runtime| {
+        let prepare = Box::new(|runtime: &mut JsRuntime| {
             if let Some(db) = db {
                 runtime.op_state().borrow_mut().put(db);
             }
@@ -119,7 +145,7 @@ impl Limited {
                 current + UNWIND_ROOM
             });
         });
-        let loaded = tokio::time::timeout_at(deadline.into(), loading).await;
+        let loaded = tokio::time::timeout_at(deadline.into(), load(params, prepare)).await;
         drop(armed);
         let engine = finish(loaded, &stop)?;
         Ok(Self {

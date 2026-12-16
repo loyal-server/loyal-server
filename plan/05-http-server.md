@@ -15,6 +15,7 @@
 - Use an established Rust HTTP stack rather than writing one.
 - Static requests never enter JS.
 - Limit concurrent calls per endpoint, so that one that hangs cannot take every runtime.
+- At startup, a locked-down worker with a time limit loads the app and saves it as a V8 snapshot. The server checks its size and gives it to the other workers. If the app fails to load, the server does not start.
 - A worker process that overruns its time limit is killed and replaced by a spare.
 - The server treats every message from a worker as hostile. It keeps track of which user and endpoint each request belongs to, and never takes the worker's word for it.
 - Workers are replaced regularly, since a fresh runtime does not remove an attacker who has escaped V8.

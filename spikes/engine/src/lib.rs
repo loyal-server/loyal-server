@@ -15,6 +15,9 @@ use deno_core::{
 };
 use deno_error::JsErrorBox;
 
+mod app_snapshot;
+pub use app_snapshot::build_app_snapshot;
+
 pub const ALLOWED_GLOBALS: &str = include_str!("js/allowed_globals.json");
 const HARDEN: &str = include_str!("js/harden.js");
 
@@ -135,6 +138,45 @@ impl ModuleLoader for NoImports {
     }
 }
 
+type Loaded = (v8::Global<v8::Function>, v8::Global<v8::Value>);
+
+/// Returns the function that calls an endpoint, and the endpoint.
+async fn lock_down_and_load(runtime: &mut JsRuntime, bundle: String) -> Result<Loaded, Error> {
+    let source = format!("{}({ALLOWED_GLOBALS})", HARDEN.trim_end());
+    let invoke = runtime.execute_script("host:harden", source)?;
+    let invoke = {
+        deno_core::scope!(scope, runtime);
+        // Also blocks `new Function` and the async/generator constructors.
+        scope
+            .get_current_context()
+            .set_allow_generation_from_strings(false);
+        let local = v8::Local::new(scope, invoke).try_cast::<v8::Function>()?;
+        v8::Global::new(scope, local)
+    };
+
+    let specifier = ModuleSpecifier::parse(ENTRY)?;
+    let id = runtime
+        .load_main_es_module_from_code(&specifier, bundle)
+        .await?;
+    let evaluated = runtime.mod_evaluate(id);
+    runtime
+        .run_event_loop(PollEventLoopOptions::default())
+        .await?;
+    evaluated.await?;
+
+    let namespace = runtime.get_module_namespace(id)?;
+    let endpoint = {
+        deno_core::scope!(scope, runtime);
+        let key = v8::String::new(scope, "default").unwrap();
+        let namespace = v8::Local::new(scope, namespace);
+        let value = namespace
+            .get(scope, key.into())
+            .ok_or("no default export")?;
+        v8::Global::new(scope, value)
+    };
+    Ok((invoke, endpoint))
+}
+
 pub struct Engine {
     runtime: JsRuntime,
     invoke: v8::Global<v8::Function>,
@@ -167,38 +209,7 @@ impl Engine {
         let logs = Logs::default();
         runtime.op_state().borrow_mut().put(logs.clone());
 
-        let source = format!("{}({ALLOWED_GLOBALS})", HARDEN.trim_end());
-        let invoke = runtime.execute_script("host:harden", source)?;
-        let invoke = {
-            deno_core::scope!(scope, &mut runtime);
-            // Also blocks `new Function` and the async/generator constructors.
-            scope
-                .get_current_context()
-                .set_allow_generation_from_strings(false);
-            let local = v8::Local::new(scope, invoke).try_cast::<v8::Function>()?;
-            v8::Global::new(scope, local)
-        };
-
-        let specifier = ModuleSpecifier::parse(ENTRY)?;
-        let id = runtime
-            .load_main_es_module_from_code(&specifier, bundle.to_string())
-            .await?;
-        let evaluated = runtime.mod_evaluate(id);
-        runtime
-            .run_event_loop(PollEventLoopOptions::default())
-            .await?;
-        evaluated.await?;
-
-        let namespace = runtime.get_module_namespace(id)?;
-        let endpoint = {
-            deno_core::scope!(scope, &mut runtime);
-            let key = v8::String::new(scope, "default").unwrap();
-            let namespace = v8::Local::new(scope, namespace);
-            let value = namespace
-                .get(scope, key.into())
-                .ok_or("no default export")?;
-            v8::Global::new(scope, value)
-        };
+        let (invoke, endpoint) = lock_down_and_load(&mut runtime, bundle.to_string()).await?;
         Ok(Self {
             runtime,
             invoke,

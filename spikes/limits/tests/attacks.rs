@@ -61,3 +61,15 @@ fn many_attacks_in_a_row_are_contained() {
         Some(true)
     );
 }
+
+/// The same, with every runtime started from an app saved in its snapshot.
+#[test]
+fn limits_also_hold_for_saved_apps() {
+    let child = Command::new(env!("CARGO_BIN_EXE_spike-limits"))
+        .args(["soak", "200"])
+        .env("SPIKE_SAVED", "1")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert_eq!(finish(child, Duration::from_secs(300)), Some(true));
+}

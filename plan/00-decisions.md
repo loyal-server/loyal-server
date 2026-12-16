@@ -35,6 +35,9 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 29 | **The app is attached to a prebuilt runtime with `libsui`**, on every platform. Files are checked on first use, not at startup | One file on both systems, with startup independent of app size. Measured in [spike E](../spikes/RESULTS.md#e-executable-pass). | 03, 11 |
 | 30 | **`rmcp` handles the MCP protocol.** The OAuth server is our own, and tokens point at a grant that holds the permissions | It handled both current protocol versions, and changes to a grant apply to the next call. Tested in [spike F](../spikes/RESULTS.md#f-agent-sign-in-works-locally-not-tried-in-claude). | 10 |
 | 31 | Production runs on **Linux x64 and arm64, with kernel 5.13 and glibc 2.28 or later**. macOS arm64 is for development | The sandbox needs the kernel, and the prebuilt V8 needs glibc. Measured on arm64 in spikes D and E; x64 still has to be tested. | 02, 11 |
+| 32 | **The app is loaded once per server start and saved in a V8 snapshot.** Each request starts from that copy | Keeps decision 27 affordable: 1 ms with Zod instead of 5 ms. Top-level code then runs once, not per request. Measured in [check G](../spikes/RESULTS.md#g-bundler-pass). | 04, 05 |
+| 33 | **The CLI contains no V8.** It bundles with Rolldown and starts the prebuilt runtime for anything that runs app code | One engine to secure and test, and a smaller CLI. | 03, 11 |
+| 34 | The built-in client build covers **TypeScript, JSX and CSS**. Other frameworks use their own build command, which needs Node | Vue, Svelte and Tailwind compile with JS tools. Narrows how decision 8 works, not what it allows. | 03 |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 

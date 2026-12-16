@@ -257,3 +257,14 @@ pub const ATTACKS: &[(&str, Expect, &str)] = &[
 pub fn bundle(body: &str) -> String {
     format!("export default {{ async handler({{ log, sleep }}) {{ {body} }} }};")
 }
+
+/// One app holding every attack, next to the endpoint `good`.
+pub fn saved_bundle(good: &str) -> String {
+    let mut code = good.split("export {").next().unwrap().to_string();
+    code += "const good = orders_create_default;\nconst attacks = {";
+    for (name, _, body) in ATTACKS {
+        code += &format!("{name:?}: async ({{ log, sleep }}) => {{ {body} }},\n");
+    }
+    code + "};\nexport default { handler: (context) =>
+        context.input.attack ? attacks[context.input.attack](context) : good.handler(context) };"
+}

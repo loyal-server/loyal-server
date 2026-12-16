@@ -10,6 +10,7 @@ We keep V8 because JS speed is a core goal and JS/TS is our only language. To co
 - Versions are pinned and upgraded on a schedule. `deno_core` is still pre-1.0 (0.414.0 on 2026-12-07).
 - Avoid other crates that share heavy dependencies with it.
 - Spike A's surface map and attack tests run on every upgrade, since a new version can expose new functions.
+- Starting apps from a snapshot depends on V8 details that upgrades can change, such as which features it adds late. Tests detect this (check G). If it stops working, we can go back to loading the app for each request, at several milliseconds each.
 - `deno_core` also has a QuickJS backend. Spike A found it runs our endpoint but is not yet safe or stable enough to be a fallback.
 
 ### 2. V8 isolates are not a complete sandbox
@@ -36,6 +37,9 @@ Our advantage is having endpoint schemas, users, permissions, consent and activi
 
 ### 8. Claude is untested
 Agent access works with an independent client library, but nobody has connected Claude to it yet. Differences would show up in asking for more access, where Anthropic's own docs disagree. Try it before phase 10 is designed in detail, if registering a test server with Claude becomes acceptable.
+
+### 9. Pre-release build tools
+Lightning CSS is an alpha release, and Rolldown's Rust interface is made mainly for its own Node package. It changes often and removed CSS support. Pin exact versions and keep all use of both in one crate.
 
 ## Open questions
 
