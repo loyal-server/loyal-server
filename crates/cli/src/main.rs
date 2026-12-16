@@ -1,4 +1,5 @@
 mod dev;
+mod env;
 mod project;
 mod runtime;
 mod typescript;
@@ -127,6 +128,9 @@ async fn check(project: &Path) -> Result<Checked> {
             Some(client) => app_build::own_client(project, &client.command, &client.output)?,
             None => app_build::client(project, Mode::Production).await?,
         });
+        if let Some(leak) = env::find_leak(&app, &env::read(project)?, &files) {
+            return Err(leak.into());
+        }
         Result::Ok(Checked {
             files,
             app,
@@ -151,7 +155,7 @@ async fn test(project: &Path) -> Result<ExitCode> {
     let app = app_build::server(project, Mode::Development).await?;
     let tests = app_build::tests(project).await?;
     let tests = tests.ok_or("there are no tests. Add one, such as tests/orders.test.ts")?;
-    runtime::test(&app, &tests)
+    runtime::test(&app, &tests, &env::read(project)?)
 }
 
 async fn build(project: &Path, mut targets: Vec<Target>) -> Result<()> {

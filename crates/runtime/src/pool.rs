@@ -14,6 +14,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::Result;
+use crate::env::Env;
 use crate::load::{last_words, pair, spawn};
 use crate::queue::{Permit, Queue};
 use crate::wire::{Call, Connection, FromWorker, Reply, Requests, ToWorker};
@@ -82,9 +83,16 @@ pub struct Given {
     pub room: Option<OwnedSemaphorePermit>,
 }
 
+/// What every call of a pool gets.
+#[derive(Clone, Default)]
+pub struct Rules {
+    pub asks: Asks,
+    pub env: Env,
+}
+
 /// What handlers may ask for, and who answers.
 #[derive(Clone, Default)]
-pub enum Rules {
+pub enum Asks {
     #[default]
     Nothing,
     Fetch(Answer),
@@ -92,7 +100,7 @@ pub enum Rules {
     Anything(Answer),
 }
 
-impl Rules {
+impl Asks {
     fn requests(&self) -> Requests {
         match self {
             Self::Nothing => Requests::None,
@@ -286,7 +294,8 @@ impl Pool {
             time: terms.time,
             memory: terms.memory,
             reuse: terms.reuse,
-            requests: self.rules.requests(),
+            requests: self.rules.asks.requests(),
+            env: self.rules.env.json.clone(),
         };
         let job = Job {
             call,
@@ -340,7 +349,7 @@ async fn exchange(
     let mut requests = JoinSet::new();
     loop {
         tokio::select! {
-            message = worker.receive() => match (message.map_err(failed)?, rules.answer()) {
+            message = worker.receive() => match (message.map_err(failed)?, rules.asks.answer()) {
                 (FromWorker::Reply(reply), _) => return Ok(reply),
                 (FromWorker::Request(id, text), Some(answer)) if requests.len() < MAX_REQUESTS => {
                     let answer = answer(text.get().into());
@@ -472,6 +481,7 @@ mod tests {
             memory: 64 << 20,
             reuse: false,
             requests: Requests::None,
+            env: Box::default(),
         };
         let job = Job {
             call,

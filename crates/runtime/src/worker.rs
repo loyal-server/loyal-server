@@ -159,6 +159,7 @@ async fn run(
     let calls = ready.kept.map_or(0, |(_, calls)| calls) + 1;
     let keep = call.reuse && calls < MAX_REUSE;
     let (send, mut requests) = mpsc::unbounded_channel();
+    runtime = runtime.with_env(call.env.get());
     runtime = match call.requests {
         Requests::None => runtime,
         Requests::Fetch => runtime.with_requests(Allow::Fetch, send),

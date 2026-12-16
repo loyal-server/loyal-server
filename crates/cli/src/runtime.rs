@@ -1,12 +1,15 @@
 //! Runs app code, by starting a runtime. The CLI itself has no V8.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 use app_build::Files;
 use app_executable::Target;
 use serde::Deserialize;
+
+use crate::env::Values;
 
 /// A folder with runtimes, if they are not next to this program.
 const RUNTIMES: &str = "SCRIPT_SERVER_RUNTIMES";
@@ -19,6 +22,12 @@ pub struct App {
     pub client: Option<Client>,
     pub endpoints: Vec<Endpoint>,
     pub warnings: Vec<String>,
+    pub env: BTreeMap<String, Variable>,
+}
+
+#[derive(Deserialize)]
+pub struct Variable {
+    pub secret: bool,
 }
 
 #[derive(Deserialize)]
@@ -105,18 +114,24 @@ pub fn describe(files: &Files) -> Result<(App, String)> {
 }
 
 /// Runs the tests, which print their own results.
-pub fn test(app: &Files, tests: &Files) -> Result<ExitCode> {
+pub fn test(app: &Files, tests: &Files, env: &Values) -> Result<ExitCode> {
     let folder = tempfile::tempdir()?;
     let save = |name: &str, files: &Files| -> Result<PathBuf> {
         let path = folder.path().join(name);
         std::fs::write(&path, app_bundle::pack(files)?)?;
         Ok(path)
     };
-    let status = Command::new(path(DEVELOPMENT, None)?)
+    let mut tests = Command::new(path(DEVELOPMENT, None)?)
         .arg("test")
         .arg(save("app", app)?)
         .arg(save("tests", tests)?)
-        .status()?;
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let mut input = tests.stdin.take().expect("is a pipe");
+    // If it has ended already, it has said why.
+    let _ = input.write_all(serde_json::to_string(env)?.as_bytes());
+    drop(input);
+    let status = tests.wait()?;
     Ok(match status.success() {
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,

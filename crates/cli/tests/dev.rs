@@ -242,6 +242,32 @@ fn failed_calls_are_explained() {
 }
 
 #[test]
+fn environment_values_can_change() {
+    let dev = Dev::start(&[
+        (
+            "app.config.ts",
+            "export default { name: 'a', version: '1', env: { KEY: {} } }",
+        ),
+        (
+            "endpoints/a.ts",
+            "export default { name: 'a', path: '/a', access: 'public', output: { type: 'string' }, handler: ({ env }) => env.KEY }",
+        ),
+    ]);
+    dev.expect("started: this does not build");
+    dev.expect("not set: KEY");
+    dev.save(".env", "KEY=one");
+    dev.expect(".env: ready in");
+    assert_eq!(dev.call(), "one");
+    dev.save(".env", "KEY='two");
+    dev.expect(".env:1: the quotes do not match");
+    assert_eq!(dev.call(), "one");
+    dev.save(".env", "KEY='two'");
+    while dev.call() != "two" {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
 fn type_errors_do_not_hold_up_the_app() {
     let dev = Dev::start(&[
         (

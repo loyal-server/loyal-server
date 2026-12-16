@@ -1,6 +1,7 @@
 //! HTTP in front of the static files and endpoints. Phase 05 makes this ready
 //! for the open internet.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,8 +15,9 @@ use serde_json::json;
 use serde_json::value::RawValue;
 
 use crate::app::{App, Endpoint};
+use crate::env::Env;
 use crate::fetch::{Fetcher, Outside};
-use crate::pool::{Options, QUEUE_TIME, Rules};
+use crate::pool::{Asks, Options, QUEUE_TIME, Rules};
 use crate::program::{Failure, Program};
 use crate::queue::Gate;
 use crate::schema::{Invalid, Schema};
@@ -47,18 +49,27 @@ pub struct Endpoints {
 }
 
 impl Endpoints {
-    /// What endpoints `fetch` comes from `outside`.
-    pub async fn start(bundle: &Bundle, options: &Options, outside: Outside) -> Result<Self> {
+    /// What endpoints `fetch` comes from `outside`. `env` adds to the values in
+    /// the environment.
+    pub async fn start(
+        bundle: &Bundle,
+        options: &Options,
+        outside: Outside,
+        env: &HashMap<String, String>,
+    ) -> Result<Self> {
         let rules = |app: &App| {
+            let env = Env::read(&app.env, env, |name| std::env::var_os(name))?;
             if app.fetch.allow.is_empty() {
-                return Rules::Nothing;
+                let asks = Asks::Nothing;
+                return Ok(Rules { asks, env });
             }
             let agent = format!("{}/{}", app.name, app.version);
             let fetcher = Arc::new(Fetcher::new(app.fetch.allow.clone(), agent, outside));
-            Rules::Fetch(Arc::new(move |question| {
+            let asks = Asks::Fetch(Arc::new(move |question| {
                 let fetcher = fetcher.clone();
                 Box::pin(async move { fetcher.answer(&question).await })
-            }))
+            }));
+            Ok(Rules { asks, env })
         };
         let (app, program) = Program::start(bundle, options, App::parse, rules).await?;
         // One that hangs must not take every runtime.

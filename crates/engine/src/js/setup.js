@@ -7,7 +7,7 @@
 // Returns the functions that Rust uses. App code must never get hold of them.
 ((allowedGlobals) => {
   "use strict";
-  const { op_log, op_request, op_sleep } = Deno.core.ops;
+  const { op_equal, op_hash, op_hmac, op_log, op_random, op_request, op_sleep } = Deno.core.ops;
   const { parse, stringify } = JSON;
   const { freeze, hasOwn, keys } = Object;
   const { apply, construct, defineProperty, deleteProperty, getOwnPropertyDescriptor, getPrototypeOf, isExtensible, ownKeys, setPrototypeOf } =
@@ -15,7 +15,8 @@
   const toText = String;
   const { isView } = ArrayBuffer;
   const { fromBase64 } = Uint8Array;
-  const { toBase64 } = Uint8Array.prototype;
+  const { toBase64, toHex } = Uint8Array.prototype;
+  const { toWellFormed } = String.prototype;
   const toSource = Function.prototype.toString;
 
   const format = (value) => {
@@ -47,7 +48,9 @@
 
   // The server sends text as it is, and all other content as base64. App code can
   // confuse the next two by replacing built-ins, but only for itself.
-  const toBytes = (text) => {
+  const toBytes = (given) => {
+    // Half a pair would have no bytes of its own.
+    const text = apply(toWellFormed, given, []);
     let length = 0;
     for (let i = 0; i < text.length; i++) {
       const code = text.charCodeAt(i);
@@ -77,17 +80,60 @@
     }
     return bytes;
   };
+  const toView = (value, problem) => {
+    if (isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
+    throw new TypeError(problem);
+  };
   const toContent = (body) => {
     if (body === undefined || body === null) return "";
     if (typeof body === "string") return body;
-    const bytes = isView(body)
-      ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
-      : body instanceof ArrayBuffer
-        ? new Uint8Array(body)
-        : undefined;
-    if (bytes === undefined) throw new TypeError("the body must be text or bytes. Use JSON.stringify for JSON");
+    const bytes = toView(body, "the body must be text or bytes. Use JSON.stringify for JSON");
     return { base64: apply(toBase64, bytes, []) };
   };
+
+  const toData = (value) => (typeof value === "string" ? toBytes(value) : toView(value, "use text or bytes"));
+  const hash = (is512) =>
+    freeze((data) => {
+      const result = new Uint8Array(is512 ? 64 : 32);
+      op_hash(is512, toData(data), result);
+      return result;
+    });
+  const hmac = (is512) =>
+    freeze((key, data) => {
+      const bytes = toData(key);
+      // Most likely a value that is not there, and then anyone could sign.
+      if (bytes.length === 0) throw new TypeError("the key is empty");
+      const result = new Uint8Array(is512 ? 64 : 32);
+      op_hmac(is512, bytes, toData(data), result);
+      return result;
+    });
+  const randomBytes = freeze((length) => {
+    if (!(length >= 0 && length <= 65536 && length % 1 === 0)) {
+      throw new RangeError("the length must be a whole number from 0 to 65536");
+    }
+    const bytes = new Uint8Array(length);
+    op_random(bytes);
+    return bytes;
+  });
+  const randomUUID = freeze(() => {
+    const bytes = randomBytes(16);
+    // Says that this is version 4, the random one.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = apply(toHex, bytes, []);
+    const part = (from, to) => hex.slice(from, to);
+    return `${part(0, 8)}-${part(8, 12)}-${part(12, 16)}-${part(16, 20)}-${part(20, 32)}`;
+  });
+  const crypto = freeze({
+    randomBytes,
+    randomUUID,
+    sha256: hash(false),
+    sha512: hash(true),
+    hmacSha256: hmac(false),
+    hmacSha512: hmac(true),
+    timingSafeEqual: freeze((a, b) => op_equal(toData(a), toData(b))),
+  });
 
   const answered = ({ status, headers, body }) => {
     // Otherwise a missing header called "constructor" would be found.
@@ -268,7 +314,7 @@
     return stringify({ config: app.config, endpoints });
   };
 
-  const invoke = async (app, index, inputJson, allow) => {
+  const invoke = async (app, index, inputJson, allow, envJson) => {
     const endpoint = app.endpoints[index][1];
     const error = freeze((code) => {
       const { errors } = endpoint;
@@ -279,8 +325,16 @@
     });
     const context = { input: parse(inputJson), error, log, sleep };
     const isTest = allow === "any";
-    const value = isTest ? request : fetches[allow];
-    defineProperty(context, isTest ? "request" : "fetch", { __proto__: null, value, enumerable: true });
+    const add = (name, value) => defineProperty(context, name, { __proto__: null, value, enumerable: true });
+    if (isTest) {
+      add("request", request);
+    } else {
+      const env = parse(envJson) ?? {};
+      setPrototypeOf(env, null);
+      add("env", freeze(env));
+      add("fetch", fetches[allow]);
+      add("crypto", crypto);
+    }
     let output;
     try {
       output = await endpoint.handler(context);

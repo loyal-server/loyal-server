@@ -12,11 +12,16 @@ use deno_error::JsErrorBox;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::APP_URL;
+use crate::crypto::{op_equal, op_hash, op_hmac, op_random};
 
 /// Every operation left working. All others, including most of those
 /// `deno_core` registers for itself, are disabled.
 const ALLOWED_OPS: &[&str] = &[
+    "op_equal",
+    "op_hash",
+    "op_hmac",
     "op_log",
+    "op_random",
     "op_request",
     "op_sleep",
     // Called once by `deno_core`'s startup script, before app code exists.
@@ -130,7 +135,12 @@ async fn op_request(
     answer.map_err(|_| JsErrorBox::generic("the server did not answer"))
 }
 
-extension!(host, ops = [op_log, op_request, op_sleep]);
+extension!(
+    host,
+    ops = [
+        op_equal, op_hash, op_hmac, op_log, op_random, op_request, op_sleep
+    ]
+);
 
 pub fn extension() -> Extension {
     let mut extension = host::init();

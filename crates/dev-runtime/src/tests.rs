@@ -2,6 +2,7 @@
 //! own worker, and reach the app only through its HTTP routes. So the app runs
 //! with the limits and rules it has in production.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,8 +13,8 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use runtime::{
-    Answer, Detail, Endpoints, Failure, Given, Options, Program, QUEUE_TIME, Result, Rules, Server,
-    Terms,
+    Answer, Asks, Detail, Endpoints, Failure, Given, Options, Program, QUEUE_TIME, Result, Rules,
+    Server, Terms,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
@@ -38,10 +39,10 @@ struct Test {
 }
 
 /// Prints each result. Returns whether all have passed.
-pub async fn run(app: &Path, tests: &Path) -> Result<bool> {
+pub async fn run(app: &Path, tests: &Path, env: &HashMap<String, String>) -> Result<bool> {
     let app = open(app)?;
     let fetches = Fetches::default();
-    let endpoints = Endpoints::start(&app, &Options::small(), fetches.outside()).await?;
+    let endpoints = Endpoints::start(&app, &Options::small(), fetches.outside(), env).await?;
     let server = Server {
         endpoints: endpoints.into(),
         // Holds no front end.
@@ -49,11 +50,14 @@ pub async fn run(app: &Path, tests: &Path) -> Result<bool> {
     };
     let answerer = fetches.clone();
     let answer: Answer = Arc::new(move |text| answer(&server, &answerer, &text));
+    let rules = |_: &Tests| {
+        Ok(Rules {
+            asks: Asks::Anything(answer),
+            ..Rules::default()
+        })
+    };
     let check = |text: &str| serde_json::from_str::<Tests>(text).map_err(|e| e.to_string());
-    let (tests, program) = Program::start(&open(tests)?, &Options::small(), check, |_| {
-        Rules::Anything(answer)
-    })
-    .await?;
+    let (tests, program) = Program::start(&open(tests)?, &Options::small(), check, rules).await?;
 
     let (mut passed, mut failed, mut file) = (0, 0, "");
     for (index, test) in tests.list.iter().enumerate() {
@@ -114,7 +118,7 @@ fn given<'de, D: Deserializer<'de>>(
 /// What the test library asks for.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum Asks {
+enum Message {
     Call(Call),
     NextFetch,
     AnswerFetch(Answered),
@@ -132,16 +136,16 @@ fn answer(
         room: None,
     };
     match serde_json::from_str(text) {
-        Ok(Asks::Call(call)) => {
+        Ok(Message::Call(call)) => {
             let server = server.clone();
             Box::pin(async move { given(&send(&server, call).await) })
         }
         // Takes effect now, so that it counts for calls that come after it.
-        Ok(Asks::NextFetch) => {
+        Ok(Message::NextFetch) => {
             let next = fetches.next();
             Box::pin(async move { given(&json!(next.await)) })
         }
-        Ok(Asks::AnswerFetch(answered)) => {
+        Ok(Message::AnswerFetch(answered)) => {
             fetches.answer(answered);
             Box::pin(async move { given(&Value::Null) })
         }

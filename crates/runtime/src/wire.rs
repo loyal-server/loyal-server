@@ -38,6 +38,8 @@ pub struct Call {
     /// Whether the next call of this endpoint may get the same runtime.
     pub reuse: bool,
     pub requests: Requests,
+    /// What the handler gets as `env`.
+    pub env: Box<RawValue>,
 }
 
 /// What a handler may ask the server for. This only decides which functions it

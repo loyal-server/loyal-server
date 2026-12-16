@@ -9,6 +9,7 @@ mod fetches;
 mod page;
 mod tests;
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -26,7 +27,11 @@ const USAGE: &str = "`script-server` starts this program itself";
 enum Command {
     /// Load the config and endpoints in this bundle. The running app stays until
     /// its front end follows.
-    Server(PathBuf),
+    Server {
+        bundle: PathBuf,
+        /// From the project's `.env`.
+        env: HashMap<String, String>,
+    },
     /// Show this front end, together with the server half loaded last.
     Client(PathBuf),
     /// The project does not build. Keep the running app, and show this text.
@@ -53,7 +58,12 @@ fn main() -> ExitCode {
             match &arguments[..] {
                 // The results are printed already.
                 [command, app, tests] if command == "test" => {
-                    if !tests::run(app.as_ref(), tests.as_ref()).await? {
+                    // Values from the project's `.env`, which others could read in
+                    // our arguments.
+                    let env = std::io::read_to_string(std::io::stdin());
+                    let env = env.map_err(|error| error.to_string())?;
+                    let env = serde_json::from_str(&env).map_err(|_| USAGE)?;
+                    if !tests::run(app.as_ref(), tests.as_ref(), &env).await? {
                         std::process::exit(1);
                     }
                     Ok(())
@@ -91,7 +101,7 @@ async fn run(port: &str) -> Result<()> {
     while let Ok(Some(line)) = lines.next_line().await {
         let command = serde_json::from_str(&line).map_err(|_| USAGE)?;
         match command {
-            Command::Server(file) => reply(&match load(&file).await {
+            Command::Server { bundle, env } => reply(&match load(&bundle, &env).await {
                 Ok((version, endpoints)) => {
                     let app = endpoints.app().clone();
                     loaded = Some((version, endpoints.into()));
@@ -134,8 +144,8 @@ fn open(file: &Path) -> Result<Bundle> {
     Bundle::open(bytes).map_err(|error| error.to_string())
 }
 
-async fn load(file: &Path) -> Result<(String, Endpoints)> {
+async fn load(file: &Path, env: &HashMap<String, String>) -> Result<(String, Endpoints)> {
     let bundle = open(file)?;
-    let endpoints = Endpoints::start(&bundle, &Options::small(), Outside::network()).await?;
+    let endpoints = Endpoints::start(&bundle, &Options::small(), Outside::network(), env).await?;
     Ok((bundle.id().into(), endpoints))
 }

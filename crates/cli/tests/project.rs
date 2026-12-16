@@ -464,6 +464,70 @@ test('wrong field', async ({ app }) => {
 }
 
 #[test]
+fn environment_values_come_from_a_file() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    let config = "import { defineApp } from 'script-server';
+export default defineApp({ name: 'shop', version: '1', env: { PAY_KEY: { secret: true }, PLACE: { public: true } } });";
+    save(&project, "app.config.ts", config);
+    let endpoint = "import { defineEndpoint, schema } from 'script-server';
+export default defineEndpoint({ name: 'sign', path: '/sign', access: 'public', input: schema.string(), output: schema.string(),
+  handler: ({ input, env, crypto }) => {
+    const signed: string = crypto.hmacSha256(env.PAY_KEY, input).toHex();
+    if (input === 'fail') throw new Error(env.PAY_KEY);
+    return env.PLACE + signed.slice(0, 8);
+  } });";
+    save(&project, "endpoints/sign.ts", endpoint);
+    save(
+        &project,
+        "tests/sign.test.ts",
+        "import { expect, test } from 'script-server/test';
+test('signs', async ({ app }) => {
+  expect((await app.call('sign', 'a')).output).toBe('here819f0e4c');
+  expect((await app.call('sign', 'fail')).error?.detail).toContain('[PAY_KEY]');
+});",
+    );
+    let (is_ok, text) = run("test", &project);
+    assert!(!is_ok && text.contains("not set: PAY_KEY, PLACE"), "{text}");
+    save(&project, ".env", "PAY_KEY='a long key'\nPLACE=here\n");
+    let (is_ok, text) = run("test", &project);
+    assert!(is_ok && text.contains("3 passed"), "{text}");
+    let (is_ok, text) = run("check", &project);
+    assert!(is_ok, "{text}");
+
+    save(
+        &project,
+        "endpoints/sign.ts",
+        &endpoint.replace("env.PLACE", "env.PLAICE"),
+    );
+    let (is_ok, text) = run("check", &project);
+    assert!(!is_ok && text.contains("endpoints/sign.ts:6:"), "{text}");
+    // In an endpoint, in the front end and in a file that is only copied.
+    for (file, code) in [
+        (
+            "endpoints/sign.ts",
+            endpoint.replace("env.PAY_KEY, input", "'a long key', input"),
+        ),
+        ("client/main.ts", "console.log('a long key');".into()),
+        ("client/public/a.txt", "KEY=a long key".into()),
+    ] {
+        save(&project, "endpoints/sign.ts", endpoint);
+        save(&project, "client/main.ts", "");
+        save(&project, file, &code);
+        for command in ["check", "build"] {
+            let (is_ok, text) = run(command, &project);
+            assert!(!is_ok, "{file}: {text}");
+            assert!(text.contains("the value of the secret PAY_KEY is in"));
+            assert!(!text.contains("a long key"), "{text}");
+        }
+        assert!(!project.join("dist").exists());
+    }
+    save(&project, ".env", "nonsense");
+    let (is_ok, text) = run("test", &project);
+    assert!(!is_ok && text.contains(".env:1: use NAME=value"), "{text}");
+}
+
+#[test]
 fn a_project_without_tests_says_so() {
     let folder = shop();
     let project = folder.path().join("shop");

@@ -49,6 +49,7 @@ pub struct Runtime {
     logs: SharedLogs,
     limits: Limits,
     allow: Option<Allow>,
+    env: String,
     isolate: v8::IsolateHandle,
     stop: Arc<StopReason>,
 }
@@ -86,6 +87,7 @@ impl Runtime {
             logs,
             limits,
             allow: None,
+            env: "null".into(),
             isolate,
             stop,
         })
@@ -94,6 +96,12 @@ impl Runtime {
     /// Replaces the time limit.
     pub fn with_time(mut self, time: Duration) -> Self {
         self.limits.time = time;
+        self
+    }
+
+    /// A JSON object with the handler's `env`, or null.
+    pub fn with_env(mut self, env: &str) -> Self {
+        self.env = env.into();
         self
     }
 
@@ -181,11 +189,15 @@ impl Runtime {
                 Some(Allow::Any) => "any",
             };
             let allow = v8::String::new(scope, allow).expect("is short");
+            let env = v8::String::new(scope, &self.env);
+            let env = env.ok_or(AppError::from("the environment values are too large"));
+            let env = env.map_err(Failure::App)?;
             [
                 self.app.clone(),
                 v8::Global::new(scope, v8::Local::<v8::Value>::from(index)),
                 v8::Global::new(scope, v8::Local::<v8::Value>::from(input)),
                 v8::Global::new(scope, v8::Local::<v8::Value>::from(allow)),
+                v8::Global::new(scope, v8::Local::<v8::Value>::from(env)),
             ]
         };
         let call = self.runtime.call_with_args(&self.invoke, &arguments);

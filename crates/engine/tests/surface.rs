@@ -9,6 +9,13 @@ use serde_json::{Value, json};
 
 /// The functions written in JS, not built into V8, that app code may hold.
 const HOST_FUNCTIONS: &[&str] = &[
+    "context.crypto.hmacSha256",
+    "context.crypto.hmacSha512",
+    "context.crypto.randomBytes",
+    "context.crypto.randomUUID",
+    "context.crypto.sha256",
+    "context.crypto.sha512",
+    "context.crypto.timingSafeEqual",
     "context.error",
     "context.fetch",
     "context.log",

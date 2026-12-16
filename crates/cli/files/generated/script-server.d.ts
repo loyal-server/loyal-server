@@ -1,7 +1,7 @@
 // Written by script-server. Changes are lost.
 
 declare module "script-server" {
-  export interface App {
+  export interface App<Names extends string = string> {
     name: string;
     version: string;
     /** A front end with a build of its own, such as Vue or Svelte. */
@@ -15,7 +15,20 @@ declare module "script-server" {
     scopes?: Record<`${string}:${string}`, Scope>;
     /** What endpoints can reach with `fetch`. Nothing if left out. */
     fetch?: { allow: (string | AllowedHost)[] };
+    /**
+     * Values that whoever runs the app sets in its environment, by names such as
+     * "PAYMENTS_KEY". The app does not start without them. `dev` and `test` also
+     * read them from the file .env.
+     */
+    env?: Record<Names, Variable>;
   }
+
+  export type Variable =
+    /** Is kept out of the log, and must not be in the code. */
+    | { secret: true; public?: false }
+    /** The front end can have it too. */
+    | { public: true; secret?: false }
+    | { secret?: false; public?: false };
 
   export interface AllowedHost {
     /** One exact host, with its port if that is not 443, such as "localhost:9000". */
@@ -30,7 +43,14 @@ declare module "script-server" {
     description: string;
   }
 
-  export function defineApp(app: App): App;
+  export function defineApp<const Names extends string = never>(app: App<Names>): App<Names>;
+
+  /** The app's config. Filled in by `endpoints.d.ts`. */
+  export interface ConfigFile {}
+  /** The values that app.config.ts declares. */
+  export type Env = ConfigFile extends { config: { default: App<infer Names> } }
+    ? { readonly [Name in Names]: string }
+    : Readonly<Record<string, string>>;
 
   const types: unique symbol;
   const presence: unique symbol;
@@ -126,9 +146,30 @@ declare module "script-server" {
      * gets no answer. An answer with an error status does not throw.
      */
     fetch(url: string, options?: FetchOptions): Promise<FetchAnswer>;
+    /** What app.config.ts declares under `env`. */
+    env: Env;
+    crypto: Crypto;
     log(...values: unknown[]): void;
     /** Time spent waiting counts towards the time limit. */
     sleep(milliseconds: number): Promise<void>;
+  }
+
+  /** Text counts as UTF-8. */
+  export type Data = string | Uint8Array | ArrayBuffer;
+
+  /** For results as text, use `toHex()` or `toBase64()`. */
+  export interface Crypto {
+    /** Good enough for keys and tokens. At most 65536. */
+    randomBytes(length: number): Uint8Array<ArrayBuffer>;
+    randomUUID(): string;
+    /** Too fast for passwords, which anyone with the result could guess. */
+    sha256(data: Data): Uint8Array<ArrayBuffer>;
+    sha512(data: Data): Uint8Array<ArrayBuffer>;
+    /** A signature that only someone with the key can make. */
+    hmacSha256(key: Data, data: Data): Uint8Array<ArrayBuffer>;
+    hmacSha512(key: Data, data: Data): Uint8Array<ArrayBuffer>;
+    /** For signatures and tokens, since `===` takes longer the more is right. */
+    timingSafeEqual(a: Data, b: Data): boolean;
   }
 
   export interface FetchOptions {

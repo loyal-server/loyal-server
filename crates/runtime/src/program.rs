@@ -6,6 +6,7 @@ use std::time::Instant;
 use app_bundle::Bundle;
 use serde_json::value::RawValue;
 
+use crate::env::Env;
 use crate::load::Loaded;
 use crate::pool::{Options, Pool, Refused, Rules, Terms};
 use crate::positions::Positions;
@@ -17,6 +18,7 @@ use crate::{Result, load};
 pub struct Program {
     positions: Positions,
     pool: Pool,
+    env: Env,
 }
 
 /// Why a call gave no result.
@@ -56,15 +58,17 @@ impl Program {
         bundle: &Bundle,
         options: &Options,
         check: impl FnOnce(&str) -> Result<T>,
-        rules: impl FnOnce(&T) -> Rules,
+        rules: impl FnOnce(&T) -> Result<Rules>,
     ) -> Result<(T, Self)> {
         let Loaded {
             description,
             snapshot,
         } = load::load(bundle).await?;
         let checked = check(&description)?;
+        let rules = rules(&checked)?;
         let program = Self {
-            pool: Pool::start(snapshot, options, rules(&checked)).await?,
+            env: rules.env.clone(),
+            pool: Pool::start(snapshot, options, rules).await?,
             positions: Positions::new(bundle),
         };
         Ok((checked, program))
@@ -87,7 +91,10 @@ impl Program {
             Err(Refused::Busy) => return Err(Failure::Busy),
             Err(Refused::Stopped) => return Err(Failure::Stopped),
         };
-        let translate = |text: &str| printable(&self.positions.translate(text));
+        let translate = |text: &str| {
+            let text = self.env.hide(text);
+            printable(&self.positions.translate(&text))
+        };
         for line in reply.logs {
             eprintln!("{name}: {}", translate(&line));
         }

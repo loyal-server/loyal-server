@@ -8,6 +8,7 @@
 //! the process. Callers must lock the process down and be ready to kill it.
 
 mod buffers;
+mod crypto;
 mod host;
 mod runtime;
 mod snapshot;

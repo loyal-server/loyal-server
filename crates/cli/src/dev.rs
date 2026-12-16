@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::runtime::{self, App, DEVELOPMENT};
-use crate::{project, typescript, watch};
+use crate::{env, project, typescript, watch};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -73,7 +73,7 @@ struct Dev<'a> {
     runtime: Runtime,
     /// What the runtime loaded last, so that changes to the front end alone do
     /// not load it again.
-    server: Option<(Files, App)>,
+    server: Option<(Files, env::Values, App)>,
 }
 
 impl Dev<'_> {
@@ -87,15 +87,26 @@ impl Dev<'_> {
             Ok(files) => files,
             Err(problems) => return self.problem(problems.to_string()).await,
         };
-        if self.server.as_ref().is_none_or(|(last, _)| *last != files) {
+        let env = match env::read(self.project) {
+            Ok(env) => env,
+            Err(problem) => return self.problem(problem).await,
+        };
+        let is_new = |(files_then, env_then, _): &(Files, env::Values, App)| {
+            *files_then != files || *env_then != env
+        };
+        if self.server.as_ref().is_none_or(is_new) {
             let bundle = self.runtime.save(&files)?;
-            match self.runtime.ask(json!({ "Server": bundle })).await? {
-                Ok(app) => self.server = Some((files, app)),
+            match self
+                .runtime
+                .ask(json!({ "Server": { "bundle": bundle, "env": env } }))
+                .await?
+            {
+                Ok(app) => self.server = Some((files, env, app)),
                 // The runtime shows this one itself.
                 Err(problem) => return Ok(Err(problem)),
             }
         }
-        let (_, app) = self.server.as_ref().expect("was just loaded");
+        let (_, _, app) = self.server.as_ref().expect("was just loaded");
         let client = match &app.client {
             Some(client) => app_build::own_client(self.project, &client.command, &client.output),
             None => app_build::client(self.project, Mode::Development).await,
@@ -117,7 +128,7 @@ impl Dev<'_> {
 
     /// The folder that a front end's own build writes to.
     fn output(&self) -> Option<PathBuf> {
-        let (_, app) = self.server.as_ref()?;
+        let (_, _, app) = self.server.as_ref()?;
         let client = app.client.as_ref()?;
         Some(self.project.join(client.output.trim_end_matches('/')))
     }
@@ -166,7 +177,7 @@ pub async fn run(project: &Path, port: u16) -> Result<()> {
         let mut builds = false;
         match dev.update().await? {
             Ok(()) => {
-                let (_, app) = dev.server.as_ref().expect("is shown");
+                let (_, _, app) = dev.server.as_ref().expect("is shown");
                 let list = format!("\n{app}\n  http://localhost:{port}\n");
                 if list != listed {
                     println!("{list}");

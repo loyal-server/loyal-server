@@ -128,7 +128,14 @@ They are arguments of the handler, not globals. Top-level code runs once per ser
 - Values are never part of the build or the app's snapshot. The worker gets them with each call.
 - `check` and `build` do not need them.
 - Every endpoint gets all values. Any npm package that an endpoint uses could read them, but can only send them to declared hosts or return them in declared output.
+- A value is `{ secret: true }`, `{ public: true }` or `{}`. `env` has types, so a misspelled name is a type error. An empty value counts as missing.
+- The real environment comes before `.env`. While `dev` runs, saving `.env` loads the new values.
+- The log, and the errors that `dev` and tests show, have `[PAYMENTS_KEY]` where the secret would be. `check` and `build` fail if the value of a secret is in any file of the app. Both are for accidents, and ignore secrets shorter than 8 characters.
 - Values marked `public` reach the front end in phase 05, which serves the page.
+
+### `crypto`
+
+`randomBytes`, `randomUUID`, `sha256`, `sha512`, `hmacSha256`, `hmacSha512` and `timingSafeEqual`. They take text or bytes, return at once, and give bytes, which have `toHex()` and `toBase64()`. They run inside the worker, with the same library that `fetch` uses for TLS. An empty HMAC key is refused, since it is most likely a missing value. Passwords need a slow hash, which comes with user accounts.
 
 ### `fetch`
 
@@ -163,7 +170,7 @@ Each ends with something that runs:
 3. **Typed client**, for the front end and tests. *Built 2026-12-16. Tested on macOS, also in Chrome, and on Linux arm64. Not tried in a real Vue or Svelte project.*
 4. **Limits and reuse** per endpoint. *Built 2026-12-16. Tested on macOS and Linux arm64.*
 5. **`fetch`**, with tests that try to get around the list. *Built 2026-12-16. Tested on macOS, also with real sites, and on Linux arm64.*
-6. **`env` and `crypto`.**
+6. **`env` and `crypto`.** *Built 2026-12-16. Tested on macOS and Linux arm64.*
 
 ## Done when
 

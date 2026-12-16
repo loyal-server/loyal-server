@@ -34,6 +34,10 @@ pub const FOLDER: &str = ".script-server";
 
 /// What `new` starts a project with.
 const TEMPLATE: &[(&str, &str)] = &[
+    (
+        ".env.example",
+        include_str!("../files/template/env.example"),
+    ),
     (".gitignore", include_str!("../files/template/gitignore")),
     (
         "app.config.ts",
@@ -99,6 +103,9 @@ fn endpoints(files: &[String]) -> String {
     let mut text = "// Written by script-server. Changes are lost.
 
 declare module \"script-server\" {
+  interface ConfigFile {
+    config: typeof import(\"../app.config.js\");
+  }
   interface EndpointFiles {
 "
     .to_string();

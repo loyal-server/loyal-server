@@ -30,7 +30,7 @@ struct File {
 pub struct Files(BTreeMap<PathBuf, File>);
 
 impl Files {
-    /// Leaves out packages, builds, hidden files and the folder `except`.
+    /// Leaves out packages, builds, hidden files other than `.env`, and the folder `except`.
     pub fn read(project: &Path, except: Option<&Path>, last: &Self) -> Self {
         let mut files = Self::default();
         files.add(project, project, except, last);
@@ -42,7 +42,9 @@ impl Files {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let (path, name) = (entry.path(), entry.file_name());
             let is_ours = folder == project && name == "dist";
-            if is_ours || name == "node_modules" || name.as_encoded_bytes().starts_with(b".") {
+            let is_hidden = name.as_encoded_bytes().starts_with(b".");
+            let is_env = folder == project && name == crate::env::FILE;
+            if is_ours || name == "node_modules" || (is_hidden && !is_env) {
                 continue;
             }
             let Ok(kind) = entry.file_type() else {
@@ -137,7 +139,13 @@ mod tests {
         let output = project.join("client/out");
         let read = |last: &Files| Files::read(project, Some(&output), last);
         let first = read(&Files::default());
-        for name in ["node_modules/a/b.js", "dist/a", ".git/a", "client/out/a"] {
+        for name in [
+            "node_modules/a/b.js",
+            "dist/a",
+            ".git/a",
+            "lib/.env",
+            "client/out/a",
+        ] {
             write(name, "text");
         }
         assert!(read(&first).changed(&first).is_empty());

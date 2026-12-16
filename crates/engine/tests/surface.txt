@@ -13,6 +13,15 @@ context.__proto__.propertyIsEnumerable
 context.__proto__.toLocaleString
 context.__proto__.toString
 context.__proto__.valueOf
+context.crypto
+context.crypto.hmacSha256
+context.crypto.hmacSha512
+context.crypto.randomBytes
+context.crypto.randomUUID
+context.crypto.sha256
+context.crypto.sha512
+context.crypto.timingSafeEqual
+context.env
 context.error
 context.fetch
 context.log

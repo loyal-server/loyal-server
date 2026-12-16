@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Result;
+use crate::env::Variable;
 use crate::fetch::Allowed;
 use crate::pool::Terms;
 use crate::query;
@@ -26,6 +27,8 @@ pub struct App {
     /// By name.
     pub scopes: BTreeMap<String, Scope>,
     pub fetch: Fetch,
+    /// Values from the environment, by name.
+    pub env: BTreeMap<String, Variable>,
     pub endpoints: Vec<Endpoint>,
     /// What may be wrong, but is allowed.
     pub warnings: Vec<String>,
@@ -308,6 +311,23 @@ impl Problems {
         Fetch { allow }
     }
 
+    fn env(&mut self, file: &str, value: Option<&Value>) -> BTreeMap<String, Variable> {
+        let rule = "{ secret: true }, { public: true } or {}";
+        let env: BTreeMap<_, Variable> = self.map(file, "env", value, rule);
+        for (name, variable) in &env {
+            let allowed = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+            let starts_well = name.starts_with(|c: char| c.is_ascii_uppercase());
+            if !starts_well || name.len() > 64 || !name.chars().all(allowed) {
+                let rule = "the name must be uppercase, such as \"PAYMENTS_KEY\"";
+                self.add(file, format!("env.{name}: {rule}"));
+            }
+            if variable.secret && variable.public {
+                self.add(file, format!("env.{name}: a secret cannot be public"));
+            }
+        }
+        env
+    }
+
     fn errors(&mut self, file: &str, value: Option<&Value>) -> BTreeMap<String, DeclaredError> {
         let rule = "{ status: 404, message: \"...\" }";
         let errors: BTreeMap<_, DeclaredError> = self.map(file, "errors", value, rule);
@@ -446,7 +466,7 @@ impl App {
         for field in fields.keys() {
             if !matches!(
                 field.as_str(),
-                "name" | "version" | "client" | "scopes" | "fetch"
+                "name" | "version" | "client" | "scopes" | "fetch" | "env"
             ) {
                 problems.add(config, format!("\"{field}\" is not supported yet"));
             }
@@ -461,6 +481,7 @@ impl App {
         let scopes = problems.scopes(config, fields.get("scopes"));
 
         let fetch = problems.fetch(config, fields.get("fetch"));
+        let env = problems.env(config, fields.get("env"));
 
         let (mut endpoints, mut warnings) = (Vec::new(), Vec::new());
         let (mut names, mut routes) = (HashMap::new(), HashMap::new());
@@ -577,6 +598,7 @@ impl App {
                 client,
                 scopes,
                 fetch,
+                env,
                 endpoints,
                 warnings,
             })
@@ -839,6 +861,29 @@ mod tests {
             (json!({ "allow": ["*.example"] }), "fetch.allow: "),
         ] {
             let error = parse(config(fetch), &[]).unwrap_err();
+            assert!(error.contains(problem), "{problem}: {error}");
+        }
+    }
+
+    #[test]
+    fn checks_declared_environment_values() {
+        let config = |env: Value| json!({ "name": "a", "version": "1", "env": env });
+        let good = json!({ "A_1": { "secret": true }, "B": { "public": true }, "C": {} });
+        let app = parse(config(good), &[]).unwrap();
+        assert!(app.env["A_1"].secret && app.env["B"].public);
+        for (env, problem) in [
+            (json!(["A"]), "\"env\" must be an object"),
+            (json!({ "A": "value" }), "env.A: must be {"),
+            (json!({ "A": { "secrt": true } }), "env.A: must be {"),
+            (
+                json!({ "A": { "secret": true, "public": true } }),
+                "cannot be public",
+            ),
+            (json!({ "a": {} }), "must be uppercase"),
+            (json!({ "A=B": {} }), "must be uppercase"),
+            (json!({ "__proto__x": {} }), "must be uppercase"),
+        ] {
+            let error = parse(config(env), &[]).unwrap_err();
             assert!(error.contains(problem), "{problem}: {error}");
         }
     }

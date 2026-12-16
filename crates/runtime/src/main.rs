@@ -1,5 +1,6 @@
 //! The program that apps ship in.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -130,7 +131,8 @@ async fn describe(bundle: Bundle) -> Result<()> {
 }
 
 async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<()> {
-    let endpoints = Endpoints::start(&bundle, &options, Outside::network()).await?;
+    let endpoints =
+        Endpoints::start(&bundle, &options, Outside::network(), &HashMap::new()).await?;
     let title = format!("{} {}", endpoints.app().name, endpoints.app().version);
     let server = Server {
         endpoints: endpoints.into(),

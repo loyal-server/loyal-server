@@ -906,3 +906,132 @@ fn endpoints_fetch_only_from_listed_hosts() {
     assert_eq!(closed.call("text", "").status, 500);
     closed.expect_log("fetch can reach nothing: app.config.ts has no hosts");
 }
+
+/// An app with these environment values and endpoints that return text.
+fn app_with_env(env: &str, handlers: &[(&str, &str)]) -> Files {
+    let endpoints = handlers.iter().map(|(name, body)| {
+        format!(
+            "['{name}.js', {{ name: '{name}', path: '/api/{name}', access: 'public', output: {{ type: 'string' }},
+              async handler({{ crypto, env, log }}) {{ {body} }} }}],"
+        )
+    });
+    let endpoints: String = endpoints.collect();
+    module(&format!(
+        "export default {{ config: {{ name: 'test', version: '1', env: {env} }}, endpoints: [{endpoints}] }};"
+    ))
+}
+
+fn text(server: &Server, name: &str) -> String {
+    let answer = server.call(name, "");
+    assert_eq!(answer.status, 200, "{name}: {}", server.log.lock().unwrap());
+    serde_json::from_str(&answer.body).unwrap()
+}
+
+#[test]
+fn environment_values_reach_only_handlers() {
+    let files = app_with_env(
+        "{ API_KEY: { secret: true }, PLACE: {} }",
+        &[
+            (
+                "get",
+                "return JSON.stringify([env, Object.isFrozen(env), env.constructor === undefined, env.OTHER === undefined])",
+            ),
+            (
+                "log",
+                "log('key', { key: env.API_KEY }, env.PLACE); return ''",
+            ),
+            ("throw", "throw new Error('cannot use ' + env.API_KEY)"),
+        ],
+    );
+    let refused = refusal(&files);
+    assert!(refused.contains("not set: API_KEY, PLACE"), "{refused}");
+    // `check` and `build` do not need them.
+    let bundle = save(&files);
+    let output = Command::new(RUNTIME)
+        .arg("describe")
+        .arg(bundle.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let values = [
+        ("API_KEY", "sk-\"1234\u{e9}"),
+        ("PLACE", "here"),
+        ("OTHER", "undeclared"),
+    ];
+    let server = Server::start_with(&files, &[], &values);
+    assert_eq!(
+        text(&server, "get"),
+        r#"[{"API_KEY":"sk-\"1234\u{e9}","PLACE":"here"},true,true,true]"#
+            .replace("\\u{e9}", "\u{e9}")
+    );
+    text(&server, "log");
+    server.expect_log("[API_KEY]");
+    let answer = server.call("throw", "");
+    assert_eq!(answer.status, 500);
+    server.expect_log("cannot use [API_KEY]");
+    server.expect_log("here");
+    assert!(!server.log.lock().unwrap().contains("1234"));
+}
+
+#[test]
+fn crypto_gives_the_right_results() {
+    let server = Server::start(
+        &app_with_env(
+            "{}",
+            &[
+                (
+                    "hash",
+                    "const empty = crypto.sha256(''); const bytes = new Uint8Array([0, 97, 98, 99, 0]).subarray(1, 4);
+                     if (crypto.sha256(bytes).toHex() !== crypto.sha256('abc').toHex()) return 'view';
+                     if (crypto.sha256(bytes.slice().buffer).toHex() !== crypto.sha256('abc').toHex()) return 'buffer';
+                     return [empty.toHex().slice(0, 16), crypto.sha256('abc').toHex().slice(0, 16), crypto.sha512('abc').toHex().slice(0, 16),
+                       crypto.sha256('\u{e9}\u{1f600}').toHex().slice(0, 16), crypto.sha256('\\ud800').toHex() === crypto.sha256('\\ufffd').toHex()].join()",
+                ),
+                (
+                    "hmac",
+                    "const data = 'what do ya want for nothing?';
+                     return crypto.hmacSha256('Jefe', data).toHex().slice(0, 16) + ',' + crypto.hmacSha512('Jefe', data).toHex().slice(0, 16)",
+                ),
+                (
+                    "equal",
+                    "return [['a', 'a'], ['a', 'b'], ['a', 'aa'], ['', ''], ['a', new Uint8Array([97])]].map(([a, b]) => crypto.timingSafeEqual(a, b)).join()",
+                ),
+                (
+                    "random",
+                    "const ids = new Set(Array.from({ length: 1000 }, crypto.randomUUID));
+                     const good = [...ids].every((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id));
+                     const bytes = crypto.randomBytes(65536);
+                     return [ids.size, good, new Set(bytes).size, crypto.randomBytes(0).length].join()",
+                ),
+                ("bytes", "return crypto.randomBytes(16).toHex()"),
+                (
+                    "wrong",
+                    "const calls = [() => crypto.randomBytes(-1), () => crypto.randomBytes(1.5), () => crypto.randomBytes(65537), () => crypto.randomBytes('a'),
+                       () => crypto.sha256(), () => crypto.sha256({}), () => crypto.hmacSha256(undefined, 'a'), () => crypto.hmacSha256('', 'a'),
+                       () => crypto.timingSafeEqual(undefined, undefined), () => { crypto.sha256 = 1; }];
+                     return calls.map((call) => { try { call(); return 'fine'; } catch (error) { return error.name; } }).join()",
+                ),
+            ],
+        ),
+        &[],
+    );
+    for (name, expected) in [
+        // Checked with `shasum`, and RFC 4231 for HMAC.
+        (
+            "hash",
+            "e3b0c44298fc1c14,ba7816bf8f01cfea,ddaf35a193617aba,1184d1f608158eea,true",
+        ),
+        ("hmac", "5bdcc146bf60754e,164b7a7bfcf819e2"),
+        ("equal", "true,false,false,true,true"),
+        ("random", "1000,true,256,0"),
+        (
+            "wrong",
+            "RangeError,RangeError,RangeError,RangeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError",
+        ),
+    ] {
+        assert_eq!(text(&server, name), expected, "{name}");
+    }
+    // Each runtime starts from the same snapshot, but not with the same numbers.
+    assert_ne!(text(&server, "bytes"), text(&server, "bytes"));
+}
