@@ -1,0 +1,21 @@
+[package]
+name = "spike-agents"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "Spike F: agents sign in and use an app's tools"
+
+[dependencies]
+axum = "0.8"
+getrandom = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+rmcp = { version = "=3.15.0", features = ["transport-streamable-http-server"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
+url = "2"
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["cookies", "form", "json", "query"] }
+rmcp = { version = "=3.15.0", features = ["auth", "client", "transport-streamable-http-client-reqwest"] }

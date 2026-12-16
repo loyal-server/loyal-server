@@ -34,8 +34,11 @@ A call must pass all three, plus the endpoint's normal `access` rule. An agent c
 ## Approach
 
 - Follow the [2026-07-28 authorization spec](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). Tokens are valid only for the service they were issued for.
-- Support Client ID Metadata Documents, which Claude uses by default when the server advertises them. Skip the deprecated Dynamic Client Registration unless spike F shows a need. Fetching a client's metadata URL is a request to an address a stranger chose, so it gets the same address checks as endpoint `fetch`.
-- Evaluate [rmcp](https://crates.io/crates/rmcp) for the protocol.
+- Support Client ID Metadata Documents, which Claude uses by default when the server advertises them. Skip the deprecated Dynamic Client Registration: spike F did not need it. Fetching a client's metadata URL is a request to an address a stranger chose, so it gets the same address checks as endpoint `fetch`.
+- Use [rmcp](https://crates.io/crates/rmcp) for the protocol, without MCP sessions. Permission checks run before it, since only an HTTP 401 or 403 makes a client ask the user.
+- Each user has one grant per agent. Tokens point at it and carry no permissions themselves.
+- A call the user's role does not allow gets a tool error, not a request for more access.
+- Decide how to treat a refresh token used twice by accident, such as after a lost reply.
 - Read and write scopes are separate, and consent defaults to read only.
 - Tool results may contain text written by other users that tries to instruct the agent. We cannot prevent that, so limit the damage: narrow scopes, rate limits per grant, and a visible activity log.
 

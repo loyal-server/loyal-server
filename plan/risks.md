@@ -34,11 +34,13 @@ Our advantage is having endpoint schemas, users, permissions, consent and activi
 ### 7. The name
 `script-server` is taken on npm, and [bugy/script-server](https://github.com/bugy/script-server) is an established GitHub project (about 1,900 stars) that also provides a web UI for running scripts. Rename before anything is public.
 
+### 8. Claude is untested
+Agent access works with an independent client library, but nobody has connected Claude to it yet. Differences would show up in asking for more access, where Anthropic's own docs disagree. Try it before phase 10 is designed in detail, if registering a test server with Claude becomes acceptable.
+
 ## Open questions
 
 | Question | Answer by | Suggested default |
 |---|---|---|
-| Which platforms can the server run on? | 02 | Production: Linux x64/arm64, kernel 5.13 and glibc 2.28 or later. Development: also macOS arm64. Windows later |
 | Do the sandbox and memory limit work inside Docker? | 11 | The sandbox works in Podman; test Docker. The memory limit may have to come from the container |
 | Should endpoints declare which tables they read and write? | 06 | Yes, enforced by the server. Otherwise any exploited endpoint reaches the whole app database |
 | Can apps store uploaded files? | 06 | Yes, through a storage API confined to the data folder |

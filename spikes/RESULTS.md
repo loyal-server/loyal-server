@@ -379,3 +379,66 @@ Spike D's sandbox also worked in all of those containers, under Podman.
 ### Not covered
 
 x64 on either system (`libsui` handles Intel Macs differently and calls Apple's `codesign`), Windows, a real Developer ID, notarization, and a clean Mac.
+
+## F. Agent sign-in: works locally, not tried in Claude
+
+2026-12-15. Same Mac. `rmcp` 3.15.0, `axum` 0.8. Everything ran on this machine, with no public address and no changes to Claude's settings.
+
+All of [flow 1](../plan/01-app-flows.md#1-connect-an-agent) works with an agent built on `rmcp`'s client, which follows the same public rules as Claude's but is not Claude. The server accepts Claude's real client documents. How Claude itself behaves is still unknown.
+
+### Run it
+
+```
+cargo test -p spike-agents                         # add -- --include-ignored to read Claude's documents online
+cargo run --release -p spike-agents                # then open the address it prints in an agent
+```
+
+Sign in as `sam` or `alex` with the password `password`.
+
+### Steps
+
+| Step | Result |
+|---|---|
+| 1. Connect with read access, list orders | Pass |
+| 2. Ask to place an order, approve, call again | Pass. The existing grant changes, no second one appears |
+| 3. Decline | Pass. Read access still works, and the library stops asking after three tries |
+| 4. Remove write access, then disconnect | Pass. Both apply to the next call |
+| 5. Access token expires | Pass. Replaced unnoticed, three times in a row |
+| 6. Grant less than was asked | Pass. The client carries on with what it got |
+| 7. Client ID on a private network | Pass. Refused without connecting |
+| The same in Claude Code and claude.ai | **Not tried** |
+
+### Attacks tried
+
+- 23 bad client IDs and return addresses, including look-alikes, a document claiming to be Claude, and private addresses. All stopped on our own page, with no redirect.
+- Codes and refresh tokens used twice, by another agent, with the wrong secret, or in another app. A second use also ends the tokens from the first.
+- Submitting someone else's consent screen, or adding permissions it did not offer.
+- Getting past the permission check with batches, repeated JSON fields and escaped names. No order was placed.
+
+### Choices
+
+- **Use `rmcp`** for the protocol. It served tools from a table, as our endpoint registry will, and handled both the 2025-11-25 and 2026-07-28 versions. It has no OAuth server, so that part is ours: about 1,000 lines here, with the pages.
+- **Permission checks run before `rmcp`.** Clients only start a sign-in on an HTTP 401 or 403, which a tool cannot send. The tool checks again.
+- **Tokens carry no rights.** They point at a grant, which is why changes apply at once.
+- **No MCP sessions.** Each call stands alone.
+- **One grant per user and agent.** A request for more access does not say which connection it is for. So two computers running Claude Code share one grant, and disconnecting one disconnects both.
+- **Sign in first, then look up the agent.** Otherwise strangers could make the server fetch addresses.
+
+### Surprises
+
+1. **Claude Code will always show "We can't verify who made this agent".** It runs on the user's computer, and any program there can claim to be it. The consent screen now shows the warning together with the domain it claims.
+2. **Asking for a permission the user's role does not allow would loop**, because approving cannot help. Those calls now get an ordinary tool error that says so.
+3. **Browsers apply a page's form rules to the redirect that follows.** The consent page has to list the agent's address in its security policy.
+
+### What this changes
+
+- **Flow 1:** the wording for agents on the user's own computer.
+- **Phase 10:** decide how to treat a refresh token used twice by accident, such as after a lost reply. Today it signs the agent out. A short grace period is common.
+- **Our agent harness** can use `rmcp`'s client. It has to reset the library's count of access requests after each success.
+
+### Not covered
+
+- Claude Code and claude.ai. Anthropic's docs disagree on whether Claude Code asks the user again and retries, or fails with a message.
+- Whether a model explains a refusal well, or keeps trying. There was no model in these tests.
+- The consent screen in a real browser. A simulated one sent the forms.
+- Public HTTPS, storage that survives a restart, and rate limits.

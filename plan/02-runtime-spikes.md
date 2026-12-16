@@ -154,6 +154,8 @@ The content hash catches damage, not an attacker, who could change the hash too.
 
 ## F. Agent sign-in
 
+> **Works locally as of 2026-12-15**, using an agent built on `rmcp`'s client. Not tried in Claude Code or claude.ai, because that means changing Claude's settings or publishing the test app. See [results](../spikes/RESULTS.md#f-agent-sign-in-works-locally-not-tried-in-claude).
+
 **Build:** a fake my-app with two hard-coded users, two tools (`orders.list` and `orders.create`), an in-memory OAuth server and the consent screen from [flow 1](01-app-flows.md#1-connect-an-agent). Use `rmcp` for the protocol, to learn whether it suits us. No V8 needed.
 
 **What Claude needs**, from Anthropic's [authentication](https://claude.com/docs/connectors/building/authentication) and [step-up](https://claude.com/docs/connectors/building/lazy-authentication) docs:

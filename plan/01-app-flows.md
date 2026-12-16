@@ -53,7 +53,7 @@ Sam uses my-app and wants their AI agent to look up orders.
 
 Rules for this screen:
 - Permissions that change something always start unticked.
-- "From" shows the domain that published the agent's details. Agents running on the user's own computer often cannot prove who they are, so those show "We can't verify who made this agent" instead.
+- "From" shows the domain that published the agent's details. An agent running on the user's own computer, such as Claude Code, cannot prove who it is. Those show "We can't verify who made this agent" with the domain it claims to be from.
 - The permission text comes from the developer's scope descriptions. Apps can restyle the screen but cannot hide the agent's origin, the permissions or the warning.
 
 ### Allow more later
