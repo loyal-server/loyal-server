@@ -42,6 +42,11 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 36 | **Undeclared data is refused** in input and output | A secret field in a database row cannot slip out. | 04, 06 |
 | 37 | **No background or scheduled jobs in v1** | They can get a `defineJob` of their own later. | 04 |
 | 38 | **Environment values and secrets are built in phase 04** | `fetch` is of little use without an API key, and no phase had them. | 04, 05 |
+| 39 | **The operator must set the public address** (`PUBLIC_URL`). Without it, the app answers only at `localhost` | Checks of host and origin, and later sign-in, need it. | 05, 07, 10 |
+| 40 | **No TLS in v1.** A reverse proxy handles HTTPS | Certificates and renewal are security-critical work that proxies already do well. | 05, 11 |
+| 41 | **No WebSockets or streamed answers from endpoints in v1** | Output is checked as a whole (decision 36), and a stream would get around that. | 05, 10 |
+| 42 | **Strict browser rules by default.** An app lists what else its pages may load | A script that gets into a page cannot send data elsewhere. | 05 |
+| 43 | **Every endpoint has a rate limit per client**, and a proxy on the same machine is trusted to name the client | Forgetting a setting must not block all visitors together. | 05, 07, 10 |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 

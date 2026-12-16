@@ -48,6 +48,4 @@ Lightning CSS is an alpha release, and Rolldown's Rust interface is made mainly 
 | Do the sandbox and memory limit work inside Docker? | 11 | The sandbox works in Podman; test Docker. The memory limit may have to come from the container |
 | Should endpoints declare which tables they read and write? | 06 | Yes, enforced by the server. Otherwise any exploited endpoint reaches the whole app database |
 | Can apps store uploaded files? | 06 | Yes, through a storage API confined to the data folder |
-| WebSockets or server-sent events in v1? | 05 | No WebSockets; allow streamed responses |
-| Does the server handle TLS itself? | 05 | Run behind a reverse proxy in v1 |
 | Which license? | 11 | MIT or Apache-2.0. TrailBase is OSL-3.0, so do not copy its code |

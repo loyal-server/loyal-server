@@ -1,35 +1,110 @@
 # 05: HTTP server
 
-**Goal:** serve static files and endpoints quickly from one hardened process tree.
+> **Design approved 2026-12-16.**
 
-## Scope
+**Goal:** make the server ready for the open internet, behind a reverse proxy.
 
-- Static files from the embedded bundle: content hashes, cache headers, precompression, range requests, SPA fallback.
-- Routing to endpoints through the isolate pool.
-- The process layout chosen in spike C, with the OS restrictions from spike D.
-- Security defaults: body limits, timeouts, rate limits, CSRF protection, strict security headers.
-- Health and readiness checks, and graceful shutdown.
+## Where we are
 
-## Already built
+Phases 03 and 04 built the worker pool, loading at startup, replacing workers, the queue, static files with cache headers, body limits, limits per endpoint and graceful shutdown.
 
-Phase 03 step 2 built the worker pool, loading at startup, replacing workers, the queue, static files with cache headers, body limits and graceful shutdown. Phase 04 added limits per endpoint. Still missing: precompression, range requests, rate limits, limits on slow or idle connections, security headers beyond `nosniff`, and checks of the `Host` and `Origin` headers.
+Tried with a finished app on 2026-12-16:
 
-## Approach
+| Test | Result now |
+|---|---|
+| Form sent from another website to an endpoint without input | **Accepted.** Harmless today, but with sign-in (phase 07) another site could act for a user |
+| Request for another host name | **Answered** |
+| 200 connections that never finish their request | **All still open after 46 s.** Enough of them stop the server |
+| Part of a file (range request) | The whole file is sent |
+| Compressed files | None are sent |
+| Security headers | Only `nosniff` |
+| Speed of static files | 131,000 requests/s on a Mac, p99 0.6 ms |
 
-- Use an established Rust HTTP stack rather than writing one.
-- Static requests never enter JS.
-- At startup, a locked-down worker with a time limit loads the app and saves it as a V8 snapshot. The server checks its size and gives it to the other workers. If the app fails to load, the server does not start.
-- A worker process that overruns its time limit is killed and replaced by a spare.
-- The server treats every message from a worker as hostile. It keeps track of which user and endpoint each request belongs to, and never takes the worker's word for it.
-- Workers are replaced regularly, since a fresh runtime does not remove an attacker who has escaped V8.
-- When the isolate pool is full, queue briefly and then return 503 rather than growing without limit.
-- Admin routes live on a separate listener bound to localhost by default, so exposing the dashboard is a deliberate choice.
-- Proxy headers are trusted only from configured addresses.
+## Main choices
+
+1. **The server must know its public address.** The operator sets `PUBLIC_URL=https://my-app.example`, as in [flow 7](01-app-flows.md#7-deploy). Without it, the app answers only at `localhost`, which is enough to try it. Requests for any other host name are refused.
+2. **No TLS in v1.** A reverse proxy such as Caddy handles HTTPS. Certificates, renewal and HTTP/2 are a lot of security-critical work that proxies already do well.
+3. **No WebSockets or streamed answers from endpoints in v1.** This changes the earlier suggestion to allow streams. Output is checked as a whole before anything is sent (decision 36), and a stream would get around that. MCP works without streams, since a server may answer with plain JSON. The server itself can still stream, for example the live log in the dashboard.
+4. **Browsers get strict rules by default.** Pages can load scripts and send data only to the app itself, and cannot be shown inside other sites. An app that needs more lists it in `app.config.ts`. Inline scripts in HTML do not run, and `check` points them out.
+5. **Every endpoint has a rate limit for each client address**, 300 calls a minute unless it sets its own.
+6. **A proxy on the same machine is trusted by default** to say who the client is. This loosens the earlier rule that every proxy must be configured. Without it, forgetting the setting would count all visitors as one client and block them together. Proxies on other machines must be listed in `TRUSTED_PROXIES`.
+
+## Details
+
+### Requests from other sites
+
+- For every method except `GET`, a request with an `Origin` must come from `PUBLIC_URL`. Without `Origin`, `Sec-Fetch-Site` must not say that it comes from another site. Programs and agents send neither, and are not affected.
+- `GET` endpoints must not change anything. The docs say so, and `check` cannot verify it.
+- No CORS headers, so other sites cannot read answers. An option for it can come later.
+
+### Headers
+
+- `Content-Security-Policy`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `Strict-Transport-Security` if `PUBLIC_URL` is HTTPS.
+- Inline styles stay allowed, because many frameworks need them.
+- The same headers apply in `dev`, so nothing breaks only after a release.
+
+```ts
+browser: {
+  scripts: ["https://js.payments.example"],
+  connect: ["https://api.maps.example"],
+  images: ["https://images.example"],
+  frames: ["https://js.payments.example"],
+},
+```
+
+### Connections
+
+| Limit | Value |
+|---|---|
+| Time to send the request's headers | 10 s |
+| Time to send the body | 10 s, as now |
+| Idle connection | 60 s |
+| Client that stops reading the answer | 30 s |
+| Open connections | 10,000, or less if the system allows fewer open files |
+
+### Rate limits
+
+- `limits: { perMinute: 20 }` sets it for one endpoint. Short bursts are allowed.
+- Past the limit, the answer is 429 with `Retry-After`, and no worker is used.
+- Counted in memory, so a restart starts again. An IPv6 client counts by its /64 network, since one client has that many addresses.
+- Sign-in gets its own limits in phase 07, and agents get limits per grant in phase 10.
+
+### Static files
+
+- `build` compresses text files with Brotli and gzip, where that makes them smaller. Nothing is compressed while serving.
+- Answers of endpoints are not compressed, because their size could then reveal secrets in them.
+- Range requests work, which Safari needs for video.
+
+### Public environment values
+
+- The server puts values marked `public` into the page as data, not as a script. Front-end code reads them with `import { env } from "script-server/client"`, with types.
+- The page's cache tag covers them, so a restart with new values reaches browsers.
+- Apps cannot declare names that the server uses itself: `PUBLIC_URL`, `TRUSTED_PROXIES`, `DATA_DIR` and `ENVIRONMENT_NAME`.
+
+### Health
+
+- `/_app/health` says whether the process answers, and `/_app/ready` whether a worker can take calls. Neither shows anything else.
+
+## Moved to phase 09
+
+The separate listener for admin pages. There is nothing to serve on it yet.
+
+## Steps
+
+Each ends with something that runs:
+
+1. **Who may ask.** `PUBLIC_URL`, checks of host and origin, security headers, and `browser` in the config.
+2. **Connections.** Time limits and the most that can be open, with tests for slow clients.
+3. **Rate limits** and trusted proxies.
+4. **Static files.** Compression and range requests.
+5. **Public environment values and health.**
+6. **Benchmarks in CI**, with targets from spike C.
 
 ## Done when
 
-- Benchmarks for static files and a simple endpoint are recorded and run in CI to catch regressions. Set targets from spike C.
+- Benchmarks for static files and a simple endpoint are recorded and run in CI to catch regressions.
 - A crashed worker restarts without manual action.
-- Spike D's probes run in CI on Linux x64 and arm64, and all are blocked.
-- Overload, slow clients and oversized bodies are covered by tests.
+- Spike D's probes run in CI on Linux x64 and arm64, and all are blocked. The workflow exists, but has never run: the repository is not on GitHub, and nothing has been tested on Linux x64.
+- Overload, slow clients, oversized bodies and requests from other sites are covered by tests.
+- The example app works behind a real reverse proxy with HTTPS.
 - **Milestone 1:** the example app runs as a single executable.
