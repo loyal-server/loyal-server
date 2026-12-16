@@ -528,6 +528,32 @@ test('signs', async ({ app }) => {
 }
 
 #[test]
+fn check_names_what_browsers_refuse() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    save(
+        &project,
+        "client/index.html",
+        "<!doctype html><html><head><script>a()</script><script src=\"https://cdn.example/a.js\"></script></head><body></body></html>",
+    );
+    let (is_ok, text) = run("check", &project);
+    assert!(is_ok, "{text}");
+    assert!(
+        text.contains("index.html: browsers will not run <script> without src"),
+        "{text}"
+    );
+    assert!(text.contains("add it to browser.scripts"), "{text}");
+    save(
+        &project,
+        "app.config.ts",
+        "import { defineApp } from 'script-server';
+export default defineApp({ name: 'shop', version: '1', browser: { scripts: ['https://cdn.example'], features: ['camera'] } });",
+    );
+    let (is_ok, text) = run("check", &project);
+    assert!(is_ok && !text.contains("browser.scripts"), "{text}");
+}
+
+#[test]
 fn a_project_without_tests_says_so() {
     let folder = shop();
     let project = folder.path().join("shop");

@@ -14,6 +14,7 @@ use axum::http::{Method, Response, StatusCode};
 use serde_json::json;
 use serde_json::value::RawValue;
 
+use crate::address::{Address, Foreign};
 use crate::app::{App, Endpoint};
 use crate::env::Env;
 use crate::fetch::{Fetcher, Outside};
@@ -91,9 +92,11 @@ impl Endpoints {
 /// The two halves of an app. Development replaces them separately.
 #[derive(Clone)]
 pub struct Server {
-    pub endpoints: Arc<Endpoints>,
-    /// Holds the static files.
-    pub site: Arc<Bundle>,
+    endpoints: Arc<Endpoints>,
+    site: Arc<Bundle>,
+    address: Arc<Address>,
+    /// Part of every answer.
+    headers: Arc<HeaderMap>,
 }
 
 /// Comes with a response when a call failed, and says why. It is not part of
@@ -152,15 +155,52 @@ async fn answer(State(server): State<Server>, request: Request) -> Response<Body
 }
 
 impl Server {
+    /// `site` holds the static files.
+    pub fn new(endpoints: Arc<Endpoints>, site: Arc<Bundle>, address: Arc<Address>) -> Self {
+        let headers = endpoints.app.browser.headers(&address).into();
+        Self {
+            endpoints,
+            site,
+            address,
+            headers,
+        }
+    }
+
+    pub fn app(&self) -> &App {
+        &self.endpoints.app
+    }
+
     pub async fn answer(&self, request: Request) -> Response<Body> {
-        let mut response = route(self, request).await;
-        // Browsers must not guess that an answer is a script or page.
-        response.headers_mut().insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
+        let mut response = match self.address.check(&request) {
+            Ok(()) => route(self, request).await,
+            Err(foreign) => refuse(&self.address, foreign),
+        };
+        let headers = self.headers.iter();
+        let headers = headers.map(|(name, value)| (name.clone(), value.clone()));
+        response.headers_mut().extend(headers);
         response
     }
+}
+
+fn refuse(address: &Address, foreign: Foreign) -> Response<Body> {
+    // Programs that try every address on the internet would fill the log.
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    if foreign == Foreign::Host {
+        FIRST.call_once(|| {
+            eprintln!(
+                "refused a request for another host name. The app answers only at {}. A proxy must pass on the Host header. Later ones are not logged",
+                match address {
+                    Address::Local => "localhost, until PUBLIC_URL is set".into(),
+                    Address::Public(url) => url.to_string(),
+                }
+            );
+        });
+    }
+    let (code, message) = match foreign {
+        Foreign::Host => ("wrong_host", "The app does not answer at this address"),
+        Foreign::Site => ("wrong_origin", "Pages of other sites cannot do this"),
+    };
+    error(StatusCode::FORBIDDEN, code, message)
 }
 
 async fn route(server: &Server, request: Request) -> Response<Body> {

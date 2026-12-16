@@ -2,7 +2,9 @@
 //! `work`, the processes that run app code, so its `main` must begin with
 //! [`worker`].
 
+mod address;
 mod app;
+mod browser;
 mod env;
 mod fetch;
 mod http;
@@ -23,6 +25,7 @@ use std::net::SocketAddr;
 use app_bundle::Bundle;
 use tokio::net::TcpListener;
 
+pub use address::{Address, PUBLIC_URL};
 pub use app::{App, Client, Endpoint};
 pub use fetch::{Answer as FetchAnswer, Outside, Question as FetchQuestion};
 pub use http::{Detail, Endpoints, Server, error, serve};

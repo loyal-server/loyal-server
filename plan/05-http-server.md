@@ -35,12 +35,15 @@ Tried with a finished app on 2026-12-16:
 
 - For every method except `GET`, a request with an `Origin` must come from `PUBLIC_URL`. Without `Origin`, `Sec-Fetch-Site` must not say that it comes from another site. Programs and agents send neither, and are not affected.
 - `GET` endpoints must not change anything. The docs say so, and `check` cannot verify it.
+- With `PUBLIC_URL` set, `localhost` is refused too. The proxy must pass on the `Host` header, which nginx does only if told to. The first refused request is logged with this advice.
 - No CORS headers, so other sites cannot read answers. An option for it can come later.
 
 ### Headers
 
 - `Content-Security-Policy`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `Strict-Transport-Security` if `PUBLIC_URL` is HTTPS.
-- Inline styles stay allowed, because many frameworks need them.
+- Inline styles stay allowed, because many frameworks need them. So does WebAssembly, which can do no more than the app's own scripts.
+- An entry is one exact `https://` site, or `wss://` for `connect`. Other lists are `styles`, `fonts`, `media` and `features`, such as `camera`. Features are off unless listed.
+- `check` and `build` name inline scripts and unlisted sites in HTML. They do not see what scripts load later.
 - The same headers apply in `dev`, so nothing breaks only after a release.
 
 ```ts
@@ -93,8 +96,8 @@ The separate listener for admin pages. There is nothing to serve on it yet.
 
 Each ends with something that runs:
 
-1. **Who may ask.** `PUBLIC_URL`, checks of host and origin, security headers, and `browser` in the config.
-2. **Connections.** Time limits and the most that can be open, with tests for slow clients.
+1. **Who may ask.** `PUBLIC_URL`, checks of host and origin, security headers, and `browser` in the config. *Built 2026-12-16. Tested on macOS, also in Chrome, and on Linux arm64. Not tried with a real Vue or Svelte project.*
+2. **Connections.** Time limits and the most that can be open, with tests for slow clients. Also, the server must go on when nobody reads its log any more: printing to a closed log now stops the task that does it, which can be one that runs workers.
 3. **Rate limits** and trusted proxies.
 4. **Static files.** Compression and range requests.
 5. **Public environment values and health.**

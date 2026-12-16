@@ -21,6 +21,34 @@ declare module "script-server" {
      * read them from the file .env.
      */
     env?: Record<Names, Variable>;
+    /**
+     * Other sites that pages can use, such as "https://cdn.example.com". Browsers
+     * refuse everything that is not listed.
+     */
+    browser?: {
+      scripts?: string[];
+      styles?: string[];
+      images?: string[];
+      fonts?: string[];
+      media?: string[];
+      /** Where scripts can send data. */
+      connect?: string[];
+      /** Pages that can be shown inside the app's own. */
+      frames?: string[];
+      /** What pages can ask the user for. */
+      features?: (
+        | "bluetooth"
+        | "camera"
+        | "display-capture"
+        | "geolocation"
+        | "hid"
+        | "microphone"
+        | "midi"
+        | "payment"
+        | "serial"
+        | "usb"
+      )[];
+    };
   }
 
   export type Variable =

@@ -23,6 +23,8 @@ pub struct App {
     pub endpoints: Vec<Endpoint>,
     pub warnings: Vec<String>,
     pub env: BTreeMap<String, Variable>,
+    /// Lists of other sites that pages can use.
+    pub browser: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]

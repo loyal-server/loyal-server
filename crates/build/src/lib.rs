@@ -13,6 +13,8 @@ mod own_client;
 mod server;
 mod styles;
 
+pub use html::{Need, needs};
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};

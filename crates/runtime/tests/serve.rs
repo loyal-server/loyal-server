@@ -91,7 +91,7 @@ impl Server {
         let length = body.len();
         write!(
             stream,
-            "{request} HTTP/1.1\r\nhost: x\r\nconnection: close\r\ncontent-length: {length}\r\n{headers}\r\n{body}"
+            "{request} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: {length}\r\n{headers}\r\n{body}"
         )
         .unwrap();
         let mut answer = String::new();
@@ -693,7 +693,7 @@ fn one_endpoint_cannot_take_every_runtime() {
     let mut stream = TcpStream::connect(&server.address).unwrap();
     write!(
         stream,
-        "POST /api/one HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\n"
+        "POST /api/one HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0\r\n\r\n"
     )
     .unwrap();
     std::thread::sleep(Duration::from_millis(300));
@@ -1034,4 +1034,79 @@ fn crypto_gives_the_right_results() {
     }
     // Each runtime starts from the same snapshot, but not with the same numbers.
     assert_ne!(text(&server, "bytes"), text(&server, "bytes"));
+}
+
+#[test]
+fn answers_only_its_own_address_and_pages() {
+    let mut files = module(
+        "const endpoint = { name: 'a', path: '/api/a', access: 'public', handler() { console.log('ran'); } };
+         export default { config: { name: 'test', version: '1', browser: { scripts: ['https://cdn.example'] } }, endpoints: [['a.js', endpoint]] };",
+    );
+    files.insert("client/index.html".into(), "<p>hi".into());
+    let server = Server::start_with(&files, &[], &[("PUBLIC_URL", "https://a.example")]);
+    let send = |line: &str, headers: &str| {
+        let mut stream = TcpStream::connect(&server.address).unwrap();
+        let end = "content-length: 0\r\nconnection: close\r\n\r\n";
+        write!(stream, "{line} HTTP/1.1\r\n{headers}{end}").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let own = "host: a.example\r\n";
+    for (line, headers, expected) in [
+        ("GET /", own, "200"),
+        ("GET /", "host: localhost\r\n", "403"),
+        ("GET /", "", "403"),
+        ("POST /api/a", "host: evil.example\r\n", "403"),
+        (
+            "POST /api/a",
+            "host: a.example\r\norigin: https://evil.example\r\n",
+            "403",
+        ),
+        (
+            "POST /_app/call/a",
+            "host: a.example\r\norigin: null\r\n",
+            "403",
+        ),
+        (
+            "POST /api/a",
+            "host: a.example\r\nsec-fetch-site: cross-site\r\n",
+            "403",
+        ),
+    ] {
+        let answer = send(line, headers);
+        let status = answer.split(' ').nth(1).unwrap();
+        assert_eq!(status, expected, "{line} {headers}: {answer}");
+        // Every answer has the rules, also refusals.
+        for header in [
+            "content-security-policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.example; ",
+            "x-frame-options: DENY\r\n",
+            "x-content-type-options: nosniff\r\n",
+            "strict-transport-security: max-age=",
+            "permissions-policy: bluetooth=(), camera=(), ",
+        ] {
+            assert!(answer.contains(header), "{header}: {answer}");
+        }
+    }
+    server.expect_log("The app answers only at https://a.example/.");
+    assert!(!server.log.lock().unwrap().contains("ran"));
+    assert!(!server.log.lock().unwrap().contains("evil"));
+    let answer = send(
+        "POST /api/a",
+        "host: a.example\r\norigin: https://a.example\r\n",
+    );
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    let bundle = save(&files);
+    let output = Command::new(RUNTIME)
+        .args(["serve", "--port", "0"])
+        .arg(bundle.path())
+        .env("PUBLIC_URL", "a.example")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && error.contains("PUBLIC_URL must be"),
+        "{error}"
+    );
 }

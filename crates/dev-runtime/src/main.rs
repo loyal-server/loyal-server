@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use app_bundle::Bundle;
-use runtime::{Endpoints, Options, Outside, Result, Server};
+use runtime::{Address, Endpoints, Options, Outside, Result, Server};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
@@ -117,10 +117,11 @@ async fn run(port: &str) -> Result<()> {
                 let site = open(&file)?;
                 shown.send_replace(Shown {
                     version: format!("{version}-{}", site.id()),
-                    server: Some(Server {
-                        endpoints: endpoints.clone(),
-                        site: site.into(),
-                    }),
+                    server: Some(Server::new(
+                        endpoints.clone(),
+                        site.into(),
+                        Address::Local.into(),
+                    )),
                     problem: None,
                 });
                 reply(&Ok(()));

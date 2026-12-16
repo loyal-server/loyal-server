@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::StatusCode;
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CONTENT_TYPE, HOST};
 use runtime::{
-    Answer, Asks, Detail, Endpoints, Failure, Given, Options, Program, QUEUE_TIME, Result, Rules,
-    Server, Terms,
+    Address, Answer, Asks, Detail, Endpoints, Failure, Given, Options, Program, QUEUE_TIME, Result,
+    Rules, Server, Terms,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
@@ -43,11 +43,8 @@ pub async fn run(app: &Path, tests: &Path, env: &HashMap<String, String>) -> Res
     let app = open(app)?;
     let fetches = Fetches::default();
     let endpoints = Endpoints::start(&app, &Options::small(), fetches.outside(), env).await?;
-    let server = Server {
-        endpoints: endpoints.into(),
-        // Holds no front end.
-        site: Arc::new(app),
-    };
+    // The app's own bundle holds no front end.
+    let server = Server::new(endpoints.into(), app.into(), Address::Local.into());
     let answerer = fetches.clone();
     let answer: Answer = Arc::new(move |text| answer(&server, &answerer, &text));
     let rules = |_: &Tests| {
@@ -157,7 +154,7 @@ fn answer(
 }
 
 async fn send(server: &Server, call: Call) -> Value {
-    let endpoints = &server.endpoints.app().endpoints;
+    let endpoints = &server.app().endpoints;
     let Some(endpoint) = endpoints.iter().find(|endpoint| endpoint.name == call.name) else {
         return json!({ "problem": format!("there is no endpoint \"{}\"", call.name) });
     };
@@ -179,6 +176,7 @@ async fn send(server: &Server, call: Call) -> Value {
     let request = Request::builder()
         .method(endpoint.method.as_str())
         .uri(uri)
+        .header(HOST, "localhost")
         .header(CONTENT_TYPE, "application/json")
         .body(body)
         .expect("the path was checked and the query encoded");

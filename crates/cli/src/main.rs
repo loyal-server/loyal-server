@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use app_build::{Files, Mode, Problems};
+use app_build::{Files, Mode, Need, Problems};
 use app_bundle::{ABOUT, About, Bundle};
 use app_executable::Target;
 use clap::{Parser, Subcommand};
@@ -123,11 +123,12 @@ async fn check(project: &Path) -> Result<Checked> {
     let build = async {
         let mut files = app_build::server(project, Mode::Production).await?;
         // Whether the front end has a build of its own is up to the app's config.
-        let (app, declared) = runtime::describe(&files)?;
+        let (mut app, declared) = runtime::describe(&files)?;
         files.extend(match &app.client {
             Some(client) => app_build::own_client(project, &client.command, &client.output)?,
             None => app_build::client(project, Mode::Production).await?,
         });
+        app.warnings.extend(refused_by_browsers(&app, &files));
         if let Some(leak) = env::find_leak(&app, &env::read(project)?, &files) {
             return Err(leak.into());
         }
@@ -148,6 +149,36 @@ async fn check(project: &Path) -> Result<Checked> {
         Err(error) if types.is_empty() || error.is::<Problems>() => Err(error),
         Err(error) => Err(format!("{error}\n\n{types}").into()),
     }
+}
+
+/// What in the app's pages will not work, because of the rules that the server
+/// gives to browsers.
+fn refused_by_browsers(app: &App, files: &Files) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let pages = files.iter().filter_map(|(path, bytes)| {
+        let page = path.strip_prefix("client/")?;
+        let html = page
+            .ends_with(".html")
+            .then(|| std::str::from_utf8(bytes).ok())?;
+        Some((page, app_build::needs(html?).ok()?))
+    });
+    for (page, needs) in pages {
+        for need in needs {
+            let warning = match need {
+                Need::Inline(what) => format!(
+                    "{page}: browsers will not run {what}. Move the code to a file of the front end"
+                ),
+                Need::Site(list, site) if !app.browser[list].contains(&site) => format!(
+                    "{page}: browsers will not load anything from {site}. To allow it, add it to browser.{list} in app.config.ts"
+                ),
+                Need::Site(..) => continue,
+            };
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+    }
+    warnings
 }
 
 async fn test(project: &Path) -> Result<ExitCode> {

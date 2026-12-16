@@ -6,11 +6,11 @@ use std::convert::Infallible;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
-use axum::http::header::{self, HeaderMap};
+use axum::http::header;
 use axum::http::{Response, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use runtime::{Detail, error};
+use runtime::{Address, Detail, error};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -33,26 +33,11 @@ pub async fn serve(listener: TcpListener, watching: Watching) {
     }
 }
 
-/// Any website can point its own domain name at this computer, and would then
-/// count as the same site as the app. It cannot fake this header, though.
-fn is_local(headers: &HeaderMap) -> bool {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|host| host.to_str().ok());
-    let Some(host) = host else {
-        return false;
-    };
-    let name = match host.rsplit_once(':') {
-        Some((name, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => name,
-        _ => host,
-    };
-    let name = name.to_ascii_lowercase();
-    matches!(name.as_str(), "localhost" | "127.0.0.1" | "[::1]") || name.ends_with(".localhost")
-}
-
 async fn answer(State(watching): State<Watching>, mut request: Request) -> Response<Body> {
-    if !is_local(request.headers()) {
-        let message = "In development, the app answers only at localhost";
+    // Any website can point its own domain name at this computer, and would then
+    // count as the same site as the app. It cannot fake the host name, though.
+    if Address::Local.check(&request).is_err() {
+        let message = "In development, the app answers only its own pages at localhost";
         return error(StatusCode::FORBIDDEN, "wrong_host", message);
     }
     match request.uri().path() {
@@ -83,8 +68,17 @@ async fn answer(State(watching): State<Watching>, mut request: Request) -> Respo
     if response.status() != StatusCode::OK || !is_page {
         return response;
     }
+    // With the same rules for browsers as in a finished app.
+    let rules = response.headers().clone();
     let html = body(response).await;
-    page(&String::from_utf8_lossy(&html), &shown.version).into_response()
+    let mut page = page(&String::from_utf8_lossy(&html), &shown.version).into_response();
+    for (name, value) in &rules {
+        page.headers_mut().entry(name).or_insert(value.clone());
+    }
+    for name in [header::ETAG, header::CONTENT_LENGTH] {
+        page.headers_mut().remove(name);
+    }
+    page
 }
 
 /// It is in memory already, so this cannot fail or wait.
@@ -125,41 +119,4 @@ fn page(html: &str, version: &str) -> impl IntoResponse {
     ];
     // Browsers accept a script after the end of the page.
     (headers, format!("{html}{script}\n"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_local_names_are_answered() {
-        let check = |host: &str| {
-            let mut headers = HeaderMap::new();
-            headers.insert(header::HOST, host.parse().unwrap());
-            is_local(&headers)
-        };
-        for host in [
-            "localhost",
-            "LOCALHOST:3000",
-            "127.0.0.1:3000",
-            "[::1]:3000",
-            "[::1]",
-            "shop.localhost:3000",
-        ] {
-            assert!(check(host), "{host}");
-        }
-        for host in [
-            "",
-            "evil.example",
-            "evil.example:3000",
-            "localhost.evil.example",
-            "evil-localhost",
-            "127.0.0.1.evil.example:3000",
-            "localhost:evil",
-            "192.168.1.5:3000",
-        ] {
-            assert!(!check(host), "{host}");
-        }
-        assert!(!is_local(&HeaderMap::new()));
-    }
 }

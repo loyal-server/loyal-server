@@ -85,7 +85,7 @@ impl Server {
         let body = r#"{"sku":"A1","quantity":3}"#;
         write!(
             stream,
-            "POST /api/orders HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\
+            "POST /api/orders HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\
              content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
             body.len()
         )

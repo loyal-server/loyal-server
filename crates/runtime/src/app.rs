@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Result;
+use crate::browser::Browser;
 use crate::env::Variable;
 use crate::fetch::Allowed;
 use crate::pool::Terms;
@@ -29,6 +30,7 @@ pub struct App {
     pub fetch: Fetch,
     /// Values from the environment, by name.
     pub env: BTreeMap<String, Variable>,
+    pub browser: Browser,
     pub endpoints: Vec<Endpoint>,
     /// What may be wrong, but is allowed.
     pub warnings: Vec<String>,
@@ -222,7 +224,17 @@ const OWN_ERRORS: &[&str] = &[
     "time_limit",
     "too_large",
     "too_slow",
+    "wrong_host",
     "wrong_method",
+    "wrong_origin",
+];
+
+/// Environment values that set up the server, now or in later versions.
+const OWN_ENV: &[&str] = &[
+    "DATA_DIR",
+    "ENVIRONMENT_NAME",
+    "PUBLIC_URL",
+    "TRUSTED_PROXIES",
 ];
 
 /// Long enough for a sentence or two.
@@ -321,11 +333,32 @@ impl Problems {
                 let rule = "the name must be uppercase, such as \"PAYMENTS_KEY\"";
                 self.add(file, format!("env.{name}: {rule}"));
             }
+            if OWN_ENV.contains(&name.as_str()) {
+                self.add(
+                    file,
+                    format!("env.{name}: the server uses this name itself"),
+                );
+            }
             if variable.secret && variable.public {
                 self.add(file, format!("env.{name}: a secret cannot be public"));
             }
         }
         env
+    }
+
+    fn browser(&mut self, file: &str, value: Option<&Value>) -> Browser {
+        let Some(value) = value else {
+            return Browser::default();
+        };
+        let Ok(browser) = Browser::deserialize(value) else {
+            let rule = "{ scripts: [\"https://cdn.example.com\"], connect: [...] }";
+            self.add(file, format!("\"browser\" must be like {rule}. It can have scripts, styles, images, fonts, media, connect, frames and features"));
+            return Browser::default();
+        };
+        for problem in browser.problems() {
+            self.add(file, problem);
+        }
+        browser
     }
 
     fn errors(&mut self, file: &str, value: Option<&Value>) -> BTreeMap<String, DeclaredError> {
@@ -466,7 +499,7 @@ impl App {
         for field in fields.keys() {
             if !matches!(
                 field.as_str(),
-                "name" | "version" | "client" | "scopes" | "fetch" | "env"
+                "name" | "version" | "client" | "scopes" | "fetch" | "env" | "browser"
             ) {
                 problems.add(config, format!("\"{field}\" is not supported yet"));
             }
@@ -482,6 +515,7 @@ impl App {
 
         let fetch = problems.fetch(config, fields.get("fetch"));
         let env = problems.env(config, fields.get("env"));
+        let browser = problems.browser(config, fields.get("browser"));
 
         let (mut endpoints, mut warnings) = (Vec::new(), Vec::new());
         let (mut names, mut routes) = (HashMap::new(), HashMap::new());
@@ -599,6 +633,7 @@ impl App {
                 scopes,
                 fetch,
                 env,
+                browser,
                 endpoints,
                 warnings,
             })
@@ -879,6 +914,7 @@ mod tests {
                 json!({ "A": { "secret": true, "public": true } }),
                 "cannot be public",
             ),
+            (json!({ "PUBLIC_URL": {} }), "the server uses this name"),
             (json!({ "a": {} }), "must be uppercase"),
             (json!({ "A=B": {} }), "must be uppercase"),
             (json!({ "__proto__x": {} }), "must be uppercase"),

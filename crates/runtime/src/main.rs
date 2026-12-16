@@ -1,13 +1,14 @@
 //! The program that apps ship in.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use app_bundle::{ABOUT, About, Bundle};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use runtime::{Endpoints, Options, Outside, Result, Server};
+use runtime::{Address, Endpoints, Options, Outside, PUBLIC_URL, Result, Server};
 
 /// Lets the CLI read our version and system from the file.
 #[used]
@@ -131,15 +132,28 @@ async fn describe(bundle: Bundle) -> Result<()> {
 }
 
 async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<()> {
+    let public = match std::env::var(PUBLIC_URL) {
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{PUBLIC_URL} is not valid text")),
+        value => Address::parse(value.ok().as_deref()),
+    }?;
     let endpoints =
         Endpoints::start(&bundle, &options, Outside::network(), &HashMap::new()).await?;
     let title = format!("{} {}", endpoints.app().name, endpoints.app().version);
-    let server = Server {
-        endpoints: endpoints.into(),
-        site: bundle.into(),
+    let (at, hint) = match &public {
+        Address::Local => (
+            String::new(),
+            format!(
+                "\nOnly this computer can use the app. For others, set {PUBLIC_URL}, such as https://my-app.example"
+            ),
+        ),
+        Address::Public(url) => (format!("  {url} at"), String::new()),
     };
+    let server = Server::new(endpoints.into(), bundle.into(), public.into());
     let listener = runtime::listen(address).await?;
     let address = listener.local_addr().map_err(|error| error.to_string())?;
-    println!("{title}  http://{address}");
+    // A script may read only the first line and go. `println!` would then end this
+    // program.
+    let text = format!("{title}{at}  http://{address}{hint}\n");
+    let _ = std::io::stdout().write_all(text.as_bytes());
     runtime::serve(listener, server).await
 }
