@@ -36,7 +36,14 @@
     for (let i = 0; i < values.length; i++) line += (i === 0 ? "" : " ") + format(values[i]);
     op_log(line);
   });
+  // The token of the open transaction. All other writes wait for it, so it must
+  // not wait for anything else.
+  let open = null;
+  const checkNotOpen = (name) => {
+    if (open !== null) throw new Error(`${name} cannot be used during a transaction. Use only what its function gets, and await the transaction before anything else`);
+  };
   const sleep = freeze(async (ms) => {
+    checkNotOpen("sleep");
     await op_sleep(ms >>> 0);
   });
   // Asks the server for something. Only for calls that the server allows it for.
@@ -169,6 +176,7 @@
   const fetchWith = (isAllowed) =>
     freeze(async (url, options) => {
       if (!isAllowed) throw new Error('fetch can reach nothing: app.config.ts has no hosts in "fetch.allow"');
+      checkNotOpen("fetch");
       const { method = "GET", headers = {}, body, ...other } = options ?? {};
       // Ignoring `redirect` or `signal`, for example, would be a surprise.
       const unknown = keys(other);
@@ -225,12 +233,12 @@
     }
     return rows;
   };
-  const databaseWith = (isAllowed) => {
+  // `send` gets a list of queries, and `from` is the function that was called.
+  const queriesWith = (send) => {
     const ask = async (queries, from) => {
-      if (!isAllowed) throw new Error('this endpoint has no "db". Declare the tables it uses, such as db: { read: ["products"] }');
       const at = {};
       captureStackTrace(at, from);
-      const answer = await request({ db: queries });
+      const answer = await send(queries);
       if (answer.error !== undefined) throw new DatabaseError(answer.error, at);
       return answer.results;
     };
@@ -245,7 +253,78 @@
       for (let i = 0; i < answers.length; i++) results[i] = toRows(answers[i]);
       return results;
     };
-    return freeze({ all: freeze(all), first: freeze(first), run: freeze(run), batch: freeze(batch) });
+    return { all: freeze(all), first: freeze(first), run: freeze(run), batch: freeze(batch) };
+  };
+  // Sends what it gets one after another, in the order of the calls.
+  const inOrder = () => {
+    let last;
+    const after = async (previous, question) => {
+      try {
+        await previous;
+      } catch {
+        // Whoever asked gets it.
+      }
+      return await request(question);
+    };
+    return (question) => (last = after(last, question));
+  };
+  const transaction = async (run) => {
+    checkNotOpen("another transaction");
+    if (typeof run !== "function") throw new TypeError("a transaction needs a function, such as async (tx) => { await tx.run(...); }");
+    const at = {};
+    captureStackTrace(at, transaction);
+    const token = {}, send = inOrder();
+    let hasBegun = false, isOver = false, waiting = 0;
+    const checkIsOpen = () => {
+      if (isOver || open !== token) throw new Error("the transaction is over. Await everything inside it");
+    };
+    const queries = queriesWith(async (queries) => {
+      checkIsOpen();
+      const question = hasBegun ? { step: queries } : { begin: queries };
+      hasBegun = true;
+      waiting++;
+      try {
+        return await send({ db: question });
+      } finally {
+        waiting--;
+      }
+    });
+    open = token;
+    try {
+      const result = await run(freeze(queries));
+      checkIsOpen();
+      if (waiting > 0) throw new Error("the transaction was undone, because its function did not await all queries");
+      isOver = true;
+      if (hasBegun) {
+        const answer = await send({ db: { commit: null } });
+        if (answer.error !== undefined) throw new DatabaseError(answer.error, at);
+      }
+      return result;
+    } catch (error) {
+      if (hasBegun && !isOver && open === token) {
+        isOver = true;
+        try {
+          await send({ db: { undo: null } });
+        } catch {
+          // The first error says more, and the server undoes it anyway.
+        }
+      }
+      throw error;
+    } finally {
+      // It is someone else's if this was left behind by an earlier call.
+      if (open === token) open = null;
+    }
+  };
+  const databaseWith = (isAllowed) => {
+    const check = () => {
+      if (!isAllowed) throw new Error('this endpoint has no "db". Declare the tables it uses, such as db: { read: ["products"] }');
+    };
+    const queries = queriesWith(async (queries) => {
+      check();
+      checkNotOpen("db");
+      return await request({ db: { run: queries } });
+    });
+    return freeze({ ...queries, transaction: freeze(isAllowed ? transaction : async () => check()) });
   };
   const noDatabase = databaseWith(false), database = databaseWith(true);
 
@@ -394,6 +473,8 @@
   };
 
   const invoke = async (app, index, inputJson, allow, envJson) => {
+    // An earlier call can have left one that never ends.
+    open = null;
     const endpoint = app.endpoints[index][1];
     const error = freeze((code) => {
       const { errors } = endpoint;

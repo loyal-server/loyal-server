@@ -140,13 +140,25 @@ Each ends with something that runs:
    - Until step 5 there is no snapshot before a migration.
    - `check` does not yet compare with `main` in git, as [flow 5](01-app-flows.md#5-git) has it. The database itself refuses changed and late migrations.
 2. **Queries in endpoints**, with rights for each table and limits. *Built 2026-12-16. Tested on macOS and Linux arm64.*
-   - `all`, `first`, `run` and `batch` work. `transaction` follows in step 3.
+   - `all`, `first`, `run` and `batch` work.
    - `check`, `build` and the server's start fail if an endpoint names a table that no migration makes.
    - SQLite reports the names that a query gives to parts of itself as if they were tables. Such a name is allowed only if nothing in the database or in SQLite has it.
    - A failed query throws a `DatabaseError`, whose `code` says if it broke a rule of the table, such as `unique`.
    - The slow queries of one endpoint can take at most half of the reading connections.
-   - Every write still waits for the disk alone: 250/s on a Mac and 6,900/s in the VM with 64 clients. Reads: 47,000/s and 37,000/s, with `reuse`.
-3. **Transactions**, and writes that share a commit.
+3. **Transactions**, and writes that share a commit. *Built 2026-12-16. Tested on macOS and Linux arm64.*
+   - Writes that wait at the same time share one commit, and are answered after it. If one fails, the others do not notice. One that takes longer than 50 ms gets a commit of its own.
+   - Endpoints take turns, so one with many writes mostly holds up itself.
+   - A transaction has a commit of its own, so it is much slower than `run` or `batch`. Use it only for writes that depend on what was read.
+   - It needs a table in `db.write`. `batch` reads several things from one state without it.
+   - `db` itself also fails inside a transaction, since it would not see the changes. A query that nobody awaited undoes the transaction.
+   - A test kills the server during writes three times. Nothing that was answered is lost, and no transaction is there by half. A real power cut is not tested.
+   - With 64 clients and `reuse`, per second:
+
+     | | Mac | Linux VM |
+     |---|---|---|
+     | Read a row | 56,000 | 45,000 |
+     | Write a row (before: 220 and 6,900) | 7,200 | 40,000 |
+     | Transaction with a read and a write | 195 | 2,800 |
 4. **Seed data and tests** with fresh databases.
 5. **Snapshots**, restoring them, and the rules for going back to an older version.
 6. **Settings and feature gates.**

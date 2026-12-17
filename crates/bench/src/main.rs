@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use app_bundle::SERVER;
+use app_bundle::{MIGRATIONS, SERVER};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -35,6 +35,22 @@ const APP: &str = "const limits = { perMinute: 10_000_000 };
       handler: ({ input }) => ({ total: input.quantity * 250 }),
     }];
     export default { config: { name: 'bench', version: '1' }, endpoints: [endpoint('fresh', false), endpoint('reused', true)] };";
+
+/// Apart from the other one, because older runtimes cannot load it.
+const DATA_APP: &str = "const sql = (text, values = []) => ({ [Symbol.for('script-server.sql')]: { text, values } });
+    const endpoint = (name, handler) => [name + '.js', {
+      name, path: '/api/' + name, access: 'public', limits: { perMinute: 10_000_000 }, output: { type: 'object', properties: {}, additionalProperties: false }, reuse: true,
+      db: { read: ['a'], write: ['a'] },
+      handler: async ({ db }) => { await handler(db); return {}; },
+    }];
+    const insert = () => sql('INSERT INTO a (b) VALUES (?)', ['x']);
+    export default { config: { name: 'bench', version: '1' }, endpoints: [
+      endpoint('read', (db) => db.first(sql('SELECT b FROM a WHERE id = ?', [1]))),
+      endpoint('write', (db) => db.run(insert())),
+      endpoint('transaction', (db) => db.transaction(async (tx) => { await tx.first(sql('SELECT b FROM a WHERE id = 1')); await tx.run(insert()); })),
+    ] };";
+const TABLE: &str =
+    "CREATE TABLE a (id INTEGER PRIMARY KEY, b TEXT) STRICT; INSERT INTO a (b) VALUES ('x');";
 
 struct Test {
     name: &'static str,
@@ -70,9 +86,31 @@ const TESTS: &[Test] = &[
     },
 ];
 
+const DATA_TESTS: &[Test] = &[
+    Test {
+        name: "read a row",
+        request: "POST /api/read",
+        body: "",
+        clients: 64,
+    },
+    Test {
+        name: "write a row",
+        request: "POST /api/write",
+        body: "",
+        clients: 64,
+    },
+    Test {
+        name: "transaction",
+        request: "POST /api/transaction",
+        body: "",
+        clients: 64,
+    },
+];
+
 struct Server {
     child: Child,
     address: String,
+    _data: tempfile::TempDir,
 }
 
 impl Drop for Server {
@@ -84,10 +122,14 @@ impl Drop for Server {
 
 impl Server {
     fn start(runtime: &str, bundle: &std::path::Path) -> Result<Self> {
+        let data = tempfile::TempDir::new()?;
+        let log = data.path().join("log");
         let mut child = Command::new(runtime)
             .args(["serve", "--port", "0"])
             .arg(bundle)
+            .env("DATA_DIR", data.path())
             .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(&log)?)
             .spawn()
             .map_err(|error| format!("{runtime}: {error}"))?;
         let mut line = String::new();
@@ -98,8 +140,12 @@ impl Server {
         let server = Self {
             child,
             address: address.clone().unwrap_or_default(),
+            _data: data,
         };
-        address.ok_or_else(|| format!("{runtime} did not start"))?;
+        address.ok_or_else(|| {
+            let log = std::fs::read_to_string(log).unwrap_or_default();
+            format!("{runtime} did not start: {log}")
+        })?;
         Ok(server)
     }
 }
@@ -221,32 +267,51 @@ async fn main() -> Result<ExitCode> {
         return Err("usage: bench new-runtime [old-runtime]".into());
     }
     let page = "<!doctype html><title>Bench</title><p>A page of the usual size.".repeat(20);
-    let files = [
-        (SERVER.to_string(), APP.into()),
-        ("client/index.html".to_string(), page.into()),
-    ];
-    let bundle = tempfile::NamedTempFile::new()?;
-    std::fs::write(bundle.path(), app_bundle::pack(&files.into())?)?;
+    let save = |files: [(String, Vec<u8>); 2]| -> Result<_> {
+        let bundle = tempfile::NamedTempFile::new()?;
+        std::fs::write(bundle.path(), app_bundle::pack(&files.into())?)?;
+        Ok(bundle)
+    };
+    let plain = save([
+        (SERVER.into(), APP.into()),
+        ("client/index.html".into(), page.into()),
+    ])?;
+    let with_data = save([
+        (SERVER.into(), DATA_APP.into()),
+        (format!("{MIGRATIONS}20260101000000_a.sql"), TABLE.into()),
+    ])?;
+    let tests = (TESTS.iter().map(|test| (test, &plain)))
+        .chain(DATA_TESTS.iter().map(|test| (test, &with_data)));
 
     println!(
         "{:<21} {:>11} {:>11} {:>11}",
         "", "requests", "half below", "99% below"
     );
     let mut problems = Vec::new();
-    for test in TESTS {
+    for (test, bundle) in tests {
         let mut rounds = vec![Vec::new(); runtimes.len()];
         for round in 0..ROUNDS {
             // Whoever comes first may have an advantage.
             let mut order: Vec<usize> = (0..runtimes.len()).collect();
             order.rotate_left(round % runtimes.len());
             for index in order {
-                let server = Server::start(&runtimes[index], bundle.path())?;
-                rounds[index].push(measure(&server, test).await?);
+                let attempt = async {
+                    let server = Server::start(&runtimes[index], bundle.path())?;
+                    measure(&server, test).await
+                };
+                match attempt.await {
+                    Ok(measured) => rounds[index].push(measured),
+                    // It can be from before this was possible.
+                    Err(_) if index == 1 => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
         let new = summary(&rounds[0]);
         show(test.name, "new", new);
-        if let Some(old) = rounds.get(1) {
+        if let Some([]) = rounds.get(1).map(Vec::as_slice) {
+            println!("{:<16} old  cannot do this", "");
+        } else if let Some(old) = rounds.get(1) {
             let old = summary(old);
             show("", "old", old);
             if let Some(problem) = verdict(new, old) {

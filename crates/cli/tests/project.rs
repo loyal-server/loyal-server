@@ -674,6 +674,11 @@ export default defineEndpoint({{ name: 'greet', path: '/greet', access: 'public'
       const count: number = await db.run(sql.text('SELECT ?', [true]));
       const [a, b] = await db.batch<[{ x: 1 }, { y: 2 }]>([sql`SELECT 1 AS x`, sql`SELECT 2 AS y`]);
       const both: [1 | undefined, 2 | undefined] = [a[0]?.x, b[0]?.y];
+      const n: number = await db.transaction(async (tx) => {
+        const row = await tx.first<{ n: number }>(sql`SELECT 1 AS n`);
+        await tx.batch([sql`SELECT 1`]);
+        return row!.n;
+      });
       const loose = (await db.all(sql`SELECT * FROM a`))[0]!.data;
       if (loose instanceof Uint8Array) loose.toHex();
       const code = ({} as DatabaseError).code === 'unique';";

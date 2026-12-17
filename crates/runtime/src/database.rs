@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use app_data::{Database, Folder, Problem, Query};
+use serde::Deserialize;
 use serde_json::json;
 use serde_json::value::{RawValue, to_raw_value};
 use tokio::sync::Semaphore;
@@ -24,6 +25,20 @@ pub struct Queries {
     /// `None` if no endpoint uses it.
     database: Option<Database>,
     room: Arc<Semaphore>,
+}
+
+/// What a worker asks of the database.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Question {
+    /// Needs no transaction.
+    Run(Vec<Query>),
+    /// Opens a transaction with its first queries. Not the same as `Step`, because
+    /// after a transaction has run out of time, the rest must not happen alone.
+    Begin(Vec<Query>),
+    Step(Vec<Query>),
+    Commit(()),
+    Undo(()),
 }
 
 fn failed(problem: &Problem) -> Box<RawValue> {
@@ -57,19 +72,13 @@ impl Queries {
 
     /// Gives `{ results: [...] }` or `{ error: { code, message } }`. `size` is that
     /// of the question.
-    pub async fn answer(&self, caller: Caller, queries: Vec<Query>, size: usize) -> Given {
+    pub async fn answer(&self, caller: Caller, question: Question, size: usize) -> Given {
         let busy = || refusal("the server is busy with too much other data");
         let mut room = Room::new(&self.room);
         if !room.take(size) {
             return busy();
         }
-        if queries.len() > MAX_QUERIES {
-            return refusal(&format!("a batch can have at most {MAX_QUERIES} queries"));
-        }
-        let Some(database) = &self.database else {
-            return refusal("this app has no database");
-        };
-        match database.run(caller.handler, queries, caller.until).await {
+        match self.ask(&caller, question).await {
             Ok(results) => {
                 if !room.take(results.len()) {
                     return busy();
@@ -90,5 +99,48 @@ impl Queries {
                 }
             }
         }
+    }
+
+    async fn ask(
+        &self,
+        caller: &Caller,
+        question: Question,
+    ) -> std::result::Result<String, Problem> {
+        if let Question::Run(queries) | Question::Begin(queries) | Question::Step(queries) =
+            &question
+            && queries.len() > MAX_QUERIES
+        {
+            let problem = format!("a batch can have at most {MAX_QUERIES} queries");
+            return Err(Problem::new(problem));
+        }
+        let Some(database) = &self.database else {
+            return Err(Problem::new("this app has no database"));
+        };
+        if let Question::Run(queries) = question {
+            return database.run(caller.handler, queries, caller.until).await;
+        }
+        let none = || Problem::new("there is no transaction");
+        let mut transaction = caller.transaction.lock().await;
+        let queries = match question {
+            Question::Undo(()) => {
+                *transaction = None;
+                return Ok("[]".into());
+            }
+            Question::Commit(()) => {
+                let transaction = transaction.take().ok_or_else(none)?;
+                transaction.commit().await?;
+                return Ok("[]".into());
+            }
+            Question::Begin(queries) => {
+                if transaction.is_some() {
+                    return Err(Problem::new("a transaction is already open"));
+                }
+                *transaction = Some(database.begin(caller.handler, caller.until).await?);
+                queries
+            }
+            Question::Run(queries) | Question::Step(queries) => queries,
+        };
+        let transaction = transaction.as_ref().ok_or_else(none)?;
+        transaction.run(queries).await
     }
 }

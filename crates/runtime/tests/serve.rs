@@ -1738,3 +1738,199 @@ fn endpoints_use_the_database() {
     let expected = "endpoints/a.ts: db.read: no migration makes a table called \"b\"";
     assert!(!is_ok && text.contains(expected), "{text}");
 }
+
+#[test]
+fn transactions_are_done_or_undone() {
+    let write = "db: { write: ['counter', 'a'] },";
+    let reused = "reuse: true, db: { write: ['counter'] },";
+    let files = app_with_data(&[
+        (
+            "count",
+            write,
+            "    return await db.transaction(async (tx) => {
+      const { n } = await tx.first(sql`SELECT n FROM counter`);
+      const next = n + 1.5;
+      await tx.run(sql`UPDATE counter SET n = ${next - 0.5}`);
+      return String(n + 1);
+    });",
+        ),
+        (
+            "read",
+            write,
+            "return String((await db.first(sql`SELECT n FROM counter`)).n);",
+        ),
+        (
+            "reads",
+            "db: { read: ['counter'] },",
+            "await db.transaction((tx) => tx.all(sql`SELECT 1`)); return '';",
+        ),
+        (
+            "none",
+            "",
+            "await db.transaction(async () => {}); return '';",
+        ),
+        (
+            "wrong",
+            write,
+            r#"    const add = sql`UPDATE counter SET n = n + 1000`;
+    const text = async (run) => { try { return String(await run()); } catch (error) { return `${error.name}: ${error.message}`; } };
+    let late;
+    const results = [
+      await text(() => db.transaction(async (tx) => { await tx.run(add); throw new Error("mine"); })),
+      await text(() => db.transaction(async (tx) => { await tx.run(add); await db.run(add); })),
+      await text(() => db.transaction(async (tx) => { await tx.run(add); await db.transaction(async () => {}); })),
+      await text(() => db.transaction(async (tx) => { await tx.run(add); tx.run(add); })),
+      await text(() => db.transaction(async (tx) => { await tx.run(add); await tx.run(sql`UPDATE secrets SET secret = ''`); })),
+      await text(() => db.transaction(async (tx) => { late = tx; })),
+      await text(() => late.run(add)),
+      await text(() => db.transaction()),
+      await text(() => db.transaction(async (tx) => { await tx.run(add); for (const end = Date.now() + 1100; Date.now() < end;); await tx.run(add); })),
+      // A failed step is undone alone.
+      await text(() => db.transaction(async (tx) => {
+        await Promise.all([tx.run(sql`INSERT INTO a (name) VALUES ('x')`), tx.run(sql`UPDATE a SET name = 'y'`)]);
+        const failed = await text(() => tx.batch([sql`DELETE FROM a`, sql`SELECT missing`]));
+        return failed.slice(0, 13) + (await tx.first(sql`SELECT name FROM a`)).name;
+      })),
+    ];
+    return JSON.stringify(results);"#,
+        ),
+        // Leaves one open, with a runtime that the next call gets too.
+        (
+            "leaves",
+            reused,
+            "db.transaction(async () => { await new Promise(() => {}); }); return '';",
+        ),
+        (
+            "abandons",
+            write,
+            "db.transaction(async (tx) => { await tx.run(sql`UPDATE counter SET n = 5000`); await new Promise(() => {}); }); await db.all(sql`SELECT 1`).catch(() => {}); while (Math.random() >= 0) await null; return '';",
+        ),
+    ]);
+    let data = TempDir::new().unwrap();
+    let path = data.path().to_str().unwrap();
+    let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
+    let text = |name: &str| {
+        let answer = server.call(name, "{}");
+        let text = serde_json::from_str::<String>(&answer.body);
+        text.unwrap_or_else(|_| panic!("{}\n{}", answer.body, server.log.lock().unwrap()))
+    };
+    let wrong: Vec<String> = serde_json::from_str(&text("wrong")).unwrap();
+    for (text, expected) in wrong.iter().zip([
+        "Error: mine",
+        "Error: db cannot be used during a transaction",
+        "Error: another transaction cannot be used",
+        "Error: the transaction was undone, because",
+        "DatabaseError: this endpoint cannot",
+        "undefined",
+        "Error: the transaction is over",
+        "TypeError: a transaction needs a function",
+        "DatabaseError: the transaction is over, and has changed nothing",
+        "DatabaseErrory",
+    ]) {
+        assert!(text.starts_with(expected), "{expected}: {text}");
+    }
+    assert_eq!(wrong.len(), 10);
+    assert_eq!(text("read"), "0");
+    assert_eq!(server.call("none", "{}").status, 500);
+    server.expect_log("this endpoint has no \"db\"");
+    assert_eq!(server.call("reads", "{}").status, 500);
+    server.expect_log("has nothing under \"db.write\"");
+    for _ in 0..5 {
+        assert_eq!(text("leaves"), "");
+    }
+    assert_eq!(server.call("abandons", "{}").status, 504);
+    assert_eq!(text("read"), "0");
+
+    // None of them writes over what another has read.
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| (0..25).for_each(|_| drop(text("count"))));
+        }
+    });
+    assert_eq!(text("read"), "200");
+}
+
+/// Whether the call went well, if the server can be gone at any moment.
+fn is_answered(address: &str, name: &str, id: &str) -> bool {
+    let body = format!(r#"{{"name":"{id}"}}"#);
+    let length = body.len();
+    let ask = || -> std::io::Result<String> {
+        let mut stream = TcpStream::connect(address)?;
+        write!(
+            stream,
+            "POST /api/{name} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {length}\r\n\r\n{body}"
+        )?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer)?;
+        Ok(answer)
+    };
+    let answer = ask().unwrap_or_default();
+    assert!(answer.is_empty() || answer.contains(" 200 "), "{answer}");
+    answer.ends_with("\"\"")
+}
+
+/// What was answered must be there, and nothing must be there by half.
+#[test]
+fn a_server_killed_during_writes_loses_nothing_it_has_answered() {
+    let write = "db: { write: ['a', 'counter'] },";
+    let files = app_with_data(&[
+        (
+            "one",
+            write,
+            "await db.run(sql`INSERT INTO a (name) VALUES (${input.name})`); return '';",
+        ),
+        (
+            "two",
+            write,
+            "await db.transaction(async (tx) => {
+      await tx.run(sql`INSERT INTO a (name) VALUES (${input.name})`);
+      await tx.run(sql`INSERT INTO a (name) VALUES (${input.name + '+'})`);
+    }); return '';",
+        ),
+        (
+            "all",
+            "db: { read: ['a'] },",
+            "return JSON.stringify((await db.all(sql`SELECT name FROM a`)).map((row) => row.name));",
+        ),
+    ]);
+    let data = TempDir::new().unwrap();
+    let path = data.path().to_str().unwrap();
+    for round in 0..3 {
+        let mut server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
+        let answered = std::sync::Mutex::new(Vec::new());
+        let address = server.address.clone();
+        std::thread::scope(|scope| {
+            for client in 0..16 {
+                let (answered, address) = (&answered, &address);
+                scope.spawn(move || {
+                    let name = if client % 2 == 0 { "one" } else { "two" };
+                    for number in 0.. {
+                        let id = format!("{name}-{round}-{client}-{number}");
+                        if !is_answered(address, name, &id) {
+                            return;
+                        }
+                        answered.lock().unwrap().push(id);
+                    }
+                });
+            }
+            std::thread::sleep(Duration::from_millis(700 + round * 130));
+            server.child.kill().unwrap();
+        });
+        let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
+        let body = server.call("all", "{}").body;
+        let names: String = serde_json::from_str(&body).unwrap();
+        let names: std::collections::HashSet<String> = serde_json::from_str(&names).unwrap();
+        let answered = answered.into_inner().unwrap();
+        assert!(answered.len() > 20, "{}", answered.len());
+        for id in &answered {
+            assert!(names.contains(id), "{id} is lost");
+        }
+        for id in names.iter().filter(|id| id.starts_with("two")) {
+            let other = match id.strip_suffix('+') {
+                Some(id) => id.to_string(),
+                None => format!("{id}+"),
+            };
+            assert!(names.contains(&other), "{id} is there by half");
+        }
+    }
+}

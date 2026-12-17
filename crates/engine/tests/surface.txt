@@ -26,6 +26,7 @@ context.db.all
 context.db.batch
 context.db.first
 context.db.run
+context.db.transaction
 context.env
 context.error
 context.fetch

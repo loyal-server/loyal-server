@@ -422,6 +422,177 @@ async fn slow_queries_end_and_leave_space_for_others() {
     );
 }
 
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
+async fn count(database: &Database) -> u64 {
+    let sql = "SELECT count(*) n FROM orders";
+    let results = run(database, WRITES, &[sql]).await.unwrap();
+    results[0]["rows"][0]["n"].as_u64().unwrap()
+}
+
+const ORDER: &str = "INSERT INTO orders (product, quantity) VALUES (1, 1)";
+
+/// Writes that take a while, fail, or only fail at the commit must not change what
+/// happens to others that share it.
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_that_share_a_commit_do_not_notice_each_other() {
+    let (database, _folder) = open();
+    let transaction = database.begin(WRITES, soon()).await.unwrap();
+    // All of these wait for the transaction, so they end up in one group.
+    let counted = "SELECT count(*) c FROM (WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 3000000) SELECT i FROM n)";
+    let slow = format!(
+        "INSERT INTO orders (product, quantity) {}",
+        counted.replace("count(*) c", "1, count(*)")
+    );
+    let wrong = "INSERT INTO orders (product, quantity) VALUES (1, 0)";
+    let endless = format!("INSERT INTO orders (product, quantity) SELECT 1, c FROM ({ENDLESS})");
+    let late = async {
+        let until = Instant::now() + Duration::from_millis(1500);
+        database
+            .run(WRITES, vec![query(&endless, json!([]))], until)
+            .await
+    };
+    let half = [ORDER, "SELECT missing"];
+    let (wrongs, slows, reads) = ([wrong], [slow.as_str()], [ORDER, counted]);
+    let (_, a, b, c, d, e, f, g, h) = tokio::join!(
+        async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(transaction);
+        },
+        run(&database, WRITES, &[ORDER]),
+        run(&database, WRITES, &wrongs),
+        run(&database, WRITES, &slows),
+        run(&database, ALL, &[ORDER, ORDER]),
+        run(&database, ALL, &half),
+        late,
+        // Runs on the writer too, where it must also get its full time.
+        run(&database, WRITES, &reads),
+        run(&database, ALL, &[ORDER]),
+    );
+    for result in [&a, &c, &d, &g, &h] {
+        assert!(result.is_ok(), "{result:?}");
+    }
+    assert_eq!(b.unwrap_err().code, "check");
+    assert!(e.unwrap_err().message.contains("no such column"));
+    assert!(f.unwrap_err().message.contains("took longer"));
+    assert_eq!(count(&database).await, 1 + 6);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_that_fails_only_fails_whose_fault_it_is() {
+    let folder = TempDir::new().unwrap();
+    let data = Folder::new(folder.path());
+    let tables = "CREATE TABLE a (id INTEGER PRIMARY KEY) STRICT;
+        CREATE TABLE b (a INTEGER REFERENCES a DEFERRABLE INITIALLY DEFERRED) STRICT;";
+    let migration = Migration::parse("20260101000000_a.sql", tables.as_bytes()).unwrap();
+    data.migrate(&[migration], "1", |_| {}).unwrap();
+    let rights = rights(&[], &["a", "b"]);
+    let database = data.open(&[("a", Some(&rights))]).unwrap();
+    let transaction = database.begin(0, soon()).await.unwrap();
+    let (_, a, b, c) = tokio::join!(
+        async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(transaction);
+        },
+        run(&database, 0, &["INSERT INTO a VALUES (1)"]),
+        run(&database, 0, &["INSERT INTO b VALUES (9)"]),
+        run(
+            &database,
+            0,
+            &["INSERT INTO b VALUES (2)", "INSERT INTO a VALUES (2)"]
+        ),
+    );
+    assert!(a.is_ok() && c.is_ok(), "{a:?} {c:?}");
+    assert_eq!(b.unwrap_err().code, "foreign_key");
+    let sql = "SELECT (SELECT count(*) FROM a) a, (SELECT count(*) FROM b) b";
+    let rows = run(&database, 0, &[sql]).await.unwrap();
+    assert_eq!(rows[0]["rows"][0], json!({ "a": 2, "b": 1 }));
+
+    let transaction = database.begin(0, soon()).await.unwrap();
+    let wrong = vec![query("INSERT INTO b VALUES (9)", json!([]))];
+    transaction.run(wrong).await.unwrap();
+    assert_eq!(transaction.commit().await.unwrap_err().code, "foreign_key");
+    let rows = run(&database, 0, &[sql]).await.unwrap();
+    assert_eq!(rows[0]["rows"][0], json!({ "a": 2, "b": 1 }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transactions_are_done_or_undone() {
+    let (database, _folder) = open();
+    let step = |sql: &str| vec![query(sql, json!([]))];
+    let own = "SELECT count(*) n FROM orders";
+
+    let transaction = database.begin(WRITES, soon()).await.unwrap();
+    transaction.run(step(ORDER)).await.unwrap();
+    let seen = transaction.run(step(own)).await.unwrap();
+    assert!(seen.contains("\"n\":2"), "{seen}");
+    // Others see nothing of it.
+    let reader = database.run(ALL, step(own), soon()).await.unwrap();
+    assert!(reader.contains("\"n\":1"), "{reader}");
+    // A failed step leaves nothing behind, and the rest can go on.
+    let mut half = step(ORDER);
+    half.extend(step("SELECT missing"));
+    assert!(transaction.run(half).await.is_err());
+    for refused in [
+        "SELECT * FROM secrets",
+        "COMMIT",
+        "ROLLBACK",
+        "RELEASE one",
+        "ROLLBACK TO one",
+    ] {
+        let result = transaction.run(step(refused)).await;
+        assert!(result.is_err(), "{refused}");
+    }
+    transaction.commit().await.unwrap();
+    assert_eq!(count(&database).await, 2);
+
+    let transaction = database.begin(WRITES, soon()).await.unwrap();
+    transaction.run(step(ORDER)).await.unwrap();
+    drop(transaction);
+    assert_eq!(count(&database).await, 2);
+
+    for user in [READS, NOTHING] {
+        let problem = database.begin(user, soon()).await.err().unwrap();
+        assert!(problem.message.contains("db.write"), "{problem:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transactions_have_little_time() {
+    let (database, _folder) = open();
+    let step = |sql: &str| vec![query(sql, json!([]))];
+    // One that does nothing, and one that does too much.
+    for is_idle in [true, false] {
+        let transaction = database.begin(WRITES, soon()).await.unwrap();
+        let start = Instant::now();
+        transaction.run(step(ORDER)).await.unwrap();
+        if is_idle {
+            run(&database, ALL, &[ORDER, "DELETE FROM orders WHERE id > 1"])
+                .await
+                .unwrap();
+        } else {
+            let problem = transaction.run(step(ENDLESS)).await.unwrap_err();
+            assert!(problem.message.contains("at most 1 s"), "{problem:?}");
+        }
+        let took = start.elapsed();
+        assert!(
+            took > Duration::from_millis(900) && took < Duration::from_millis(1500),
+            "{took:?}"
+        );
+        assert!(transaction.run(step(ORDER)).await.is_err());
+        let problem = transaction.commit().await.unwrap_err();
+        assert!(problem.message.contains("changed nothing"), "{problem:?}");
+        assert_eq!(count(&database).await, 1);
+    }
+    // The end of the call is the end of it too.
+    let until = Instant::now() + Duration::from_millis(100);
+    let transaction = database.begin(WRITES, until).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(transaction.run(step(ORDER)).await.is_err());
+}
+
 #[test]
 fn names_must_be_those_of_tables() {
     let migration = Migration::parse("20260101000000_a.sql", TABLES.as_bytes()).unwrap();

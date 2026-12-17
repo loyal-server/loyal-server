@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_bundle::Bundle;
-use app_data::{Folder, Migration, Query};
+use app_data::{Folder, Migration};
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::{self, HeaderMap, HeaderValue};
@@ -127,7 +127,7 @@ impl Endpoints {
 #[serde(rename_all = "lowercase")]
 enum Question {
     Fetch(Box<RawValue>),
-    Db(Vec<Query>),
+    Db(database::Question),
 }
 
 /// Without a data folder, an app can have no migrations.

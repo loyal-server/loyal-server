@@ -214,11 +214,8 @@ declare module "script-server" {
     text(text: string, values?: readonly SqlInput[]): Sql;
   };
 
-  /**
-   * Every call is complete when its promise is done, and then also survives a power
-   * cut. Throws a `DatabaseError`. The types of rows are not checked.
-   */
-  export interface Database {
+  /** Throw a `DatabaseError`. The types of rows are not checked. */
+  export interface Queries {
     /** All rows, at most 8 MB. */
     all<Row extends object = Record<string, SqlValue>>(query: Sql): Promise<Row[]>;
     /** The first row, or `null`. */
@@ -232,6 +229,17 @@ declare module "script-server" {
     batch<Rows extends object[] = Record<string, SqlValue>[]>(
       queries: readonly Sql[],
     ): Promise<{ [Place in keyof Rows]: Rows[Place][] }>;
+  }
+
+  /** What is written is complete when the promise is done, and then also survives a power cut. */
+  export interface Database extends Queries {
+    /**
+     * For writes that depend on what was read. Keeps everything that `run` does with
+     * `tx`, or nothing if it throws. No other endpoint writes meanwhile, so it can
+     * take at most 1 second, and use nothing else that waits, such as `fetch`.
+     * Needs a table in `db.write`.
+     */
+    transaction<Result>(run: (tx: Queries) => Promise<Result>): Promise<Result>;
   }
 
   export interface DatabaseError extends Error {

@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 
-pub use database::{Database, Problem, Query, Rights};
+pub use database::{Database, Problem, Query, Rights, Transaction};
 pub use folder::{Folder, Status};
 pub use migrations::{Checked, Migration, check, new_name};
 

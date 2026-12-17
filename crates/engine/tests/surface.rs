@@ -20,6 +20,7 @@ const HOST_FUNCTIONS: &[&str] = &[
     "context.db.batch",
     "context.db.first",
     "context.db.run",
+    "context.db.transaction",
     "context.error",
     "context.fetch",
     "context.log",

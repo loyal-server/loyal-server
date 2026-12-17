@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use app_data::Transaction;
 use engine::Limits;
 use sandbox::Handover;
 use serde_json::value::RawValue;
@@ -82,13 +83,15 @@ pub type Answer =
     Arc<dyn Fn(Caller, String) -> Pin<Box<dyn Future<Output = Given> + Send>> + Send + Sync>;
 
 /// The call that asks.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Caller {
     /// The place of its handler.
     pub handler: usize,
     /// When it is certainly over. Usually it ends by itself a little earlier, and
     /// then nobody waits for the answer any more.
     pub until: Instant,
+    /// What is still open here when the call ends is undone.
+    pub transaction: Arc<Mutex<Option<Transaction>>>,
 }
 
 pub struct Given {
@@ -362,6 +365,7 @@ async fn exchange(
     let caller = Caller {
         handler: call.endpoint as usize,
         until: Instant::now() + call.time + GRACE,
+        transaction: Arc::default(),
     };
     let answer = rules.answer.as_ref().filter(|_| !call.requests.is_none());
     worker.send(&ToWorker::Call(call)).await.map_err(failed)?;
@@ -371,7 +375,7 @@ async fn exchange(
             message = worker.receive() => match (message.map_err(failed)?, answer) {
                 (FromWorker::Reply(reply), _) => return Ok(reply),
                 (FromWorker::Request(id, text), Some(answer)) if requests.len() < MAX_REQUESTS => {
-                    let answer = answer(caller, text.get().into());
+                    let answer = answer(caller.clone(), text.get().into());
                     requests.spawn(async move { (id, answer.await) });
                 }
                 _ => return Err("it sent something unexpected"),

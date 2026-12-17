@@ -4,33 +4,35 @@
 //! Every connection belongs to a thread. Several only read, and one writes,
 //! since SQLite allows one writer at a time.
 
+mod connection;
+mod queue;
+mod reader;
 mod rights;
 mod rows;
 #[cfg(test)]
 mod tests;
+mod writer;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use rusqlite::hooks::AuthContext;
-use rusqlite::types::Null;
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::ErrorCode;
 use serde::Deserialize;
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::{Result, text};
+use connection::{Connection, Terms};
+use queue::Queue;
+use reader::{Read, Reading};
 use rights::Allowed;
 pub use rights::{Rights, Schema};
+pub use writer::Transaction;
+use writer::{Job, Task};
 
-/// How many prepared queries a connection keeps, and the longest among them.
-const KEPT: usize = 200;
-const LONGEST_KEPT: usize = 10_000;
-/// SQLite asks whether to go on after this many steps, a fraction of a millisecond.
-const STEPS: i32 = 1000;
 /// Numbers from here on are not exact in JavaScript.
 const UNSAFE: u64 = 1 << 53;
 
@@ -156,40 +158,9 @@ struct User {
     turns: Semaphore,
 }
 
-/// What a connection works on. SQLite asks about it while a query runs, so it is
-/// never locked during a call to SQLite.
-struct Current {
-    /// `None` is for the server's own.
-    allowed: Option<Arc<Allowed>>,
-    until: Instant,
-    is_cancelled: Arc<AtomicBool>,
-    /// Says more than SQLite's "not authorized".
-    refused: Option<String>,
-}
+type Answer<T> = std::result::Result<T, Problem>;
 
-struct Job {
-    queries: Vec<Query>,
-    allowed: Arc<Allowed>,
-    until: Instant,
-    is_cancelled: Arc<AtomicBool>,
-    reply: oneshot::Sender<std::result::Result<Done, Problem>>,
-}
-
-enum Done {
-    /// The results of all queries, as JSON.
-    Results(String),
-    /// One of them writes, so nothing was done.
-    NeedsWriter(Vec<Query>),
-}
-
-pub struct Database {
-    readers: mpsc::Sender<Job>,
-    writer: mpsc::Sender<Job>,
-    /// One for each endpoint, `None` if it has no access.
-    users: Vec<Option<User>>,
-}
-
-/// Cancels the job when its caller no longer waits.
+/// Cancels a job when its caller no longer waits.
 struct Cancel(Arc<AtomicBool>);
 
 impl Drop for Cancel {
@@ -198,10 +169,39 @@ impl Drop for Cancel {
     }
 }
 
+pub struct Database {
+    readers: Arc<Queue<Read>>,
+    writer: Arc<Queue<Job>>,
+    /// One for each endpoint, `None` if it has no access.
+    users: Vec<Option<User>>,
+}
+
+/// The threads end when they have done what is left.
+impl Drop for Database {
+    fn drop(&mut self) {
+        self.readers.close();
+        self.writer.close();
+    }
+}
+
+fn start_thread(work: impl FnOnce() + Send + 'static) -> Result<()> {
+    let thread = std::thread::Builder::new().name("database".into());
+    let started = thread.spawn(work);
+    started.map_err(|error| format!("cannot start a thread: {error}"))?;
+    Ok(())
+}
+
+fn gone<T>(_: T) -> Problem {
+    Problem {
+        is_ours: true,
+        ..Problem::new("the database is closed")
+    }
+}
+
 impl Database {
-    /// The first connection is for writing. `names` are those of the users.
+    /// The first connection is for writing.
     pub(crate) fn start(
-        mut connections: Vec<Connection>,
+        connections: Vec<rusqlite::Connection>,
         users: &[(&str, Option<&Rights>)],
     ) -> Result<Self> {
         let schema = Schema::read(&connections[0]).map_err(text)?;
@@ -214,73 +214,96 @@ impl Database {
         if !problems.is_empty() {
             return Err(problems.join("\n"));
         }
-        let readers = connections.split_off(1);
-        let half = (readers.len() / 2).max(1);
+        let half = ((connections.len() - 1) / 2).max(1);
         // The same rights have the same number, and so share prepared queries.
         let mut numbers = HashMap::new();
-        let users = users.iter().map(|(_, rights)| {
+        let allowed = users.iter().map(|(_, rights)| {
             let allowed = schema.allowed((*rights)?, &mut numbers);
             Some(User {
                 allowed: allowed.into(),
                 turns: Semaphore::new(half),
             })
         });
-        let users = users.collect();
-        Ok(Self {
-            writer: start_threads(connections, true)?,
-            readers: start_threads(readers, false)?,
-            users,
-        })
+        // Their threads end if this fails halfway.
+        let database = Self {
+            users: allowed.collect(),
+            readers: Arc::new(Queue::new(users.len())),
+            writer: Arc::new(Queue::new(users.len())),
+        };
+        for (index, connection) in connections.into_iter().enumerate() {
+            let connection = Connection::new(connection, index == 0).map_err(text)?;
+            match index {
+                0 => {
+                    let jobs = database.writer.clone();
+                    start_thread(move || writer::work(&connection, &jobs))?;
+                }
+                _ => {
+                    let jobs = database.readers.clone();
+                    start_thread(move || reader::work(&connection, &jobs))?;
+                }
+            }
+        }
+        Ok(database)
+    }
+
+    fn user(&self, index: usize) -> Answer<&User> {
+        let user = self.users.get(index).and_then(Option::as_ref);
+        user.ok_or_else(|| Problem::new("this endpoint has no \"db\""))
     }
 
     /// Runs all or none of the queries, on one state of the database. Returns a JSON
     /// list with a result for each.
-    pub async fn run(
-        &self,
-        user: usize,
-        queries: Vec<Query>,
-        until: Instant,
-    ) -> std::result::Result<String, Problem> {
-        let user = self.users.get(user).and_then(Option::as_ref);
-        let user = user.ok_or_else(|| Problem::new("this endpoint has no \"db\""))?;
+    pub async fn run(&self, user: usize, queries: Vec<Query>, until: Instant) -> Answer<String> {
+        let (index, user) = (user, self.user(user)?);
+        let cancel = Cancel(Arc::default());
+        let terms = Terms {
+            allowed: user.allowed.clone(),
+            until,
+            is_cancelled: cancel.0.clone(),
+        };
         let writes = queries.iter().any(|query| starts_like_a_write(&query.text));
         let queries = if writes && user.allowed.can_write() {
             queries
         } else {
             let _turn = user.turns.acquire().await.expect("is never closed");
-            match self.send(&self.readers, user, queries, until).await? {
-                Done::Results(results) => return Ok(results),
-                Done::NeedsWriter(queries) => queries,
+            let (reply, answer) = oneshot::channel();
+            let read = Read {
+                queries,
+                terms: terms.clone(),
+                reply,
+            };
+            self.readers.push(index, read);
+            match answer.await.map_err(gone)?? {
+                Reading::Results(results) => return Ok(results),
+                Reading::NeedsWriter(queries) => queries,
             }
         };
-        match self.send(&self.writer, user, queries, until).await? {
-            Done::Results(results) => Ok(results),
-            Done::NeedsWriter(_) => unreachable!("this was the writer"),
-        }
+        let (reply, answer) = oneshot::channel();
+        let task = Task::Queries(queries, reply);
+        self.writer.push(index, Job { terms, task });
+        answer.await.map_err(gone)?
     }
 
-    async fn send(
-        &self,
-        threads: &mpsc::Sender<Job>,
-        user: &User,
-        queries: Vec<Query>,
-        until: Instant,
-    ) -> std::result::Result<Done, Problem> {
-        let (reply, answer) = oneshot::channel();
+    /// Waits until nothing else writes, and keeps it that way. Dropping the result
+    /// undoes everything.
+    pub async fn begin(&self, user: usize, until: Instant) -> Answer<Transaction> {
+        let (index, user) = (user, self.user(user)?);
+        if !user.allowed.can_write() {
+            return Err(Problem::new(
+                "this endpoint has nothing under \"db.write\", so it needs no transaction. To read from one state of the database, use db.batch",
+            ));
+        }
         let cancel = Cancel(Arc::default());
-        let job = Job {
-            queries,
+        let terms = Terms {
             allowed: user.allowed.clone(),
             until,
             is_cancelled: cancel.0.clone(),
-            reply,
         };
-        let gone = || Problem {
-            is_ours: true,
-            ..Problem::new("the database is closed")
-        };
-        threads.send(job).map_err(|_| gone())?;
-        answer.await.map_err(|_| gone())?
+        let (started, starting) = oneshot::channel();
+        let task = Task::Transaction(started);
+        self.writer.push(index, Job { terms, task });
+        let steps = starting.await.map_err(gone)??;
+        Ok(Transaction::new(steps, cancel))
     }
 }
 
@@ -291,200 +314,4 @@ fn starts_like_a_write(sql: &str) -> bool {
     ["insert", "update", "delete", "replace"]
         .iter()
         .any(|write| word.eq_ignore_ascii_case(write))
-}
-
-/// The threads end when nobody can send any more.
-fn start_threads(connections: Vec<Connection>, can_write: bool) -> Result<mpsc::Sender<Job>> {
-    let (send, jobs) = mpsc::channel::<Job>();
-    let jobs = Arc::new(Mutex::new(jobs));
-    for connection in connections {
-        let mut worker = Worker::new(connection, can_write).map_err(text)?;
-        let jobs = jobs.clone();
-        let thread = std::thread::Builder::new().name("database".into());
-        let running = thread.spawn(move || {
-            loop {
-                // One waits for the next job, and the others for their turn to.
-                let Ok(job) = jobs.lock().unwrap().recv() else {
-                    return;
-                };
-                worker.work(job);
-            }
-        });
-        running.map_err(|error| format!("cannot start a thread: {error}"))?;
-    }
-    Ok(send)
-}
-
-struct Worker {
-    connection: Connection,
-    current: Arc<Mutex<Current>>,
-    can_write: bool,
-}
-
-impl Worker {
-    fn new(mut connection: Connection, can_write: bool) -> rusqlite::Result<Self> {
-        let current = Arc::new(Mutex::new(Current {
-            allowed: None,
-            until: Instant::now(),
-            is_cancelled: Arc::default(),
-            refused: None,
-        }));
-        connection.set_prepared_statement_cache_capacity(KEPT);
-        let shared = current.clone();
-        connection.authorizer(Some(move |context: AuthContext| {
-            let mut current = shared.lock().unwrap();
-            let refusal = match &current.allowed {
-                None => None,
-                Some(allowed) => allowed.refusal(context.action),
-            };
-            match refusal {
-                None => rusqlite::hooks::Authorization::Allow,
-                Some(refusal) => {
-                    current.refused = Some(refusal);
-                    rusqlite::hooks::Authorization::Deny
-                }
-            }
-        }))?;
-        let shared = current.clone();
-        let is_over = move || {
-            let current = shared.lock().unwrap();
-            current.allowed.is_some()
-                && (current.is_cancelled.load(Ordering::Relaxed) || Instant::now() > current.until)
-        };
-        connection.progress_handler(STEPS, Some(is_over))?;
-        Ok(Self {
-            connection,
-            current,
-            can_write,
-        })
-    }
-
-    fn work(&mut self, job: Job) {
-        let Job {
-            queries,
-            allowed,
-            until,
-            is_cancelled,
-            reply,
-        } = job;
-        if is_cancelled.load(Ordering::Relaxed) {
-            return;
-        }
-        if Instant::now() > until {
-            let _ = reply.send(Err(Problem::too_late()));
-            return;
-        }
-        *self.current.lock().unwrap() = Current {
-            allowed: Some(allowed.clone()),
-            until,
-            is_cancelled,
-            refused: None,
-        };
-        let result = self.run(&queries, &allowed);
-        let refused = {
-            let mut current = self.current.lock().unwrap();
-            current.allowed = None;
-            current.refused.take()
-        };
-        if !self.connection.is_autocommit() {
-            // Also after a transaction that only read, where it makes no difference.
-            let _ = self.connection.execute_batch("ROLLBACK");
-        }
-        let _ = reply.send(match (result, refused) {
-            (Ok(Some(results)), _) => Ok(Done::Results(results)),
-            (Ok(None), _) => Ok(Done::NeedsWriter(queries)),
-            (Err(_), Some(refused)) => Err(Problem::new(refused)),
-            (Err(problem), None) => Err(problem),
-        });
-    }
-
-    /// For the server's own commands, to which the rules do not apply.
-    fn own(&self, sql: &str) -> rusqlite::Result<()> {
-        let allowed = self.current.lock().unwrap().allowed.take();
-        let result = (self.connection.prepare_cached(sql)).and_then(|mut query| query.execute([]));
-        self.current.lock().unwrap().allowed = allowed;
-        result.map(drop)
-    }
-
-    /// `None` if this needs the connection that can write.
-    fn run(
-        &self,
-        queries: &[Query],
-        allowed: &Allowed,
-    ) -> std::result::Result<Option<String>, Problem> {
-        // One alone is a transaction anyway.
-        let is_several = queries.len() > 1;
-        if is_several {
-            self.own(match self.can_write {
-                true => "BEGIN IMMEDIATE",
-                false => "BEGIN",
-            })?;
-        }
-        let mut results = String::from("[");
-        for query in queries {
-            if results.len() > 1 {
-                results.push(',');
-            }
-            if !self.query(query, allowed, &mut results)? {
-                return Ok(None);
-            }
-        }
-        if is_several {
-            self.own("COMMIT")?;
-        }
-        results.push(']');
-        Ok(Some(results))
-    }
-
-    fn query(
-        &self,
-        query: &Query,
-        allowed: &Allowed,
-        results: &mut String,
-    ) -> std::result::Result<bool, Problem> {
-        if query.text.contains('\0') {
-            return Err(Problem::new("the query contains a zero character"));
-        }
-        // SQLite checks the rights when it prepares a query. One with other rights
-        // must not find it among those that are kept, so their number is part of
-        // its text.
-        let sql = format!("{}\n--{}", query.text, allowed.number);
-        let (mut kept, mut single);
-        let statement = if sql.len() <= LONGEST_KEPT {
-            kept = self.connection.prepare_cached(&sql)?;
-            &mut *kept
-        } else {
-            single = self.connection.prepare(&sql)?;
-            &mut single
-        };
-        let is_write = !statement.readonly();
-        if is_write && !self.can_write {
-            return Ok(false);
-        }
-        let (needed, given) = (statement.parameter_count(), query.values.len());
-        if needed != given {
-            return Err(Problem::new(format!(
-                "the query has places for {needed} values, but {given} were given"
-            )));
-        }
-        for (index, value) in query.values.iter().enumerate() {
-            let place = index + 1;
-            match value {
-                Value::Null => statement.raw_bind_parameter(place, Null),
-                Value::Whole(number) => statement.raw_bind_parameter(place, number),
-                Value::Number(number) => statement.raw_bind_parameter(place, number),
-                Value::Text(text) => statement.raw_bind_parameter(place, text),
-                Value::Bytes(bytes) => statement.raw_bind_parameter(place, bytes),
-            }?;
-        }
-        rows::write(statement, query.want, results)?;
-        // SQLite keeps the number of the last write.
-        let changes = if is_write {
-            self.connection.changes()
-        } else {
-            0
-        };
-        *results += &format!(",\"changes\":{changes}}}");
-        Ok(true)
-    }
 }
