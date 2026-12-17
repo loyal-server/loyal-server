@@ -1,5 +1,5 @@
 //! What whoever runs the app can change while it runs: its settings, and features
-//! that are on or off. The app declares them, and the data folder keeps what was
+//! that are on or off, or on for some users. The app declares them, and the data folder keeps what was
 //! changed.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use app_data::{Folder, Stored, User};
+use aws_lc_rs::digest;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
@@ -21,20 +22,113 @@ const PAUSE: Duration = Duration::from_millis(500);
 /// Bytes of one value. All of them go to the worker with each call.
 const LONGEST: usize = 16 * 1024;
 
-/// Values for handlers as they are now. This is the start of a JSON object, or
-/// nothing for handlers that get none.
+/// For whom a feature is on.
+#[derive(Debug, Clone, PartialEq)]
+enum Gate {
+    Off,
+    On,
+    Role(String),
+    /// Of all users, in percent.
+    Share(u8),
+}
+
+impl Gate {
+    /// Reads what somebody has typed, or what is stored other than true and false.
+    fn parse(text: &str, roles: &[String]) -> Option<Self> {
+        match text {
+            "on" => return Some(Self::On),
+            "off" => return Some(Self::Off),
+            // Without roles, there are no users.
+            _ if roles.is_empty() => return None,
+            _ => {}
+        }
+        if let Some(share) = text.strip_suffix('%') {
+            let share = share.parse().ok().filter(|share| (1..=100).contains(share));
+            return share.map(Self::Share);
+        }
+        let role = roles.iter().find(|role| *role == text)?;
+        Some(Self::Role(role.clone()))
+    }
+
+    fn read(json: &str, roles: &[String]) -> Option<Self> {
+        match serde_json::from_str(json).ok()? {
+            Value::Bool(true) => Some(Self::On),
+            Value::Bool(false) => Some(Self::Off),
+            Value::String(text) if text != "on" && text != "off" => Self::parse(&text, roles),
+            _ => None,
+        }
+    }
+
+    fn json(&self) -> String {
+        match self {
+            Self::Off => "false".into(),
+            Self::On => "true".into(),
+            Self::Role(role) => Value::from(role.as_str()).to_string(),
+            Self::Share(share) => format!("\"{share}%\""),
+        }
+    }
+
+    /// Visitors have no role, and nothing by which to know them again.
+    fn is_on(&self, feature: &str, user: Option<&User>) -> bool {
+        match self {
+            Self::Off => false,
+            Self::On => true,
+            Self::Role(role) => user.is_some_and(|user| user.role == *role),
+            Self::Share(share) => user.is_some_and(|user| place(feature, &user.id) < *share),
+        }
+    }
+}
+
+impl std::fmt::Display for Gate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => write!(f, "off"),
+            Self::On => write!(f, "on"),
+            Self::Role(role) => write!(f, "on for the role {role}"),
+            Self::Share(share) => write!(f, "on for {share}% of users"),
+        }
+    }
+}
+
+/// From 0 to 99. Always the same for one user, so whoever has a feature keeps it when
+/// its share grows. Other features have other users, so that nobody gets all new
+/// things first.
+fn place(feature: &str, user: &str) -> u8 {
+    // Names of features never contain the separator.
+    let hash = digest::digest(&digest::SHA256, format!("{feature}:{user}").as_bytes());
+    let start = hash.as_ref()[..8].try_into().expect("has 32 bytes");
+    (u64::from_be_bytes(start) % 100) as u8
+}
+
+/// Values for handlers as they are now.
 #[derive(Clone, Default)]
-pub struct Values(Arc<RwLock<String>>);
+pub struct Values(Arc<RwLock<Shown>>);
+
+#[derive(Default)]
+struct Shown {
+    /// The start of a JSON object, or nothing for handlers that get none.
+    start: String,
+    features: Vec<(String, Gate)>,
+}
 
 impl Values {
     /// Together with what is only for one call.
     pub fn get(&self, user: Option<&User>) -> Box<RawValue> {
         let values = self.0.read().unwrap();
-        if values.is_empty() {
+        if values.start.is_empty() {
             return RawValue::NULL.to_owned();
         }
+        let features = values.features.iter().map(|(name, gate)| {
+            let is_on = if gate.is_on(name, user) {
+                "true"
+            } else {
+                "false"
+            };
+            (name.as_str(), is_on)
+        });
+        let (start, features) = (&values.start, write(features));
         let user = serde_json::to_string(&user).expect("is plain data");
-        let values = format!("{values},\"user\":{user}}}");
+        let values = format!("{start},\"features\":{features},\"user\":{user}}}");
         RawValue::from_string(values).expect("is made of JSON")
     }
 }
@@ -46,12 +140,14 @@ pub struct Declared {
     settings: Option<Schema>,
     /// Descriptions, by name.
     features: BTreeMap<String, String>,
+    roles: Vec<String>,
 }
 
-/// What is right for this version of the app. Both are JSON objects.
+/// What is right for this version of the app.
 struct Current {
+    /// A JSON object.
     settings: String,
-    features: String,
+    features: Vec<(String, Gate)>,
     /// Stored values that are not used, and why.
     ignored: Vec<String>,
 }
@@ -65,6 +161,7 @@ impl Declared {
         Self {
             settings: app.settings.clone(),
             features: app.features.clone(),
+            roles: app.roles.clone(),
         }
     }
 
@@ -76,13 +173,24 @@ impl Declared {
         self.settings.as_ref()?.field(name)
     }
 
+    fn gate_rule(&self, name: &str) -> String {
+        let start = format!("{name} is a feature, so it can only be");
+        match &self.roles[..] {
+            [] => format!("{start} on or off"),
+            roles => format!(
+                "{start} on, off, a share of users from 1% to 100%, or a role: {}",
+                roles.join(", ")
+            ),
+        }
+    }
+
     /// Returns a clean copy of `value`, or what is wrong with it.
     fn check(&self, name: &str, value: &str) -> Result<String> {
         if self.features.contains_key(name) {
-            return match value {
-                "true" | "false" => Ok(value.into()),
-                _ => Err(format!("{name} is a feature, so it can only be on or off")),
-            };
+            let gate = Gate::read(value, &self.roles);
+            return gate
+                .map(|gate| gate.json())
+                .ok_or_else(|| self.gate_rule(name));
         }
         let schema = self.setting(name).ok_or_else(|| {
             let settings = self.settings.iter().flat_map(Schema::fields);
@@ -132,12 +240,13 @@ impl Declared {
             (name, value.or(schema.default()).unwrap_or("null"))
         });
         let features = self.features.keys().map(|name| {
-            let value = valid.get(name.as_str()).map(String::as_str);
-            (name.as_str(), value.unwrap_or("false"))
+            let value = valid.get(name.as_str());
+            let gate = value.and_then(|value| Gate::read(value, &self.roles));
+            (name.clone(), gate.unwrap_or(Gate::Off))
         });
         Current {
             settings: write(settings),
-            features: write(features),
+            features: features.collect(),
             ignored,
         }
     }
@@ -171,8 +280,8 @@ impl Declared {
             text += "features\n";
         }
         for (name, description) in &self.features {
-            let is_on = find(name).as_deref() == Some("true");
-            let state = if is_on { "on" } else { "off" };
+            let gate = find(name).and_then(|value| Gate::read(&value, &self.roles));
+            let state = gate.unwrap_or(Gate::Off);
             text += &format!("  {name} = {state}\n      {}\n", printable(description));
         }
         for problem in self.current(stored).ignored {
@@ -193,10 +302,10 @@ impl Declared {
             // Must also work if what is stored is not valid any more.
             None if is_feature || self.setting(name).is_some() => None,
             None => return self.check(name, "null").map(|_| String::new()),
-            Some("on") if is_feature => Some("true".into()),
-            Some("off") if is_feature => Some("false".into()),
-            Some(_) if is_feature => {
-                return Err(format!("{name} is a feature, so it can only be on or off"));
+            Some(typed) if is_feature => {
+                let gate = Gate::parse(typed, &self.roles).ok_or_else(|| self.gate_rule(name))?;
+                data.system()?.set(name, Some(&gate.json()))?;
+                return Ok(format!("{name} is now {gate}"));
             }
             Some(typed) => {
                 let value = match self.setting(name) {
@@ -207,9 +316,8 @@ impl Declared {
             }
         };
         data.system()?.set(name, value.as_deref())?;
-        Ok(match (value, typed) {
-            (Some(_), Some(typed)) if is_feature => format!("{name} is now {typed}"),
-            (Some(value), _) => format!("{name} is now {}", printable(&value)),
+        Ok(match value {
+            Some(value) => format!("{name} is now {}", printable(&value)),
             _ if is_feature => format!("{name} is off again"),
             _ => {
                 let default = self.setting(name).and_then(Schema::default);
@@ -326,8 +434,8 @@ impl Settings {
         }
         *last = Last { stored, ignored };
         let env = self.env.get();
-        let values = format!(r#"{{"env":{env},"settings":{settings},"features":{features}"#);
-        *self.values.0.write().unwrap() = values;
+        let start = format!(r#"{{"env":{env},"settings":{settings}"#);
+        *self.values.0.write().unwrap() = Shown { start, features };
     }
 
     /// For tests: in memory only, on top of what `set` did since `reset`.
@@ -373,6 +481,7 @@ mod tests {
         Declared {
             settings: Some(Schema::object(fields)),
             features: BTreeMap::from([("gate".into(), "Opens the gate".into())]),
+            roles: Vec::new(),
         }
     }
 
@@ -389,7 +498,7 @@ mod tests {
         let current = declared().current(&[]);
         let expected = r#"{"text":"","number":1,"null":null,"list":[]}"#;
         assert_eq!(current.settings, expected);
-        assert_eq!(current.features, r#"{"gate":false}"#);
+        assert_eq!(current.features, [("gate".into(), Gate::Off)]);
         let current = declared().current(&stored(&[
             ("text", "\"too long\""),
             ("number", "2"),
@@ -400,7 +509,7 @@ mod tests {
         ]));
         let expected = r#"{"text":"","number":2,"null":"a","list":[]}"#;
         assert_eq!(current.settings, expected);
-        assert_eq!(current.features, r#"{"gate":true}"#);
+        assert_eq!(current.features, [("gate".into(), Gate::On)]);
         assert_eq!(current.ignored.len(), 2, "{:?}", current.ignored);
         assert!(
             current.ignored[0].contains("text must"),
@@ -409,8 +518,78 @@ mod tests {
         );
         // It was a setting before.
         let current = declared().current(&stored(&[("gate", "\"a\"")]));
-        assert_eq!(current.features, r#"{"gate":false}"#);
+        assert_eq!(current.features, [("gate".into(), Gate::Off)]);
         assert_eq!(current.ignored.len(), 1);
+    }
+
+    #[test]
+    fn features_can_be_on_for_some_users() {
+        let parent = tempfile::tempdir().unwrap();
+        let data = Folder::new(parent.path().join("data"));
+        let mut declared = declared();
+        for typed in ["staff", "20%"] {
+            let problem = declared.change(&data, "gate", Some(typed)).unwrap_err();
+            assert!(problem.ends_with("only be on or off"), "{problem}");
+        }
+        declared.roles = vec!["customer".into(), "staff".into()];
+        for (typed, json, expected) in [
+            ("staff", "\"staff\"", "on for the role staff"),
+            ("20%", "\"20%\"", "on for 20% of users"),
+            ("off", "false", "off"),
+        ] {
+            let said = declared.change(&data, "gate", Some(typed));
+            assert_eq!(said, Ok(format!("gate is now {expected}")));
+            let stored = data.settings().unwrap();
+            assert_eq!(stored[0].value, json);
+            let text = declared.list(&stored);
+            assert!(text.contains(&format!("  gate = {expected}\n")), "{text}");
+        }
+        for typed in ["boss", "0%", "101%", "-1%", "1.5%", "%", "20", "true", ""] {
+            let problem = declared.change(&data, "gate", Some(typed)).unwrap_err();
+            let expected = "from 1% to 100%, or a role: customer, staff";
+            assert!(problem.ends_with(expected), "{typed}: {problem}");
+        }
+        // A version without the role turns it off.
+        let current = declared.current(&stored(&[("gate", "\"boss\"")]));
+        assert_eq!(current.features, [("gate".into(), Gate::Off)]);
+        assert_eq!(current.ignored.len(), 1);
+    }
+
+    #[test]
+    fn a_share_keeps_its_users_when_it_grows() {
+        let users: Vec<User> = (0..10_000)
+            .map(|number| User {
+                id: format!("{number:x}"),
+                email: String::new(),
+                role: "staff".into(),
+            })
+            .collect();
+        let with = |feature: &str, share| {
+            let has = |user: &&User| Gate::Share(share).is_on(feature, Some(user));
+            users
+                .iter()
+                .filter(has)
+                .map(|user| &user.id)
+                .collect::<BTreeSet<_>>()
+        };
+        let (few, more) = (with("a", 20), with("a", 30));
+        assert!((1800..2200).contains(&few.len()), "{}", few.len());
+        assert!((2800..3200).contains(&more.len()), "{}", more.len());
+        assert!(few.is_subset(&more));
+        assert_eq!(with("a", 100).len(), users.len());
+        // Another feature goes to others.
+        let both = few.intersection(&with("b", 20)).count();
+        assert!((300..500).contains(&both), "{both}");
+        // Must never change, or users would lose what they have.
+        assert_eq!(["1", "2", "3"].map(|user| place("a", user)), [71, 84, 45]);
+
+        let staff = Gate::Role("staff".into());
+        let customer = Gate::Role("customer".into());
+        assert!(staff.is_on("a", Some(&users[0])) && !customer.is_on("a", Some(&users[0])));
+        for gate in [staff, Gate::Share(100), Gate::Off] {
+            assert!(!gate.is_on("a", None));
+        }
+        assert!(Gate::On.is_on("a", None));
     }
 
     #[test]

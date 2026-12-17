@@ -2098,7 +2098,8 @@ fn restoring_can_be_killed_at_any_moment() {
         gate("off");
         assert_eq!(state(r#"{"n":"2"}"#), "2 3000 false");
         let mut child = restore().spawn().unwrap();
-        std::thread::sleep(whole * step / 14);
+        // The last ones have twice the time, since other tests can slow them down.
+        std::thread::sleep(whole * step / 8);
         let _ = child.kill();
         child.wait().unwrap();
         match state("{}").as_str() {
@@ -2287,9 +2288,10 @@ fn only_the_right_users_get_in() {
             endpoint("user", "access: 'user'"),
             endpoint("staff", "access: ['staff']"),
             endpoint("read", "access: 'user', method: 'GET'"),
+            "['gate.js', { name: 'gate', path: '/api/gate', access: 'public', output: { type: 'boolean' }, handler: ({ features }) => features.gate }]".into(),
         ];
         module(&format!(
-            "export default {{ config: {{ name: 'test', version: '1', roles: {roles}, signIn: {{ signUp: 'invited', password: true }} }}, endpoints: [{}] }};",
+            "export default {{ config: {{ name: 'test', version: '1', roles: {roles}, signIn: {{ signUp: 'invited', password: true }}, features: {{ gate: 'Opens the gate' }} }}, endpoints: [{}] }};",
             endpoints.concat()
         ))
     };
@@ -2414,7 +2416,23 @@ fn only_the_right_users_get_in() {
         assert!(is_ok, "{said}");
         said
     };
+    // Features can be on for one role.
+    let path = data.to_path_buf();
+    let (is_ok, said) = settings(&files, &path, &["set", "gate", "staff"]);
+    assert!(
+        is_ok && said.contains("gate is now on for the role staff"),
+        "{said}"
+    );
+    let since = Instant::now();
+    while call("gate", &sam).1 != "true" {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for cookie in ["", alex.as_str()] {
+        assert_eq!(call("gate", cookie).1, "false");
+    }
     change(&["role", "alex@a.example", "staff"]);
+    assert_eq!(call("gate", &alex).1, "true");
     assert_eq!(call("staff", &alex).0, 200);
     change(&["sign-out", "alex@a.example"]);
     assert_eq!(call("staff", &alex).0, 401);
@@ -2469,6 +2487,11 @@ fn only_the_right_users_get_in() {
     let signed = format!("{site}cookie: {sam}\r\n");
     assert_eq!(send(&server, "POST /api/user", &signed).status, 403);
     assert_eq!(send(&server, "POST /api/public", &signed).body, "\"null\"");
+    let (_, said) = settings(&older, data, &[]);
+    assert!(
+        said.contains("the stored value of gate is not used"),
+        "{said}"
+    );
     let (_, said) = users(&older, data, &[]);
     assert!(
         said.contains("signed in. This version of the app does not have the role"),

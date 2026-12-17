@@ -870,7 +870,7 @@ fn users_have_types_and_tests_can_be_anyone() {
     let folder = shop();
     let project = folder.path().join("shop");
     let config = "import { defineApp } from 'script-server';
-export default defineApp({ name: 'shop', version: '1', roles: ['customer', 'staff'], signIn: { signUp: 'invited', password: true } });";
+export default defineApp({ name: 'shop', version: '1', roles: ['customer', 'staff'], signIn: { signUp: 'invited', password: true }, features: { gate: 'Opens the gate' } });";
     save(&project, "app.config.ts", config);
     let endpoint = |name: &str, access: &str, body: &str| {
         let text = format!(
@@ -888,7 +888,28 @@ export default defineEndpoint({{ name: '{name}', path: '/{name}', access: {acces
         "['staff']",
         "const role: 'customer' | 'staff' = user.role; return role + user.id + user.email;",
     );
+    save(
+        &project,
+        "endpoints/gate.ts",
+        "import { defineEndpoint, schema } from 'script-server';
+export default defineEndpoint({ name: 'gate', path: '/gate', access: 'public', output: schema.boolean(), handler: ({ features }) => features.gate });",
+    );
     let test = "import { expect, test } from 'script-server/test';
+test('opens for some', async ({ app }) => {
+  const open = async () => {
+    const callers = [app, app.as('customer'), app.as('staff')];
+    return Promise.all(callers.map(async (caller) => (await caller.call('gate')).output));
+  };
+  expect(await open()).toEqual([false, false, false]);
+  await app.set({ gate: 'staff' });
+  expect(await open()).toEqual([false, false, true]);
+  await app.set({ gate: '100%' });
+  expect(await open()).toEqual([false, true, true]);
+  await app.set({ gate: true });
+  expect(await open()).toEqual([true, true, true]);
+  // @ts-expect-error
+  await expect(app.set({ gate: 'boss' })).toThrow('or a role: customer, staff');
+});
 test('is anyone', async ({ app }) => {
   expect((await app.call('anyone')).output).toBe('nobody');
   expect((await app.as('customer').call('anyone')).output).toBe('dev-customer');

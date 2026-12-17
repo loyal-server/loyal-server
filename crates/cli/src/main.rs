@@ -93,8 +93,8 @@ enum Change {
     /// Give a setting another value, or turn a feature on or off
     Set {
         name: String,
-        /// Text without quotes, a number, true or false, or JSON. For features, on
-        /// or off
+        /// Text without quotes, a number, true or false, or JSON. For features, on,
+        /// off, a role such as staff, or a share of users such as 20%
         #[arg(allow_hyphen_values = true)]
         value: String,
     },

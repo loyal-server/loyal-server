@@ -163,7 +163,11 @@ Each ends with something that runs:
    - Letters wait only in memory, with 3 tries in about half a minute. Those on their way when the server stops are lost, and people have to ask again.
    - `auth.css` in the project's folder changes how the server's pages look, such as `:root { --accent: #0f766e; }`. It becomes part of each page, and can have 100 kB.
    - The list of common passwords is a short one of our own, made of words, names, years and rows of keys. A check against lists of stolen passwords would need a large file or another service.
-3. **Feature gates** by role or share of users.
+3. **Feature gates** by role or share of users. *Built 2026-12-16. Tested on macOS and Linux arm64.*
+   - A feature is `on`, `off`, on for one role, or on for a share from `1%` to `100%`. It cannot be on for a role and a share at once.
+   - Which users are in a share follows from their ID and the feature's name. So each feature goes to other users first, and nothing has to be stored.
+   - If a new version of the app no longer has the role, the feature is off, and `my-app check` says so.
+   - In tests: `app.set({ newCheckout: "staff" })`.
 4. **API tokens** with scopes.
 5. **Other providers.**
 6. **Passkeys.**

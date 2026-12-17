@@ -53,7 +53,8 @@ declare module "script-server" {
     settings?: Changeable;
     /**
      * Parts of the app that can be turned on while it runs, by a name such as
-     * "newCheckout", each with a description. They are off at first.
+     * "newCheckout", each with a description. They are off at first. They can be on for
+     * everyone, for one role, or for a share of users such as 20%.
      */
     features?: Gates;
     /**
@@ -123,7 +124,7 @@ declare module "script-server" {
   export type Settings = ConfigFile extends { config: { default: App<any, infer Changeable, any, any> } }
     ? { readonly [Name in keyof Changeable]: GotOf<Changeable[Name]> }
     : Readonly<Record<string, any>>;
-  /** Whether each feature that app.config.ts declares is on. */
+  /** Whether each feature that app.config.ts declares is on for whoever made the call. */
   export type Features = ConfigFile extends { config: { default: App<any, any, infer Gates, any> } }
     ? { readonly [Name in keyof Gates]: boolean }
     : Readonly<Record<string, boolean>>;
@@ -565,9 +566,12 @@ declare module "script-server/test" {
       as(role: Role, name?: string): Caller;
       /**
        * Changes settings and features, such as `{ newCheckout: true }`, until the end
-       * of this test. Each test starts with the defaults.
+       * of this test. Each test starts with the defaults. A feature can also be on for
+       * a role, such as "staff", or a share of users, such as "20%".
        */
-      set(values: Partial<Settings & Features>): Promise<void>;
+      set(
+        values: Partial<Settings> & { [Name in keyof Features]?: boolean | Role | `${number}%` },
+      ): Promise<void>;
       /**
        * Answers what the app sends with `fetch`. Without this, every `fetch` fails:
        * tests never reach other servers.
