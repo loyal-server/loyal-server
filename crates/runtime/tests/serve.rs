@@ -1564,3 +1564,177 @@ fn a_server_killed_during_a_migration_leaves_no_half_of_it() {
     let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
     assert_eq!(server.call("a", "").body, "1");
 }
+
+/// Each endpoint is a name, its `db` and the body of its handler.
+fn app_with_data(endpoints: &[(&str, &str, &str)]) -> Files {
+    let project = TempDir::new().unwrap();
+    let save = |name: &str, text: &str| {
+        let path = project.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    save(
+        "app.config.ts",
+        "export default { name: 'test', version: '1' };",
+    );
+    save(
+        "migrations/20260101000000_a.sql",
+        "CREATE TABLE a (id INTEGER PRIMARY KEY, name TEXT UNIQUE, data BLOB, size REAL) STRICT;
+         CREATE TABLE secrets (secret TEXT) STRICT;
+         INSERT INTO secrets VALUES ('hunter2');
+         CREATE TABLE counter (n INTEGER) STRICT;
+         INSERT INTO counter VALUES (0);",
+    );
+    for (name, db, body) in endpoints {
+        let text = format!(
+            "import {{ schema, sql }} from 'script-server';
+export default {{ name: '{name}', path: '/api/{name}', access: 'public', {db}
+  limits: {{ seconds: 2, perMinute: 1000000 }}, input: schema.record(schema.string()), output: schema.string(),
+  handler: async ({{ db, input }}) => {{
+{body}
+  }} }};"
+        );
+        save(&format!("endpoints/{name}.ts"), &text);
+    }
+    build(project.path())
+}
+
+#[test]
+fn endpoints_use_the_database() {
+    let write = "db: { write: ['a'] },";
+    let files = app_with_data(&[
+        (
+            "values",
+            write,
+            r#"const bytes = new Uint8Array([0, 255, 128]);
+    const name = "it's \"é\" \u0000 😀; DROP TABLE a";
+    const one = await db.run(sql`INSERT INTO a (name, data, size) VALUES (${name}, ${bytes}, ${0.1})`);
+    const found = await db.first(sql`SELECT * FROM a WHERE name = ${name} AND ${true} = 1 AND ${null} IS NULL`);
+    const none = await db.first(sql`SELECT * FROM a WHERE id = ${99}`);
+    const isSame = found.data instanceof Uint8Array && found.data.toHex() === "00ff80" && found.name === name;
+    return JSON.stringify([one, isSame, found.size, none, await db.run(sql`DELETE FROM a`)]);"#,
+        ),
+        (
+            "parts",
+            write,
+            r#"const some = sql`name IN (${"x"}, ${"z"})`;
+    const order = sql.name('na"me');
+    const results = await db.batch([
+      sql`INSERT INTO a (name) VALUES ('x'), ('y'), ('z')`,
+      sql`SELECT name AS ${order} FROM a WHERE ${some} AND id > ${0} ORDER BY ${order} DESC`,
+      sql.text("SELECT ? AS n, '\\_' AS raw", [5]),
+      sql`SELECT '\_' AS raw`,
+      sql`DELETE FROM a`,
+    ]);
+    return JSON.stringify(results) + JSON.stringify(await db.batch([]));"#,
+        ),
+        (
+            "wrong",
+            write,
+            r#"const text = async (run) => { try { return String(await run()); } catch (error) { return `${error.name}: ${error.code ?? ""} ${error.message}`; } };
+    return JSON.stringify([
+      await text(() => db.all("SELECT 1")),
+      await text(() => db.all({ text: "SELECT 1", values: [] })),
+      await text(() => db.all(input)),
+      await text(() => db.all(sql`SELECT ${undefined}`)),
+      await text(() => db.all(sql`SELECT ${NaN}`)),
+      await text(() => db.all(sql`SELECT ${[1]}`)),
+      await text(() => db.all(sql`SELECT ${new Date()}`)),
+      await text(() => db.all(sql`SELECT ${5n}`)),
+      await text(() => db.batch([sql`INSERT INTO a (name) VALUES ('q')`, sql`INSERT INTO a (name) VALUES ('q')`])),
+      await text(() => db.all(sql`SELECT * FROM a`)),
+      await text(() => db.all(sql`SELECT * FROM secrets`)),
+    ]);"#,
+        ),
+        // The error has to name this line, though nothing waits for it here.
+        (
+            "returns",
+            write,
+            "    return db.first(sql`SELECT nam FROM a`);",
+        ),
+        ("none", "", "return String(await db.all(sql`SELECT 1`));"),
+        (
+            "slow",
+            "db: {},",
+            "return String(await db.first(sql`WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n`));",
+        ),
+        (
+            "large",
+            "db: {},",
+            "const { a } = await db.first(sql`SELECT hex(zeroblob(3000000)) AS a`); return String(a.length);",
+        ),
+        (
+            "count",
+            "db: { write: ['counter'] },",
+            "return String((await db.first(sql`UPDATE counter SET n = n + 1 RETURNING n`)).n);",
+        ),
+    ]);
+    let data = TempDir::new().unwrap();
+    let path = data.path().to_str().unwrap();
+    let start = || Server::start_with(&files, &[], &[("DATA_DIR", path)]);
+    let server = start();
+    let call = |name: &str| {
+        let answer = server.call(name, r#"{"text":"SELECT 1","values":""}"#);
+        let text = serde_json::from_str::<serde_json::Value>(&answer.body).unwrap();
+        let text = text
+            .as_str()
+            .unwrap_or_else(|| panic!("{}\n{}", answer.body, server.log.lock().unwrap()));
+        text.to_string()
+    };
+    let parsed = |name: &str| serde_json::from_str::<serde_json::Value>(&call(name)).unwrap();
+    assert_eq!(call("values"), "[1,true,0.1,null,1]");
+    let expected =
+        r#"[[],[{"na\"me":"z"},{"na\"me":"x"}],[{"n":5,"raw":"\\_"}],[{"raw":"\\_"}],[]][]"#;
+    assert_eq!(call("parts"), expected);
+
+    let wrong = parsed("wrong");
+    let wrong: Vec<_> = (wrong.as_array().unwrap().iter())
+        .map(|text| text.as_str().unwrap())
+        .collect();
+    for text in &wrong[..3] {
+        assert!(
+            text.contains("queries must be made with sql`...`"),
+            "{text}"
+        );
+    }
+    for (text, expected) in wrong[3..].iter().zip([
+        "TypeError:  a value in the query is undefined",
+        "TypeError:  a query cannot contain NaN",
+        "TypeError:  a query can contain text",
+        "TypeError:  a query cannot contain a Date",
+        "TypeError:  a query cannot contain a bigint",
+        "DatabaseError: unique UNIQUE constraint failed: a.name",
+        "",
+        "DatabaseError: other this endpoint cannot read \"secrets\"",
+    ]) {
+        assert!(text.starts_with(expected), "{text}");
+        assert_eq!(text.is_empty(), expected.is_empty(), "{text}");
+    }
+    assert_eq!(server.call("returns", "{}").status, 500);
+    server.expect_log("returns failed: DatabaseError: no such column: nam");
+    server.expect_log("endpoints/returns.ts:5:15");
+    assert_eq!(server.call("none", "{}").status, 500);
+    server.expect_log("this endpoint has no \"db\"");
+    assert_eq!(server.call("slow", "{}").status, 504);
+    assert_eq!(call("large"), "6000000");
+
+    let numbers: Vec<u32> = std::thread::scope(|scope| {
+        let callers = (0..8).map(|_| scope.spawn(|| (0..25).map(|_| call("count")).collect()));
+        let callers: Vec<_> = callers.collect();
+        let numbers = callers.into_iter().flat_map(|one| {
+            let numbers: Vec<String> = one.join().unwrap();
+            numbers
+        });
+        numbers.map(|number| number.parse().unwrap()).collect()
+    });
+    let different: std::collections::BTreeSet<_> = numbers.iter().collect();
+    assert_eq!((different.len(), numbers.iter().max()), (200, Some(&200)));
+    // Killed, so nothing has been tidied up.
+    drop(server);
+    assert_eq!(start().call("count", "{}").body, "\"201\"");
+
+    let files = app_with_data(&[("a", "db: { read: ['b'] },", "return '';")]);
+    let (is_ok, text) = run("serve", &files, Some(data.path()), "0");
+    let expected = "endpoints/a.ts: db.read: no migration makes a table called \"b\"";
+    assert!(!is_ok && text.contains(expected), "{text}");
+}

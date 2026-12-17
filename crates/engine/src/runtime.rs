@@ -48,7 +48,7 @@ pub struct Runtime {
     invoke: v8::Global<v8::Function>,
     logs: SharedLogs,
     limits: Limits,
-    allow: Option<Allow>,
+    allow: Allow,
     env: String,
     isolate: v8::IsolateHandle,
     stop: Arc<StopReason>,
@@ -86,7 +86,7 @@ impl Runtime {
             invoke,
             logs,
             limits,
-            allow: None,
+            allow: Allow::default(),
             env: "null".into(),
             isolate,
             stop,
@@ -109,7 +109,7 @@ impl Runtime {
     pub fn with_requests(mut self, allow: Allow, server: mpsc::UnboundedSender<Request>) -> Self {
         let requests = Requests { server, waiting: 0 };
         self.runtime.op_state().borrow_mut().put(requests);
-        self.allow = Some(allow);
+        self.allow = allow;
         self
     }
 
@@ -183,12 +183,9 @@ impl Runtime {
             let input = v8::String::new(scope, input);
             let input = input.ok_or(AppError::from("the input is too large"));
             let input = input.map_err(Failure::App)?;
-            let allow = match self.allow {
-                None => "",
-                Some(Allow::Fetch) => "fetch",
-                Some(Allow::Any) => "any",
-            };
-            let allow = v8::String::new(scope, allow).expect("is short");
+            let Allow { fetch, db, any } = self.allow;
+            let allow = u32::from(fetch) | u32::from(db) << 1 | u32::from(any) << 2;
+            let allow = v8::Integer::new_from_unsigned(scope, allow);
             let env = v8::String::new(scope, &self.env);
             let env = env.ok_or(AppError::from("the environment values are too large"));
             let env = env.map_err(Failure::App)?;

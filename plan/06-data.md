@@ -69,9 +69,10 @@ export default defineEndpoint({
   async handler({ input, db, error }) {
     const product = await db.first(sql`SELECT 1 FROM products WHERE sku = ${input.sku}`);
     if (!product) throw error("unknown_sku");
-    return db.first<{ id: number }>(
+    const order = await db.first<{ id: number }>(
       sql`INSERT INTO orders (sku, quantity) VALUES (${input.sku}, ${input.quantity}) RETURNING id`,
     );
+    return order!;
   },
 });
 ```
@@ -81,7 +82,7 @@ export default defineEndpoint({
 | `db.all(query)` | All rows |
 | `db.first(query)` | The first row, or `null` |
 | `db.run(query)` | How many rows changed |
-| `db.batch([query, ...])` | All results. One round trip, and all or nothing |
+| `db.batch([query, ...])` | The rows of each. One round trip, and all or nothing |
 | `db.transaction(async (tx) => ...)` | What the function returns. An error undoes everything |
 
 - `sql` turns every `${value}` into a parameter. Queries can be parts of others. `sql.name("sku")` is for names of columns, and `sql.text(text, values)` is for query builders.
@@ -138,7 +139,13 @@ Each ends with something that runs:
    - `serve` takes its port before it migrates, so that a server nobody could reach changes nothing.
    - Until step 5 there is no snapshot before a migration.
    - `check` does not yet compare with `main` in git, as [flow 5](01-app-flows.md#5-git) has it. The database itself refuses changed and late migrations.
-2. **Queries in endpoints**, with rights for each table and limits.
+2. **Queries in endpoints**, with rights for each table and limits. *Built 2026-12-16. Tested on macOS and Linux arm64.*
+   - `all`, `first`, `run` and `batch` work. `transaction` follows in step 3.
+   - `check`, `build` and the server's start fail if an endpoint names a table that no migration makes.
+   - SQLite reports the names that a query gives to parts of itself as if they were tables. Such a name is allowed only if nothing in the database or in SQLite has it.
+   - A failed query throws a `DatabaseError`, whose `code` says if it broke a rule of the table, such as `unique`.
+   - The slow queries of one endpoint can take at most half of the reading connections.
+   - Every write still waits for the disk alone: 250/s on a Mac and 6,900/s in the VM with 64 clients. Reads: 47,000/s and 37,000/s, with `reuse`.
 3. **Transactions**, and writes that share a commit.
 4. **Seed data and tests** with fresh databases.
 5. **Snapshots**, restoring them, and the rules for going back to an older version.

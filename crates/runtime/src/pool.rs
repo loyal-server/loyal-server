@@ -78,7 +78,18 @@ pub enum Refused {
 
 /// Answers what a handler asks during a call. Texts are JSON. Requests come from
 /// the worker, so they must be checked like those of an attacker.
-pub type Answer = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Given> + Send>> + Send + Sync>;
+pub type Answer =
+    Arc<dyn Fn(Caller, String) -> Pin<Box<dyn Future<Output = Given> + Send>> + Send + Sync>;
+
+/// The call that asks.
+#[derive(Clone, Copy)]
+pub struct Caller {
+    /// The place of its handler.
+    pub handler: usize,
+    /// When it is certainly over. Usually it ends by itself a little earlier, and
+    /// then nobody waits for the answer any more.
+    pub until: Instant,
+}
 
 pub struct Given {
     pub json: Box<RawValue>,
@@ -89,35 +100,9 @@ pub struct Given {
 /// What every call of a pool gets.
 #[derive(Clone, Default)]
 pub struct Rules {
-    pub asks: Asks,
+    /// Only used by calls that may ask for something.
+    pub answer: Option<Answer>,
     pub env: Env,
-}
-
-/// What handlers may ask for, and who answers.
-#[derive(Clone, Default)]
-pub enum Asks {
-    #[default]
-    Nothing,
-    Fetch(Answer),
-    /// For tests.
-    Anything(Answer),
-}
-
-impl Asks {
-    fn requests(&self) -> Requests {
-        match self {
-            Self::Nothing => Requests::None,
-            Self::Fetch(_) => Requests::Fetch,
-            Self::Anything(_) => Requests::Any,
-        }
-    }
-
-    fn answer(&self) -> Option<&Answer> {
-        match self {
-            Self::Nothing => None,
-            Self::Fetch(answer) | Self::Anything(answer) => Some(answer),
-        }
-    }
 }
 
 /// What one call may use.
@@ -129,6 +114,8 @@ pub struct Terms {
     /// Whether it may get a runtime that an earlier call of the same handler has
     /// used, and leave it for the next.
     pub reuse: bool,
+    /// What the handler may ask for.
+    pub requests: Requests,
 }
 
 impl Default for Terms {
@@ -138,6 +125,7 @@ impl Default for Terms {
             time,
             memory: heap,
             reuse: false,
+            requests: Requests::default(),
         }
     }
 }
@@ -320,7 +308,7 @@ impl Pool {
             time: terms.time,
             memory: terms.memory,
             reuse: terms.reuse,
-            requests: self.rules.asks.requests(),
+            requests: terms.requests,
             env: self.rules.env.json.clone(),
         };
         let job = Job {
@@ -367,18 +355,23 @@ async fn keep_spare(starter: Starter, first: Worker, spares: mpsc::Sender<Worker
 /// One call, with everything its handler asks for meanwhile.
 async fn exchange(
     worker: &mut Connection,
-    call: ToWorker,
+    call: Call,
     rules: &Rules,
 ) -> std::result::Result<Reply, &'static str> {
     let failed = |_| "its connection failed";
-    worker.send(&call).await.map_err(failed)?;
+    let caller = Caller {
+        handler: call.endpoint as usize,
+        until: Instant::now() + call.time + GRACE,
+    };
+    let answer = rules.answer.as_ref().filter(|_| !call.requests.is_none());
+    worker.send(&ToWorker::Call(call)).await.map_err(failed)?;
     let mut requests = JoinSet::new();
     loop {
         tokio::select! {
-            message = worker.receive() => match (message.map_err(failed)?, rules.asks.answer()) {
+            message = worker.receive() => match (message.map_err(failed)?, answer) {
                 (FromWorker::Reply(reply), _) => return Ok(reply),
                 (FromWorker::Request(id, text), Some(answer)) if requests.len() < MAX_REQUESTS => {
-                    let answer = answer(text.get().into());
+                    let answer = answer(caller, text.get().into());
                     requests.spawn(async move { (id, answer.await) });
                 }
                 _ => return Err("it sent something unexpected"),
@@ -503,7 +496,7 @@ async fn serve(
         }
         calls.fetch_add(1, Ordering::Relaxed);
         let (endpoint, time) = (call.endpoint, call.time);
-        let exchange = exchange(&mut socket, ToWorker::Call(call), &rules);
+        let exchange = exchange(&mut socket, call, &rules);
         match tokio::time::timeout(time + GRACE, exchange).await {
             Ok(Ok(answer)) => {
                 // If this is a lie, the next call only takes a little longer.
@@ -538,7 +531,7 @@ mod tests {
             time: Duration::from_secs(5),
             memory: 64 << 20,
             reuse: false,
-            requests: Requests::None,
+            requests: Requests::default(),
             env: Box::default(),
         };
         let job = Job {
@@ -633,7 +626,7 @@ mod tests {
                 time: Duration::from_secs(5),
                 memory: 64 << 20,
                 reuse: false,
-                requests: Requests::None,
+                requests: Requests::default(),
                 env: Box::default(),
             };
             let permit = None;

@@ -8,10 +8,11 @@ use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Batch, Connection, params};
 
+use crate::database::{Rights, Schema};
 use crate::{Result, set_up, text};
 
 /// The database's own list of what has run.
-const HISTORY: &str = "_migrations";
+pub const HISTORY: &str = "_migrations";
 
 #[derive(Debug, Clone)]
 pub struct Migration {
@@ -327,14 +328,27 @@ fn check_references(connection: &Connection) -> Result<()> {
     }
 }
 
-/// Runs all on an empty database. Returns what is allowed but looks wrong.
-pub fn check(migrations: &[Migration]) -> Result<Vec<String>> {
-    if migrations.is_empty() {
-        return Ok(Vec::new());
+/// What migrations make of an empty database.
+pub struct Checked {
+    /// What is allowed but looks wrong.
+    pub warnings: Vec<String>,
+    schema: Schema,
+}
+
+impl Checked {
+    /// What is wrong with the names of tables that an endpoint declares.
+    pub fn missing(&self, rights: &Rights) -> Vec<String> {
+        self.schema.missing(rights)
     }
+}
+
+/// Runs all on an empty database.
+pub fn check(migrations: &[Migration]) -> Result<Checked> {
     let mut connection = Connection::open_in_memory().map_err(text)?;
     set_up(&connection).map_err(text)?;
-    run_in(&mut connection, migrations, "", &mut |_| {})?;
+    if !migrations.is_empty() {
+        run_in(&mut connection, migrations, "", &mut |_| {})?;
+    }
     let loose = || {
         let sql = "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table'
             AND NOT strict AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name";
@@ -347,7 +361,10 @@ pub fn check(migrations: &[Migration]) -> Result<Vec<String>> {
             "the table \"{table}\" takes any type of value in any column. Write STRICT after its last bracket to prevent that"
         )
     };
-    Ok(loose().map_err(text)?.into_iter().map(warning).collect())
+    Ok(Checked {
+        warnings: loose().map_err(text)?.into_iter().map(warning).collect(),
+        schema: Schema::read(&connection).map_err(text)?,
+    })
 }
 
 /// The name for a new file, which comes after all others.
@@ -375,7 +392,7 @@ mod tests {
     const NAME: &str = "20260101000000_a.sql";
 
     fn check_sql(sql: &str) -> Result<Vec<String>> {
-        check(&[Migration::parse(NAME, sql.as_bytes())?])
+        Ok(check(&[Migration::parse(NAME, sql.as_bytes())?])?.warnings)
     }
 
     #[test]

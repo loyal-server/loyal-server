@@ -649,3 +649,76 @@ fn migrations_are_tried_on_an_empty_database() {
         "{text}"
     );
 }
+
+#[test]
+fn queries_and_rows_have_types() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    std::fs::remove_dir_all(project.join("tests")).unwrap();
+    std::fs::remove_dir_all(project.join("client")).unwrap();
+    let sql = "CREATE TABLE a (id INTEGER PRIMARY KEY, data BLOB) STRICT;";
+    save(&project, "migrations/20260101000000_a.sql", sql);
+    let check = |db: &str, body: &str| {
+        let text = format!(
+            "import {{ defineEndpoint, sql, type DatabaseError }} from 'script-server';
+export default defineEndpoint({{ name: 'greet', path: '/greet', access: 'public', {db}
+  async handler({{ db }}) {{ {body} }} }});"
+        );
+        save(&project, "endpoints/greet.ts", &text);
+        run("check", &project)
+    };
+    let db = "db: { read: ['a'] },";
+    let good = "
+      const rows: { id: number }[] = await db.all<{ id: number }>(sql`SELECT id FROM a WHERE id > ${1} AND data = ${new Uint8Array(1)}`);
+      const row: { id: number } | null = await db.first<{ id: number }>(sql`SELECT ${sql.name('id')} FROM a`);
+      const count: number = await db.run(sql.text('SELECT ?', [true]));
+      const [a, b] = await db.batch<[{ x: 1 }, { y: 2 }]>([sql`SELECT 1 AS x`, sql`SELECT 2 AS y`]);
+      const both: [1 | undefined, 2 | undefined] = [a[0]?.x, b[0]?.y];
+      const loose = (await db.all(sql`SELECT * FROM a`))[0]!.data;
+      if (loose instanceof Uint8Array) loose.toHex();
+      const code = ({} as DatabaseError).code === 'unique';";
+    let (is_ok, text) = check(db, good);
+    assert!(is_ok, "{text}");
+    for (db, body, expected) in [
+        (db, "await db.all('SELECT 1');", "endpoints/greet.ts:"),
+        (
+            db,
+            "await db.all({ text: '', values: [] });",
+            "endpoints/greet.ts:",
+        ),
+        (
+            db,
+            "await db.all(sql`SELECT ${undefined}`);",
+            "endpoints/greet.ts:",
+        ),
+        (
+            db,
+            "await db.all(sql`SELECT ${new Date()}`);",
+            "endpoints/greet.ts:",
+        ),
+        (
+            db,
+            "await db.all(sql`SELECT ${[1]}`);",
+            "endpoints/greet.ts:",
+        ),
+        (
+            db,
+            "(await db.first<{ id: number }>(sql`SELECT 1`)).id;",
+            "endpoints/greet.ts:",
+        ),
+        ("db: { reads: ['a'] },", "", "\"db\" must be like"),
+        (
+            "db: { read: ['b'] },",
+            "",
+            "greet.ts: db.read: no migration makes a table called \"b\"",
+        ),
+        (
+            "method: 'GET', db: { write: ['a'] },",
+            "",
+            "a GET endpoint cannot change anything",
+        ),
+    ] {
+        let (is_ok, text) = check(db, body);
+        assert!(!is_ok && text.contains(expected), "{db} {body}: {text}");
+    }
+}

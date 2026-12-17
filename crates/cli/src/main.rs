@@ -140,8 +140,17 @@ async fn check(project: &Path) -> Result<Checked> {
     let migrations = project::check_migrations(project).map_err(|error| error.to_string());
     let checked = check_code(project).await;
     match (migrations, checked) {
-        (Ok(warnings), Ok(mut checked)) => {
-            checked.app.warnings.extend(warnings);
+        (Ok(data), Ok(mut checked)) => {
+            let problems = checked.app.endpoints.iter().flat_map(|endpoint| {
+                let missing = endpoint.db.as_ref().map(|rights| data.missing(rights));
+                let file = &endpoint.file;
+                (missing.unwrap_or_default().into_iter()).map(move |text| format!("{file}: {text}"))
+            });
+            let problems: Vec<_> = problems.collect();
+            if !problems.is_empty() {
+                return Err(problems.join("\n").into());
+            }
+            checked.app.warnings.extend(data.warnings);
             Ok(checked)
         }
         (Err(problem), Ok(_)) => Err(problem.into()),

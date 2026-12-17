@@ -54,7 +54,7 @@ fn run(program: &Path, arguments: &[&str]) -> Output {
     Command::new(program).args(arguments).output().unwrap()
 }
 
-struct Server(Child, String);
+struct Server(Child, String, #[expect(dead_code)] TempDir);
 
 impl Drop for Server {
     fn drop(&mut self) {
@@ -65,10 +65,12 @@ impl Drop for Server {
 
 impl Server {
     fn start(program: &Path) -> Self {
+        let data = TempDir::new().unwrap();
         let mut child = Command::new(program)
             // Nothing but the file itself is needed.
             .current_dir("/")
             .env_clear()
+            .env("DATA_DIR", data.path())
             .args(["serve", "--port", "0", "--workers", "1"])
             .stdout(Stdio::piped())
             .spawn()
@@ -77,7 +79,7 @@ impl Server {
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         stdout.read_line(&mut line).unwrap();
         let address = line.trim().rsplit_once("http://").expect("an address").1;
-        Self(child, address.into())
+        Self(child, address.into(), data)
     }
 
     fn order(&self) -> String {
@@ -126,7 +128,7 @@ fn builds_the_example_into_one_program() {
         assert!(signed.status.success(), "{signed:?}");
     }
     let answer = Server::start(&path).order();
-    assert!(answer.ends_with(r#"{"total":750}"#), "{answer}");
+    assert!(answer.ends_with(r#""total":750}"#), "{answer}");
 
     assert!(build(folder.path()).status.success());
     assert!(
@@ -150,7 +152,7 @@ fn a_running_server_survives_being_replaced() {
         assert!(killed.status.success());
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let answer = server.order();
-        assert!(answer.ends_with(r#"{"total":750}"#), "{answer}");
+        assert!(answer.ends_with(r#""total":750}"#), "{answer}");
     }
 }
 

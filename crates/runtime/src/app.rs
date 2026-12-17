@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+use app_data::Rights;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,6 +13,7 @@ use crate::fetch::Allowed;
 use crate::pool::Terms;
 use crate::schema::Schema;
 use crate::text::printable;
+use crate::wire::Requests;
 use crate::{DATA_DIR, Result, query};
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -90,6 +92,9 @@ pub struct Endpoint {
     pub limits: Limits,
     /// Whether calls can share a runtime, and so what modules remember.
     pub reuse: bool,
+    /// The tables it uses. `None` if it does not use the database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub db: Option<Rights>,
 }
 
 impl Endpoint {
@@ -98,6 +103,10 @@ impl Endpoint {
             time: Duration::from_secs_f64(self.limits.seconds),
             memory: self.limits.memory_mb << 20,
             reuse: self.reuse,
+            requests: Requests {
+                db: self.db.is_some(),
+                ..Requests::default()
+            },
         }
     }
 }
@@ -177,6 +186,7 @@ struct DeclaredEndpoint {
     mcp: Option<Value>,
     limits: Option<Value>,
     reuse: Option<Value>,
+    db: Option<Value>,
     has_handler: Option<bool>,
     /// Whether its source has the word. Good enough for a warning.
     #[serde(default)]
@@ -365,6 +375,31 @@ impl Problems {
             self.add(file, problem);
         }
         browser
+    }
+
+    /// Other sites can make a browser send a `GET` with the user's cookie, so it must
+    /// not change anything.
+    fn db(
+        &mut self,
+        file: &str,
+        value: Option<&Value>,
+        method: &str,
+        is_read_only: bool,
+    ) -> Option<Rights> {
+        let Ok(rights) = Rights::deserialize(value?) else {
+            let rule = "{ read: [\"products\"], write: [\"orders\"] }, with names of tables";
+            self.add(file, format!("\"db\" must be like {rule}"));
+            return None;
+        };
+        if !rights.write.is_empty() {
+            if method == "GET" {
+                self.add(file, "db.write: a GET endpoint cannot change anything. Use another method, such as POST");
+            }
+            if is_read_only {
+                self.add(file, "db.write: the endpoint is \"readOnly\" for agents, so it cannot change anything");
+            }
+        }
+        Some(rights)
     }
 
     fn errors(&mut self, file: &str, value: Option<&Value>) -> BTreeMap<String, DeclaredError> {
@@ -604,10 +639,9 @@ impl App {
                 description.as_deref(),
                 input.as_ref(),
             );
-            if mcp.as_ref().is_some_and(|mcp| mcp.read_only)
-                && endpoint.mentions_fetch
-                && !fetch.allow.is_empty()
-            {
+            let is_read_only = mcp.as_ref().is_some_and(|mcp| mcp.read_only);
+            let db = problems.db(file, endpoint.db.as_ref(), &method, is_read_only);
+            if is_read_only && endpoint.mentions_fetch && !fetch.allow.is_empty() {
                 let warning = "is \"readOnly\" but uses fetch. Make sure that it changes nothing on other servers";
                 warnings.push(printable(&format!("{file}: {warning}")));
             }
@@ -635,6 +669,7 @@ impl App {
                 mcp,
                 limits,
                 reuse,
+                db,
             });
         }
         if problems.0.is_empty() {
@@ -912,6 +947,39 @@ mod tests {
             (json!({ "allow": ["*.example"] }), "fetch.allow: "),
         ] {
             let error = parse(config(fetch), &[]).unwrap_err();
+            assert!(error.contains(problem), "{problem}: {error}");
+        }
+    }
+
+    #[test]
+    fn checks_what_endpoints_do_with_data() {
+        let scopes = json!({ "a:read": { "access": "read", "description": "See" } });
+        let config = json!({ "name": "a", "version": "1", "scopes": scopes });
+        let parse = |changes| parse(config.clone(), &[endpoint(changes)]);
+        let both = json!({ "read": ["a"], "write": ["b"] });
+        let app = parse(json!({ "db": both })).unwrap();
+        let db = app.endpoints[0].db.as_ref().unwrap();
+        assert!(db.read == ["a"] && db.write == ["b"]);
+        assert!(app.endpoints[0].terms().requests.db);
+        assert!(!parse(json!({})).unwrap().endpoints[0].terms().requests.db);
+        let reads = json!({ "read": ["a"] });
+        assert!(parse(json!({ "method": "GET", "db": reads })).is_ok());
+
+        let mcp = json!({ "expose": true, "scope": "a:read", "readOnly": true });
+        for (changes, problem) in [
+            (json!({ "db": true }), "\"db\" must be like {"),
+            (json!({ "db": { "read": "a" } }), "\"db\" must be like {"),
+            (json!({ "db": { "reads": ["a"] } }), "\"db\" must be like {"),
+            (
+                json!({ "db": both, "method": "GET" }),
+                "a GET endpoint cannot change",
+            ),
+            (
+                json!({ "db": both, "description": "x", "mcp": mcp }),
+                "is \"readOnly\" for agents, so it cannot change",
+            ),
+        ] {
+            let error = parse(changes).unwrap_err();
             assert!(error.contains(problem), "{problem}: {error}");
         }
     }

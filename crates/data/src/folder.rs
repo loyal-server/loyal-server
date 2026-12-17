@@ -8,6 +8,7 @@ use std::sync::Mutex;
 
 use rusqlite::{Connection, OpenFlags};
 
+use crate::database::{Database, Rights};
 use crate::migrations::{self, Applied, Migration};
 use crate::{Result, set_up, text};
 
@@ -127,6 +128,22 @@ impl Folder {
             }
             Err(error) => Err(self.database_problem(error)),
         }
+    }
+
+    /// For the queries of endpoints, each with its name and what it may use. Must
+    /// come after [`Self::migrate`].
+    pub fn open(&self, users: &[(&str, Option<&Rights>)]) -> Result<Database> {
+        self.create().map_err(|error| self.problem(error))?;
+        self.lock()?;
+        let mut connections = vec![self.connect()?];
+        let processors = std::thread::available_parallelism().map_or(1, |count| count.get());
+        for _ in 0..processors.clamp(2, 8) {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let connection = Connection::open_with_flags(self.app(), flags)
+                .and_then(|connection| set_up(&connection).map(|()| connection));
+            connections.push(connection.map_err(|error| self.database_problem(error))?);
+        }
+        Database::start(connections, users)
     }
 
     fn database_problem(&self, error: rusqlite::Error) -> String {

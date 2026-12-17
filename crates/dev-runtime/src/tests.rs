@@ -14,8 +14,8 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_TYPE, HOST};
 use runtime::{
-    Address, Answer, Asks, Detail, Endpoints, Failure, Given, Options, Program, Proxies,
-    QUEUE_TIME, Result, Rules, Server, Terms,
+    Address, Answer, Detail, Endpoints, Failure, Given, Options, Program, Proxies, QUEUE_TIME,
+    Requests, Result, Rules, Server, Terms,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
@@ -55,10 +55,10 @@ pub async fn run(app: &Path, tests: &Path, env: &HashMap<String, String>) -> Res
         Proxies::default(),
     );
     let answerer = fetches.clone();
-    let answer: Answer = Arc::new(move |text| answer(&server, &answerer, &text));
+    let answer: Answer = Arc::new(move |_, text| answer(&server, &answerer, &text));
     let rules = |_: &Tests| {
         Ok(Rules {
-            asks: Asks::Anything(answer),
+            answer: Some(answer),
             ..Rules::default()
         })
     };
@@ -75,6 +75,10 @@ pub async fn run(app: &Path, tests: &Path, env: &HashMap<String, String>) -> Res
         let start = Instant::now();
         let terms = Terms {
             time: TIME,
+            requests: Requests {
+                any: true,
+                ..Requests::default()
+            },
             ..Terms::default()
         };
         let until = start + QUEUE_TIME;

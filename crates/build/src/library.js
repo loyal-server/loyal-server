@@ -84,6 +84,39 @@ class Schema {
   }
 }
 
+/// Where the runtime finds the parts of a query. JSON cannot contain a symbol, so
+/// nothing that a user sends is ever taken for one.
+const parts = Symbol.for("script-server.sql");
+
+const query = (text, values) =>
+  Object.freeze({ [parts]: Object.freeze({ text, values: Object.freeze(values) }) });
+
+const name = (text) => {
+  if (typeof text !== "string" || text === "") throw wrong("sql.name needs the name of a column or table", name);
+  return query(`"${text.replaceAll('"', '""')}"`, []);
+};
+const text = (source, values = []) => {
+  if (typeof source !== "string" || !Array.isArray(values)) throw wrong("use sql.text(text, values)", text);
+  return query(source, [...values]);
+};
+/// Text becomes part of the query, and values never do. Both are as written, since
+/// backslashes mean nothing in SQL.
+const template = ({ raw }, ...given) => {
+  let sql = raw[0];
+  const values = [];
+  for (let i = 0; i < given.length; i++) {
+    const inner = given[i]?.[parts];
+    sql += inner ? inner.text : "?";
+    values.push(...(inner ? inner.values : [given[i]]));
+    sql += raw[i + 1];
+  }
+  return query(sql, values);
+};
+// Functions have a name already, which cannot just be assigned.
+export const sql = Object.freeze(
+  Object.defineProperties(template, { name: { value: name }, text: { value: text } }),
+);
+
 const bounds = ({ type }) => {
   if (type === "string") return ["minLength", "maxLength"];
   if (type === "array") return ["minItems", "maxItems"];

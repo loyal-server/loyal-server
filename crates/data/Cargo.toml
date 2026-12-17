@@ -10,5 +10,12 @@ workspace = true
 
 [dependencies]
 app-bundle.workspace = true
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks"] }
+base64 = "0.22"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "hooks", "limits"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

@@ -139,8 +139,8 @@ fn migrations(project: &Path) -> Result<Vec<Migration>> {
     }
 }
 
-/// Tries all migrations on an empty database. Returns warnings.
-pub fn check_migrations(project: &Path) -> Result<Vec<String>> {
+/// Tries all migrations on an empty database.
+pub fn check_migrations(project: &Path) -> Result<app_data::Checked> {
     Ok(app_data::check(&migrations(project)?)?)
 }
 

@@ -7,13 +7,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_bundle::Bundle;
-use app_data::{Folder, Migration};
+use app_data::{Folder, Migration, Query};
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::{Method, Response, StatusCode};
 use http_body_util::BodyExt;
 use hyper::body::Body as _;
+use serde::Deserialize;
 use serde_json::json;
 use serde_json::value::RawValue;
 use tokio::sync::Semaphore;
@@ -22,10 +23,11 @@ use crate::address::{Address, Foreign};
 use crate::app::{App, Endpoint};
 use crate::client::Proxies;
 use crate::connection::{self, Limits};
+use crate::database::{self, Queries};
 use crate::env::Env;
 use crate::fetch::{Fetcher, Outside};
 use crate::log::log;
-use crate::pool::{Asks, Options, QUEUE_TIME, Rules};
+use crate::pool::{Answer, Options, QUEUE_TIME, Rules};
 use crate::program::{Failure, Program};
 use crate::queue::Gate;
 use crate::rate::Rates;
@@ -81,17 +83,23 @@ impl Endpoints {
         let rules = |app: &App| {
             let env = Env::read(&app.env, env, |name| std::env::var_os(name))?;
             migrate(data, &migrations, &app.version)?;
-            if app.fetch.allow.is_empty() {
-                let asks = Asks::Nothing;
-                return Ok(Rules { asks, env });
-            }
             let agent = format!("{}/{}", app.name, app.version);
             let fetcher = Arc::new(Fetcher::new(app.fetch.allow.clone(), agent, outside));
-            let asks = Asks::Fetch(Arc::new(move |question| {
-                let fetcher = fetcher.clone();
-                Box::pin(async move { fetcher.answer(&question).await })
-            }));
-            Ok(Rules { asks, env })
+            let queries = Arc::new(Queries::start(data, &app.endpoints)?);
+            let answer: Answer = Arc::new(move |caller, question| {
+                let (fetcher, queries) = (fetcher.clone(), queries.clone());
+                Box::pin(async move {
+                    match serde_json::from_str(&question) {
+                        Ok(Question::Fetch(question)) => fetcher.answer(question.get()).await,
+                        Ok(Question::Db(asked)) => {
+                            queries.answer(caller, asked, question.len()).await
+                        }
+                        Err(_) => database::refusal("the server does not know this request"),
+                    }
+                })
+            });
+            let answer = Some(answer);
+            Ok(Rules { answer, env })
         };
         let (app, program) = Program::start(bundle, options, App::parse, rules).await?;
         // One that hangs must not take every runtime.
@@ -114,14 +122,24 @@ impl Endpoints {
     }
 }
 
+/// What a worker asks for during a call.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Question {
+    Fetch(Box<RawValue>),
+    Db(Vec<Query>),
+}
+
 /// Without a data folder, an app can have no migrations.
 pub fn needs_no_data(migrations: &[Migration]) -> Result<()> {
     match migrations {
         [] => Ok(()),
-        _ => Err(format!(
-            "the app stores data, so set {DATA_DIR} to a folder for it, such as /var/lib/my-app"
-        )),
+        _ => Err(needs_data()),
     }
+}
+
+pub fn needs_data() -> String {
+    format!("the app stores data, so set {DATA_DIR} to a folder for it, such as /var/lib/my-app")
 }
 
 fn migrate(data: Option<&Folder>, migrations: &[Migration], version: &str) -> Result<()> {
@@ -530,7 +548,8 @@ async fn call(
     let until = Instant::now() + QUEUE_TIME;
     let called = match endpoints.gates[index].enter(until).await {
         Some(permit) => {
-            let terms = endpoint.terms();
+            let mut terms = endpoint.terms();
+            terms.requests.fetch = !endpoints.app.fetch.allow.is_empty();
             let call = (endpoints.program).call(name, index, input, terms, Some(permit), until);
             call.await
         }

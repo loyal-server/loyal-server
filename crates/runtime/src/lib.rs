@@ -7,6 +7,7 @@ mod app;
 mod browser;
 mod client;
 mod connection;
+mod database;
 mod env;
 mod fetch;
 mod http;
@@ -37,10 +38,11 @@ pub use client::{Proxies, TRUSTED_PROXIES};
 pub use fetch::{Answer as FetchAnswer, Outside, Question as FetchQuestion};
 pub use http::{Detail, Endpoints, Server, error, needs_no_data, serve};
 pub use log::finish as finish_log;
-pub use pool::{Answer, Asks, Given, Options, QUEUE_TIME, Rules, Terms};
+pub use pool::{Answer, Given, Options, QUEUE_TIME, Rules, Terms};
 pub use program::{Failure, Program};
 pub use query::{is_used_by as uses_query, write as write_query};
 pub use schema::Schema;
+pub use wire::Requests;
 
 /// Names the folder for the app's data.
 pub const DATA_DIR: &str = "DATA_DIR";

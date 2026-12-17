@@ -83,12 +83,12 @@ pub struct Request {
 
 /// What the handler gets to make requests with. It does not limit what code that
 /// has broken out of V8 can send, so the server must check every request.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Allow {
-    /// `fetch`
-    Fetch,
-    /// `request`, which sends any JSON.
-    Any,
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Allow {
+    pub fetch: bool,
+    pub db: bool,
+    /// `request`, which sends any JSON, and nothing else.
+    pub any: bool,
 }
 
 /// Absent unless the server allows requests for this call.

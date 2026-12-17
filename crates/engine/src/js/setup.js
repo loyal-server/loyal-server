@@ -16,7 +16,7 @@
   const { isView } = ArrayBuffer;
   const { fromBase64 } = Uint8Array;
   const { toBase64, toHex } = Uint8Array.prototype;
-  const { toWellFormed } = String.prototype;
+  const { indexOf, slice, toWellFormed } = String.prototype;
   const toSource = Function.prototype.toString;
 
   const format = (value) => {
@@ -45,6 +45,21 @@
     if (typeof text !== "string") throw new TypeError("the request is not a JSON value");
     return parse(await op_request(text));
   });
+
+  // A problem with a stack that starts at `from`, where the developer's code called
+  // us. Otherwise it would be lost if the handler returns our promise.
+  const { captureStackTrace } = Error;
+  class DatabaseError extends Error {
+    constructor({ code, message }, at) {
+      super(message);
+      defineProperty(this, "code", { __proto__: null, value: code, enumerable: true });
+      const { stack } = at;
+      if (typeof stack === "string") this.stack = `DatabaseError: ${message}${apply(slice, stack, [apply(indexOf, stack, ["\n"])])}`;
+    }
+    static {
+      defineProperty(this.prototype, "name", { __proto__: null, value: "DatabaseError" });
+    }
+  }
 
   // The server sends text as it is, and all other content as base64. App code can
   // confuse the next two by replacing built-ins, but only for itself.
@@ -151,9 +166,9 @@
       bytes: async () => (typeof body === "string" ? toBytes(body) : apply(fromBase64, Uint8Array, [body.base64])),
     });
   };
-  const fetchWith = (allow) =>
+  const fetchWith = (isAllowed) =>
     freeze(async (url, options) => {
-      if (allow !== "fetch") throw new Error('fetch can reach nothing: app.config.ts has no hosts in "fetch.allow"');
+      if (!isAllowed) throw new Error('fetch can reach nothing: app.config.ts has no hosts in "fetch.allow"');
       const { method = "GET", headers = {}, body, ...other } = options ?? {};
       // Ignoring `redirect` or `signal`, for example, would be a surprise.
       const unknown = keys(other);
@@ -164,11 +179,75 @@
       const texts = { __proto__: null };
       for (let i = 0; i < names.length; i++) texts[names[i]] = toText(headers[names[i]]);
       const question = { url: toText(url), method: toText(method), headers: texts, body: toContent(body) };
-      const answer = await request(question);
+      const answer = await request({ fetch: question });
       if (answer.error !== undefined) throw new Error(`fetch failed: ${answer.error}`);
       return answered(answer);
     });
-  const fetches = { __proto__: null, "": fetchWith(""), fetch: fetchWith("fetch") };
+  const noFetch = fetchWith(false), fetch = fetchWith(true);
+
+  // What `sql` makes has this. Data from outside cannot, so it is never a query.
+  const sqlParts = Symbol.for("script-server.sql");
+  const toValue = (value) => {
+    switch (typeof value) {
+      case "string":
+        return value;
+      case "boolean":
+        return value ? 1 : 0;
+      case "number":
+        // JSON would turn these into null.
+        if (value - value !== 0) throw new TypeError(`a query cannot contain ${value}`);
+        return value;
+      case "undefined":
+        throw new TypeError("a value in the query is undefined. Use null for no value");
+      case "object": {
+        if (value === null) return null;
+        if (value instanceof Date) throw new TypeError("a query cannot contain a Date. Use toISOString() or getTime()");
+        const hint = "a query can contain text, numbers, true, false, null and bytes. For lists and objects, use JSON.stringify, and json_each in the query";
+        return { base64: apply(toBase64, toView(value, hint), []) };
+      }
+      default:
+        throw new TypeError(`a query cannot contain a ${typeof value}`);
+    }
+  };
+  const toQuery = (query, want) => {
+    const parts = typeof query === "object" && query !== null ? query[sqlParts] : undefined;
+    if (parts === undefined) throw new TypeError("queries must be made with sql`...`, which keeps values apart from the query");
+    const values = [];
+    for (let i = 0; i < parts.values.length; i++) values[i] = toValue(parts.values[i]);
+    return { text: parts.text, values, want };
+  };
+  const toRows = ({ rows, bytes }) => {
+    for (let i = 0; i < bytes.length; i++) {
+      for (let j = 0; j < rows.length; j++) {
+        const value = rows[j][bytes[i]];
+        if (value !== null && typeof value === "object") rows[j][bytes[i]] = apply(fromBase64, Uint8Array, [value.base64]);
+      }
+    }
+    return rows;
+  };
+  const databaseWith = (isAllowed) => {
+    const ask = async (queries, from) => {
+      if (!isAllowed) throw new Error('this endpoint has no "db". Declare the tables it uses, such as db: { read: ["products"] }');
+      const at = {};
+      captureStackTrace(at, from);
+      const answer = await request({ db: queries });
+      if (answer.error !== undefined) throw new DatabaseError(answer.error, at);
+      return answer.results;
+    };
+    const all = async (query) => toRows((await ask([toQuery(query, "all")], all))[0]);
+    const first = async (query) => toRows((await ask([toQuery(query, "first")], first))[0])[0] ?? null;
+    const run = async (query) => (await ask([toQuery(query, "count")], run))[0].changes;
+    const batch = async (queries) => {
+      const asked = [], results = [];
+      for (let i = 0; i < queries.length; i++) asked[i] = toQuery(queries[i], "all");
+      if (asked.length === 0) return results;
+      const answers = await ask(asked, batch);
+      for (let i = 0; i < answers.length; i++) results[i] = toRows(answers[i]);
+      return results;
+    };
+    return freeze({ all: freeze(all), first: freeze(first), run: freeze(run), batch: freeze(batch) });
+  };
+  const noDatabase = databaseWith(false), database = databaseWith(true);
 
   // Tells a handler's declared errors from all others. App code can make one with
   // any code, through `constructor`, so Rust checks what the endpoint declares.
@@ -288,7 +367,7 @@
 
   // What the app declares, for Rust to check. `other` names the fields we do not
   // know, since ignoring one could mean ignoring a rule the developer relies on.
-  const checkedFields = ["input", "output", "errors", "mcp", "limits", "reuse"];
+  const checkedFields = ["input", "output", "errors", "mcp", "limits", "reuse", "db"];
   const describe = (app) => {
     // JSON leaves out functions, which would look as if nothing was declared.
     const declared = (value) => (typeof value === "function" || typeof value === "symbol" ? false : value);
@@ -324,7 +403,8 @@
       return new DeclaredError(code);
     });
     const context = { input: parse(inputJson), error, log, sleep };
-    const isTest = allow === "any";
+    // As in `Allow`.
+    const isTest = (allow & 4) !== 0;
     const add = (name, value) => defineProperty(context, name, { __proto__: null, value, enumerable: true });
     if (isTest) {
       add("request", request);
@@ -332,7 +412,8 @@
       const env = parse(envJson) ?? {};
       setPrototypeOf(env, null);
       add("env", freeze(env));
-      add("fetch", fetches[allow]);
+      add("fetch", (allow & 1) !== 0 ? fetch : noFetch);
+      add("db", (allow & 2) !== 0 ? database : noDatabase);
       add("crypto", crypto);
     }
     let output;

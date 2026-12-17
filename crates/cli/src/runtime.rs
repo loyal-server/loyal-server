@@ -34,8 +34,10 @@ pub struct Variable {
 
 #[derive(Deserialize)]
 pub struct Endpoint {
+    pub file: String,
     pub method: String,
     pub path: String,
+    pub db: Option<app_data::Rights>,
 }
 
 #[derive(Deserialize)]

@@ -46,12 +46,18 @@ pub struct Call {
 
 /// What a handler may ask the server for. This only decides which functions it
 /// gets. What it asks for is checked by the server.
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum Requests {
-    None,
-    Fetch,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Requests {
+    pub fetch: bool,
+    pub db: bool,
     /// Anything, for tests.
-    Any,
+    pub any: bool,
+}
+
+impl Requests {
+    pub fn is_none(self) -> bool {
+        self == Self::default()
+    }
 }
 
 #[derive(Serialize, Deserialize)]

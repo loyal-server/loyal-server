@@ -1,14 +1,17 @@
 //! The folder with an app's databases, and the migrations that set them up. The
 //! CLI uses this too, so nothing here can run app code.
 
+mod database;
 mod folder;
 mod migrations;
 
 use rusqlite::Connection;
 use rusqlite::config::DbConfig;
+use rusqlite::limits::Limit;
 
+pub use database::{Database, Problem, Query, Rights};
 pub use folder::{Folder, Status};
-pub use migrations::{Migration, check, new_name};
+pub use migrations::{Checked, Migration, check, new_name};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -32,5 +35,24 @@ fn set_up(connection: &Connection) -> rusqlite::Result<()> {
     ] {
         connection.set_db_config(setting, is_on)?;
     }
+    // Against queries made to use up memory or to reach rare parts of SQLite. They
+    // are the same everywhere, so that a migration cannot make what others cannot
+    // read.
+    for (limit, most) in [
+        (Limit::SQLITE_LIMIT_LENGTH, 8 * 1024 * 1024),
+        (Limit::SQLITE_LIMIT_SQL_LENGTH, 1024 * 1024),
+        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 200),
+        (Limit::SQLITE_LIMIT_COMPOUND_SELECT, 100),
+        (Limit::SQLITE_LIMIT_VDBE_OP, 1_000_000),
+        (Limit::SQLITE_LIMIT_ATTACHED, 0),
+        (Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 1000),
+        (Limit::SQLITE_LIMIT_VARIABLE_NUMBER, 10_000),
+        (Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 50),
+        (Limit::SQLITE_LIMIT_WORKER_THREADS, 0),
+    ] {
+        connection.set_limit(limit, most)?;
+    }
+    // In kB.
+    connection.pragma_update(None, "cache_size", -8000)?;
     connection.pragma_update(None, "foreign_keys", true)
 }

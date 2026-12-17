@@ -1,5 +1,4 @@
-import { defineEndpoint, schema } from "script-server";
-import { prices } from "../lib/prices";
+import { defineEndpoint, schema, sql } from "script-server";
 
 export default defineEndpoint({
   name: "prices.list",
@@ -7,6 +6,7 @@ export default defineEndpoint({
   method: "GET",
   path: "/api/prices",
   access: "public",
+  db: { read: ["products"] },
   input: schema.object({
     most: schema.int().min(0).optional().describe("Leave out products above this price, in cents"),
   }),
@@ -14,7 +14,10 @@ export default defineEndpoint({
   // Safe, because nothing outside the handler ever changes.
   reuse: true,
   mcp: { expose: true, scope: "orders:read", readOnly: true },
-  handler({ input: { most = Infinity } }) {
-    return Object.fromEntries(Object.entries(prices).filter(([, price]) => price <= most));
+  async handler({ input: { most = null }, db }) {
+    const products = await db.all<{ sku: string; price: number }>(
+      sql`SELECT sku, price FROM products WHERE ${most} IS NULL OR price <= ${most} ORDER BY sku`,
+    );
+    return Object.fromEntries(products.map(({ sku, price }) => [sku, price]));
   },
 });

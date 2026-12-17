@@ -180,12 +180,64 @@ declare module "script-server" {
      * gets no answer. An answer with an error status does not throw.
      */
     fetch(url: string, options?: FetchOptions): Promise<FetchAnswer>;
+    /** The app's database. Only for the tables that the endpoint declares under `db`. */
+    db: Database;
     /** What app.config.ts declares under `env`. */
     env: Env;
     crypto: Crypto;
     log(...values: unknown[]): void;
     /** Time spent waiting counts towards the time limit. */
     sleep(milliseconds: number): Promise<void>;
+  }
+
+  /** A query. Make it with `sql`. */
+  export interface Sql {
+    readonly [query]: true;
+  }
+  const query: unique symbol;
+
+  /** What a row can contain. Numbers are exact up to `Number.MAX_SAFE_INTEGER`. */
+  export type SqlValue = string | number | null | Uint8Array<ArrayBuffer>;
+  /** What a query can contain. `true` and `false` become 1 and 0. */
+  export type SqlInput = string | number | boolean | null | Uint8Array | ArrayBuffer;
+
+  /**
+   * Writes a query, such as `sql\`SELECT * FROM orders WHERE id = ${id}\``. Values
+   * are sent apart from the text, so they cannot change what the query does. Another
+   * query can be a part of it.
+   */
+  export const sql: {
+    (text: TemplateStringsArray, ...values: (SqlInput | Sql)[]): Sql;
+    /** The name of a column or table, in quotes. */
+    name(name: string): Sql;
+    /** For query builders. Never put anything from a user into `text`. */
+    text(text: string, values?: readonly SqlInput[]): Sql;
+  };
+
+  /**
+   * Every call is complete when its promise is done, and then also survives a power
+   * cut. Throws a `DatabaseError`. The types of rows are not checked.
+   */
+  export interface Database {
+    /** All rows, at most 8 MB. */
+    all<Row extends object = Record<string, SqlValue>>(query: Sql): Promise<Row[]>;
+    /** The first row, or `null`. */
+    first<Row extends object = Record<string, SqlValue>>(query: Sql): Promise<Row | null>;
+    /** Returns how many rows it changed. */
+    run(query: Sql): Promise<number>;
+    /**
+     * Runs all of them, or none if one fails. Nothing else changes between them.
+     * Returns the rows of each.
+     */
+    batch<Rows extends object[] = Record<string, SqlValue>[]>(
+      queries: readonly Sql[],
+    ): Promise<{ [Place in keyof Rows]: Rows[Place][] }>;
+  }
+
+  export interface DatabaseError extends Error {
+    name: "DatabaseError";
+    /** Which rule of the table the query broke, if it did. */
+    code: "unique" | "foreign_key" | "not_null" | "check" | "other";
   }
 
   /** Text counts as UTF-8. */
@@ -248,6 +300,11 @@ declare module "script-server" {
     errors?: Record<Code, { /** From 400 to 499. */ status: number; message: string }>;
     /** Whether agents can use it on behalf of a user. Needs a `description`. */
     mcp?: { expose: true; scope: string; /** Changes nothing. */ readOnly?: boolean } | { expose: false };
+    /**
+     * The tables and views it uses, also through triggers and views. It can use no
+     * others. An endpoint with the method "GET" or `readOnly` can only read.
+     */
+    db?: { read?: string[]; /** Can be read too. */ write?: string[] };
     limits?: {
       /** Including time spent waiting. 5 if left out, and at most 60. */
       seconds?: number;

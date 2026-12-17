@@ -21,6 +21,11 @@ context.crypto.randomUUID
 context.crypto.sha256
 context.crypto.sha512
 context.crypto.timingSafeEqual
+context.db
+context.db.all
+context.db.batch
+context.db.first
+context.db.run
 context.env
 context.error
 context.fetch
