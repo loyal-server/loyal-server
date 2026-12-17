@@ -66,21 +66,21 @@ fn the_example_is_in_order() {
         .unwrap();
     let app: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(app["scopes"]["orders:read"]["access"], "read");
-    let create = &app["endpoints"][0];
-    assert_eq!(create["access"], "public");
+    let create = &app["endpoints"][1];
+    assert_eq!(create["access"], "user");
     assert_eq!(create["errors"]["unknown_sku"]["status"], 404);
     assert_eq!(create["input"]["properties"]["quantity"]["maximum"], 100);
     assert_eq!(
-        app["endpoints"][1]["limits"],
+        app["endpoints"][3]["limits"],
         serde_json::json!({ "seconds": 0.5, "memoryMB": 64, "bodyKB": 1024, "atOnce": 2, "perMinute": 300 })
     );
-    assert_eq!(app["endpoints"][2]["reuse"], true);
+    assert_eq!(app["endpoints"][4]["reuse"], true);
     assert_eq!(
-        app["endpoints"][2]["mcp"],
+        app["endpoints"][4]["mcp"],
         serde_json::json!({ "scope": "orders:read", "readOnly": true })
     );
     let (is_ok, text) = run("test", &project);
-    assert!(is_ok && text.contains("8 passed"), "{text}");
+    assert!(is_ok && text.contains("11 passed"), "{text}");
 }
 
 #[test]
@@ -863,4 +863,56 @@ test('starts with the defaults', async ({ app }) => {
         let (is_ok, text) = run("check", &project);
         assert!(!is_ok && text.contains(expected), "{text}");
     }
+}
+
+#[test]
+fn users_have_types_and_tests_can_be_anyone() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    let config = "import { defineApp } from 'script-server';
+export default defineApp({ name: 'shop', version: '1', roles: ['customer', 'staff'] });";
+    save(&project, "app.config.ts", config);
+    let endpoint = |name: &str, access: &str, body: &str| {
+        let text = format!(
+            "import {{ defineEndpoint, schema }} from 'script-server';
+export default defineEndpoint({{ name: '{name}', path: '/{name}', access: {access}, output: schema.string(),
+  handler: ({{ user }}) => {{
+    {body}
+  }} }});"
+        );
+        save(&project, &format!("endpoints/{name}.ts"), &text);
+    };
+    endpoint("anyone", "'public'", "return user?.id ?? 'nobody';");
+    endpoint(
+        "staff",
+        "['staff']",
+        "const role: 'customer' | 'staff' = user.role; return role + user.id + user.email;",
+    );
+    let test = "import { expect, test } from 'script-server/test';
+test('is anyone', async ({ app }) => {
+  expect((await app.call('anyone')).output).toBe('nobody');
+  expect((await app.as('customer').call('anyone')).output).toBe('dev-customer');
+  expect((await app.as('staff', 'sam').call('staff')).output).toBe('staffdev-samsam@dev.test');
+  expect((await app.as('customer', 'sam').call('staff')).error?.code).toBe('not_allowed');
+  // @ts-expect-error
+  await expect(app.as('boss').call('anyone')).toThrow('the app has no role \"boss\"');
+});";
+    save(&project, "tests/users.test.ts", test);
+    let (is_ok, text) = run("test", &project);
+    assert!(is_ok, "{text}");
+    let (is_ok, text) = run("check", &project);
+    assert!(
+        is_ok && text.contains("  POST   /staff      staff\n"),
+        "{text}"
+    );
+
+    endpoint("anyone", "'public'", "return user.id;");
+    let (is_ok, text) = run("check", &project);
+    assert!(
+        !is_ok && text.contains("endpoints/anyone.ts:4:12"),
+        "{text}"
+    );
+    endpoint("anyone", "['boss']", "return user.id;");
+    let (is_ok, text) = run("check", &project);
+    assert!(!is_ok && text.contains("does not have \"boss\""), "{text}");
 }

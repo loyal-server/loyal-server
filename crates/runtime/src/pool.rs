@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use app_data::Transaction;
+use app_data::{Transaction, User};
 use engine::Limits;
 use sandbox::Handover;
 use serde_json::value::RawValue;
@@ -108,6 +108,19 @@ pub struct Rules {
     pub answer: Option<Answer>,
     pub env: Env,
     pub values: Values,
+}
+
+/// What one call is about.
+pub struct Passed {
+    pub input: Box<RawValue>,
+    /// Who is signed in.
+    pub user: Option<User>,
+}
+
+impl From<Box<RawValue>> for Passed {
+    fn from(input: Box<RawValue>) -> Self {
+        Self { input, user: None }
+    }
 }
 
 /// What one call may use.
@@ -300,7 +313,7 @@ impl Pool {
     pub async fn call(
         &self,
         endpoint: u32,
-        input: Box<RawValue>,
+        Passed { input, user }: Passed,
         terms: Terms,
         permit: Option<Permit>,
         until: Instant,
@@ -314,7 +327,7 @@ impl Pool {
             memory: terms.memory,
             reuse: terms.reuse,
             requests: terms.requests,
-            values: self.rules.values.get(),
+            values: self.rules.values.get(user.as_ref()),
         };
         let job = Job {
             call,

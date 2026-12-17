@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use app_data::{Folder, Stored};
+use app_data::{Folder, Stored, User};
 use serde_json::Value;
 use serde_json::value::RawValue;
 
@@ -21,13 +21,21 @@ const PAUSE: Duration = Duration::from_millis(500);
 /// Bytes of one value. All of them go to the worker with each call.
 const LONGEST: usize = 16 * 1024;
 
-/// Values for handlers as they are now, as JSON.
+/// Values for handlers as they are now. This is the start of a JSON object, or
+/// nothing for handlers that get none.
 #[derive(Clone, Default)]
-pub struct Values(Arc<RwLock<Box<RawValue>>>);
+pub struct Values(Arc<RwLock<String>>);
 
 impl Values {
-    pub fn get(&self) -> Box<RawValue> {
-        self.0.read().unwrap().clone()
+    /// Together with what is only for one call.
+    pub fn get(&self, user: Option<&User>) -> Box<RawValue> {
+        let values = self.0.read().unwrap();
+        if values.is_empty() {
+            return RawValue::NULL.to_owned();
+        }
+        let user = serde_json::to_string(&user).expect("is plain data");
+        let values = format!("{values},\"user\":{user}}}");
+        RawValue::from_string(values).expect("is made of JSON")
     }
 }
 
@@ -318,8 +326,7 @@ impl Settings {
         }
         *last = Last { stored, ignored };
         let env = self.env.get();
-        let values = format!(r#"{{"env":{env},"settings":{settings},"features":{features}}}"#);
-        let values = RawValue::from_string(values).expect("is made of JSON");
+        let values = format!(r#"{{"env":{env},"settings":{settings},"features":{features}"#);
         *self.values.0.write().unwrap() = values;
     }
 

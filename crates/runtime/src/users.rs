@@ -1,0 +1,142 @@
+//! `my-app users`, with which operators manage accounts.
+
+use app_bundle::Bundle;
+use app_data::{Folder, Listed, State};
+use clap::Subcommand;
+use runtime::{Address, Result};
+
+const HOUR: i64 = 60 * 60;
+
+#[derive(Subcommand)]
+pub enum Change {
+    /// Print a link with which somebody can make an account, for 7 days
+    Invite {
+        email: String,
+        /// [default: the first role of the app]
+        #[arg(long)]
+        role: Option<String>,
+    },
+    /// Print a link that signs in a user, for 1 hour
+    Link { email: String },
+    /// Give a user another role
+    Role { email: String, role: String },
+    /// End all sessions of a user
+    SignOut { email: String },
+    /// Keep a user out, but keep the account
+    Disable { email: String },
+    /// Let a disabled user in again
+    Enable { email: String },
+    /// Delete an account or an invitation. What the app has stored about the user
+    /// stays
+    Delete { email: String },
+}
+
+pub async fn run(
+    bundle: &Bundle,
+    data: &Folder,
+    address: &Address,
+    change: Option<Change>,
+) -> Result<()> {
+    let roles = runtime::describe(bundle).await?.roles;
+    let Some(first) = roles.first() else {
+        return Err("the app has no users, because app.config.ts declares no roles".into());
+    };
+    let check = |role: &str| match roles.iter().any(|one| one == role) {
+        true => Ok(()),
+        false => Err(format!(
+            "there is no role {role:?}. There are: {}",
+            roles.join(", ")
+        )),
+    };
+    let users = data.users()?;
+    let now = runtime::now();
+    let found = |is_found, email: &str, done: String| match is_found {
+        true => {
+            println!("{done}");
+            Ok(())
+        }
+        false => Err(format!("there is no user {email}")),
+    };
+    let link = |email: &str, role: Option<&str>, time| {
+        let secret = runtime::secret();
+        users.add_link(&runtime::hash(&secret), email, role, now + time)?;
+        println!("{}", address.link(&secret));
+        if *address == Address::Local {
+            eprintln!("PUBLIC_URL is not set, so this is for port 3000 of this computer");
+        }
+        Ok(())
+    };
+    match change {
+        None => {
+            let all = users.list(now)?;
+            if all.is_empty() {
+                println!("there are no users yet");
+            }
+            let width = |of: fn(&Listed) -> &str| {
+                all.iter()
+                    .map(|one| of(one).chars().count())
+                    .max()
+                    .unwrap_or_default()
+            };
+            let (emails, names) = (width(|one| &one.email), width(|one| &one.role));
+            for Listed { email, role, state } in &all {
+                let state = match state {
+                    State::SignedIn => "signed in".into(),
+                    State::SignedOut => "signed out".into(),
+                    State::Disabled => "disabled".into(),
+                    State::Invited(ends) => format!("invited until {ends}"),
+                };
+                let unknown = match check(role) {
+                    Ok(()) => "",
+                    Err(_) => {
+                        ". This version of the app does not have the role, so it gives no rights"
+                    }
+                };
+                println!("{email:<emails$}  {role:<names$}  {state}{unknown}");
+            }
+            Ok(())
+        }
+        Some(Change::Invite { email, role }) => {
+            let role = role.as_ref().unwrap_or(first);
+            check(role)?;
+            if !runtime::is_email(email.trim()) {
+                return Err(format!("{email:?} is not an email address"));
+            }
+            if users.find(&email)?.is_some() {
+                return Err(format!(
+                    "{email} has an account already. For a link to sign in, use: users link {email}"
+                ));
+            }
+            link(&email, Some(role), 7 * 24 * HOUR)
+        }
+        Some(Change::Link { email }) => match users.find(&email)? {
+            Some(user) if users.is_disabled(&user.id)? => Err(format!(
+                "{email} is disabled. To change that, use: users enable {email}"
+            )),
+            Some(_) => link(&email, None, HOUR),
+            None => Err(format!("there is no user {email}")),
+        },
+        Some(Change::Role { email, role }) => {
+            check(&role)?;
+            let done = format!("{email} has the role {role}");
+            found(users.set_role(&email, &role)?, &email, done)
+        }
+        Some(Change::SignOut { email }) => {
+            let done = format!("ended all sessions of {email}");
+            found(users.sign_out(&email)?, &email, done)
+        }
+        Some(Change::Disable { email }) => {
+            let done = format!("{email} is disabled");
+            found(users.set_disabled(&email, true)?, &email, done)
+        }
+        Some(Change::Enable { email }) => {
+            let done = format!("{email} can sign in again");
+            found(users.set_disabled(&email, false)?, &email, done)
+        }
+        Some(Change::Delete { email }) => {
+            let done =
+                format!("deleted {email}. What the app has stored about them is still there");
+            found(users.delete(&email)?, &email, done)
+        }
+    }
+}

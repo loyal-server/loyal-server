@@ -6,6 +6,7 @@ use axum::http::{Method, Uri};
 use url::{Origin, Url};
 
 use crate::Result;
+use crate::auth::LINK;
 
 /// The environment value that holds it.
 pub const PUBLIC_URL: &str = "PUBLIC_URL";
@@ -49,7 +50,22 @@ fn origin(text: &str) -> Option<Origin> {
         .then(|| url.origin())
 }
 
+/// Whether a request says which page has sent it. Browsers always do, at least for
+/// those that can change something.
+pub fn names_its_page(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::ORIGIN) || headers.contains_key(FETCH_SITE)
+}
+
 impl Address {
+    /// What somebody opens to sign in.
+    pub fn link(&self, secret: &str) -> String {
+        match self {
+            Self::Public(url) => format!("{}{LINK}{secret}", url.origin().ascii_serialization()),
+            // Where the app is if nobody has chosen another port.
+            Self::Local => format!("http://localhost:3000{LINK}{secret}"),
+        }
+    }
+
     /// `value` is that of [`PUBLIC_URL`].
     pub fn parse(value: Option<&str>) -> Result<Self> {
         let Some(text) = value.filter(|text| !text.is_empty()) else {

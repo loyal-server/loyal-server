@@ -11,11 +11,18 @@ export const test = (name, run) => {
     throw new TypeError("use test(name, function)");
   }
   const handler = async ({ request, db }) => {
-    const call = async (endpoint, input) => {
-      if (typeof endpoint !== "string") throw new TypeError("use app.call(name, input)");
-      const { problem, ...result } = await request({ call: { name: endpoint, input } });
-      if (problem) throw fail(problem, call);
-      return result;
+    const callAs = (user) => {
+      const call = async (endpoint, input) => {
+        if (typeof endpoint !== "string") throw new TypeError("use app.call(name, input)");
+        const { problem, ...result } = await request({ call: { name: endpoint, input, user } });
+        if (problem) throw fail(problem, call);
+        return result;
+      };
+      return call;
+    };
+    const as = (role, name) => {
+      if (typeof role !== "string") throw new TypeError('use app.as("role") or app.as("role", "name")');
+      return { call: callAs({ role, name }) };
     };
     const set = async (values) => {
       if (!isObject(values)) throw new TypeError("use app.set({ name: value })");
@@ -25,7 +32,7 @@ export const test = (name, run) => {
     const fetches = answerFetches(request);
     let failure;
     try {
-      await run({ app: { call, set, onFetch: fetches.on }, db });
+      await run({ app: { call: callAs(), as, set, onFetch: fetches.on }, db });
     } catch (error) {
       failure = { error };
     }

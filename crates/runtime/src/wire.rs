@@ -40,7 +40,8 @@ pub struct Call {
     /// Whether the next call of this endpoint may get the same runtime.
     pub reuse: bool,
     pub requests: Requests,
-    /// An object with what the handler gets as `env`, `settings` and `features`.
+    /// An object with what the handler gets as `env`, `settings`, `features`
+    /// and `user`.
     pub values: Box<RawValue>,
 }
 

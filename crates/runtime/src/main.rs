@@ -1,5 +1,7 @@
 //! The program that apps ship in.
 
+mod users;
+
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
@@ -11,7 +13,7 @@ use app_bundle::{ABOUT, About, Bundle};
 use app_data::{Folder, Status};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use runtime::{
-    Address, DATA_DIR, Declared, Endpoints, Options, Outside, PUBLIC_URL, Proxies, Result,
+    Address, App, DATA_DIR, Declared, Endpoints, Options, Outside, PUBLIC_URL, Proxies, Result,
     SNAPSHOTS, Server, TRUSTED_PROXIES,
 };
 
@@ -65,6 +67,14 @@ enum Command {
         bundle: Option<PathBuf>,
         #[command(subcommand)]
         change: Option<Change>,
+    },
+    /// Show all users, or change one. Also works while the app runs
+    Users {
+        /// The app, if none is attached to this program
+        #[arg(long, value_name = "FILE")]
+        bundle: Option<PathBuf>,
+        #[command(subcommand)]
+        change: Option<users::Change>,
     },
 }
 
@@ -126,7 +136,7 @@ fn main_command() -> Result<()> {
             "{} (runtime {runtime}, content {content})",
             about.version
         ));
-        for name in ["serve", "check", "describe", "verify", "settings"] {
+        for name in ["serve", "check", "describe", "verify", "settings", "users"] {
             let hide = |command: clap::Command| command.mut_arg("bundle", |arg| arg.hide(true));
             command = command.mut_subcommand(name, hide);
         }
@@ -152,6 +162,11 @@ fn main_command() -> Result<()> {
         }
         Command::Settings { bundle, change } => {
             run(settings(&open(attached, bundle)?, &data_folder()?, change))
+        }
+        Command::Users { bundle, change } => {
+            let (bundle, data) = (open(attached, bundle)?, data_folder()?);
+            let address = Environment::read()?.public;
+            run(users::run(&bundle, &data, &address, change))
         }
         Command::Serve {
             bundle,
@@ -286,6 +301,8 @@ async fn restore(bundle: &Bundle, data: &Folder, name: &str, yes: bool) -> Resul
     println!(
         "This replaces all data with the snapshot {name} from {}.
 Anything saved since then ({}) will be lost.
+Roles, and accounts that were disabled or deleted, go back to that time too.
+Everyone will be signed out, and links to sign in will stop working.
 The current data will be kept as another snapshot.",
         snapshot.time()?,
         duration((app_data::now() - snapshot.created) / 1000)
@@ -315,7 +332,7 @@ async fn check(bundle: Bundle) -> Result<()> {
         Ok(environment) => environment.data.as_ref(),
         Err(_) => None,
     };
-    let data = check_data(data, &bundle, &Declared::of(&app));
+    let data = check_data(data, &bundle, &app);
     let environment = environment.and_then(|_| app.check_environment(&HashMap::new()));
     let results = [
         environment.map(|()| Some("environment values".to_string())),
@@ -340,14 +357,11 @@ async fn check(bundle: Bundle) -> Result<()> {
 }
 
 /// Nothing to say if the app stores no data.
-fn check_data(
-    data: Option<&Folder>,
-    bundle: &Bundle,
-    declared: &Declared,
-) -> Result<Option<String>> {
+fn check_data(data: Option<&Folder>, bundle: &Bundle, app: &App) -> Result<Option<String>> {
     let migrations = runtime::migrations(bundle)?;
+    let declared = Declared::of(app);
     let Some(data) = data else {
-        if !declared.is_empty() {
+        if !declared.is_empty() || !app.roles.is_empty() {
             return Err(runtime::needs_data());
         }
         return runtime::needs_no_data(&migrations).map(|()| None);
@@ -357,11 +371,15 @@ fn check_data(
         is_rollback_safe,
         has_snapshot,
         is_new,
+        updates_server,
     } = data.status(&migrations)?;
     let ignored = declared.ignored(&data.settings()?);
-    let ignored: String = ignored.iter().map(|one| format!("\n{one}")).collect();
+    let mut notes: String = ignored.iter().map(|one| format!("\n{one}")).collect();
+    if updates_server {
+        notes += "\nThe server's own database will change too. Versions of the app that were built with an older script-server will NOT work afterwards";
+    }
     if pending.is_empty() {
-        let text = format!("data folder. New migrations: none{ignored}");
+        let text = format!("data folder. New migrations: none{notes}");
         return Ok(Some(text));
     }
     let after = match (is_new, is_rollback_safe, has_snapshot) {
@@ -375,7 +393,7 @@ fn check_data(
         }
     };
     let (count, names) = (pending.len(), pending.join("\n  "));
-    let text = format!("data folder. New migrations: {count}\n  {names}{after}{ignored}");
+    let text = format!("data folder. New migrations: {count}\n  {names}{after}{notes}");
     Ok(Some(text))
 }
 

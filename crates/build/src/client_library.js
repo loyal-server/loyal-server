@@ -43,6 +43,22 @@ export const call = async (name, input, { signal } = {}) => {
   throw new CallError({ ...answer.error, status: response.status });
 };
 
+export const getUser = async () => {
+  const response = await fetch("/auth/user");
+  // An app without users has no such address.
+  if (response.status === 404) return null;
+  if (!response.ok) throw new CallError({ code: "unexpected", message: "The server cannot say who is signed in", status: response.status });
+  return await response.json();
+};
+export const signIn = () => {
+  const { pathname, search, hash } = location;
+  location.assign(`/auth/sign-in?next=${encodeURIComponent(pathname + search + hash)}`);
+};
+export const signOut = async () => {
+  const response = await fetch("/auth/sign-out", { method: "POST" });
+  if (!response.ok) throw new CallError({ code: "unexpected", message: "Signing out did not work", status: response.status });
+};
+
 const read = () => {
   // Not there in workers, or if another server sent the page.
   const element = globalThis.document?.querySelector("script#script-server-env");

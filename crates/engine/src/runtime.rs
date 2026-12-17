@@ -99,7 +99,8 @@ impl Runtime {
         self
     }
 
-    /// A JSON object with the handler's `env`, `settings` and `features`, or null.
+    /// A JSON object with the handler's `env`, `settings`, `features` and
+    /// `user`, or null.
     pub fn with_values(mut self, values: &str) -> Self {
         self.values = values.into();
         self

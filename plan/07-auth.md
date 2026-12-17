@@ -59,7 +59,7 @@ async handler({ user, db }) {
 - `scope` moves from `mcp` to the endpoint itself, since tokens use it too.
 - IDs are random text and never used again. Apps store them in their own tables. A foreign key to users is not possible, because they are in `system.db`.
 - **The server protects endpoints, not static files.** Anyone can load the front end, so it must not contain secrets.
-- The front end gets `user`, `signIn()` and `signOut()` from `script-server/client`. `signIn()` goes to the server's page and comes back.
+- The front end gets `getUser()`, `signIn()` and `signOut()` from `script-server/client`. `signIn()` goes to the server's page and comes back.
 
 ### Every request has a user and a way
 
@@ -127,7 +127,7 @@ $ my-app users delete sam@a.example
 ### Development and tests
 
 - `dev` has one user for each role, such as `customer@dev.test`, and its sign-in page signs in as one with a click. This exists only in the development runtime.
-- `app.as("staff").call(...)` calls as a user with that role, and `app.withToken("customer", ["orders:read"]).call(...)` with a token. `app.call` is a visitor.
+- `app.as("staff").call(...)` calls as a user with that role, and `app.as("customer", "sam")` as one of several with the same role, and `app.withToken("customer", ["orders:read"]).call(...)` with a token. `app.call` is a visitor.
 - The IDs of these users are fixed, such as `dev-customer`, so `seed.ts` can give them data.
 
 ### Snapshots and upgrades
@@ -146,7 +146,12 @@ $ my-app users delete sam@a.example
 
 Each ends with something that runs:
 
-1. **Users, roles and sessions.** `access`, `user`, `my-app users` with links to sign in, users in `dev`, and `app.as` in tests.
+1. **Users, roles and sessions.** `access`, `user`, `my-app users` with links to sign in, users in `dev`, and `app.as` in tests. *Built 2026-12-16. Tested on macOS and Linux arm64.*
+   - `my-app users invite` prints a link for 7 days, and `users link` one for 1 hour. Until step 2 adds passwords, these are the only ways in.
+   - `check` and `dev` show who may call each endpoint.
+   - A user whose role this version of the app does not have gets no rights, and counts as a visitor for public endpoints. `my-app users` points them out.
+   - A new format of `system.db` is made at startup, after a snapshot. `my-app check` announces it. Commands of the new version refuse to work with users before that.
+   - The use of a session is noted at most once an hour, since every write costs something.
 2. **Email and passwords**, with sign-up, reset, limits, and the sign-in and account pages.
 3. **Feature gates** by role or share of users.
 4. **API tokens** with scopes.

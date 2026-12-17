@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::StatusCode;
-use axum::http::header::{CONTENT_TYPE, HOST};
+use axum::http::header::{CONTENT_TYPE, COOKIE, HOST, HeaderMap, HeaderValue, ORIGIN};
 use runtime::{
     Address, Answer, Caller, DatabaseQuestion, Detail, Endpoints, Failure, Given, Options, Program,
     Proxies, QUEUE_TIME, Queries, Requests, Result, Rules, Server, Settings, Terms,
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::fetches::{Answered, Fetches};
 use crate::fresh::Fresh;
-use crate::open;
+use crate::{open, sign_in};
 
 /// One test can make several calls that each reach their own limit.
 const TIME: Duration = Duration::from_secs(30);
@@ -50,9 +50,11 @@ pub async fn run(
     let fetches = Fetches::default();
     let seed = seed.map(open).transpose()?;
     let fresh = Fresh::new(&app, "test", seed.as_ref()).await?;
-    let mut copy = fresh.copy()?;
+    // Users stay in this one, also when files of tests get other databases.
+    let first = fresh.copy()?;
+    let mut _current;
     let (options, outside) = (Options::small(), fetches.outside());
-    let endpoints = Endpoints::start(&app, &options, outside, env, Some(&copy.data)).await?;
+    let endpoints = Endpoints::start(&app, &options, outside, env, Some(&first.data)).await?;
     let queries = endpoints.queries().clone();
     let settings = endpoints.settings().clone();
     // The app's own bundle holds no front end.
@@ -84,8 +86,9 @@ pub async fn run(
             file = &test.file;
             println!("\n{file}");
             if fresh.data.has_data() {
-                copy = fresh.copy()?;
+                let copy = fresh.copy()?;
                 queries.switch_to(&copy.data)?;
+                _current = copy;
             }
         }
         fetches.reset();
@@ -136,6 +139,15 @@ struct Call {
     /// Nothing is sent if the test gives nothing, which is not the same as null.
     #[serde(default, deserialize_with = "given")]
     input: Option<Box<RawValue>>,
+    /// Nobody is signed in without this.
+    user: Option<Person>,
+}
+
+#[derive(Deserialize)]
+struct Person {
+    role: String,
+    /// The same as the role, if the test does not say.
+    name: Option<String>,
 }
 
 fn given<'de, D: Deserializer<'de>>(
@@ -233,13 +245,28 @@ async fn send(server: &Server, call: Call) -> Value {
             body = Body::from(input.get().to_string());
         }
     }
-    let request = Request::builder()
+    let mut headers = HeaderMap::new();
+    if let Some(Person { role, name }) = call.user {
+        if !server.app().roles.contains(&role) {
+            return json!({ "problem": format!("the app has no role \"{role}\"") });
+        }
+        let user = sign_in::user(name.as_deref().unwrap_or(&role), &role);
+        match server.sign_in_as(&user) {
+            Ok(cookie) => drop(headers.insert(COOKIE, cookie)),
+            Err(problem) => return json!({ "problem": problem }),
+        }
+        // As a browser would send it.
+        let own = HeaderValue::from_static("http://localhost");
+        headers.insert(ORIGIN, own);
+    }
+    let mut request = Request::builder()
         .method(endpoint.method.as_str())
         .uri(uri)
         .header(HOST, "localhost")
         .header(CONTENT_TYPE, "application/json")
         .body(body)
         .expect("the path was checked and the query encoded");
+    request.headers_mut().extend(headers);
     let mut response = server.answer(request, None).await;
     let status = response.status();
     let detail = response.extensions_mut().remove();

@@ -20,6 +20,7 @@ pub struct App {
     pub name: String,
     pub version: String,
     pub client: Option<Client>,
+    pub roles: Vec<String>,
     pub endpoints: Vec<Endpoint>,
     pub warnings: Vec<String>,
     pub env: BTreeMap<String, Variable>,
@@ -37,6 +38,7 @@ pub struct Endpoint {
     pub file: String,
     pub method: String,
     pub path: String,
+    pub access: serde_json::Value,
     pub db: Option<app_data::Rights>,
 }
 
@@ -49,8 +51,22 @@ pub struct Client {
 impl std::fmt::Display for App {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}", self.name, self.version)?;
+        let widest = self.endpoints.iter().map(|one| one.path.len()).max();
+        let widest = widest.unwrap_or_default();
         for endpoint in &self.endpoints {
-            write!(f, "\n  {:<6} {}", endpoint.method, endpoint.path)?;
+            write!(f, "\n  {:<6} ", endpoint.method)?;
+            if self.roles.is_empty() {
+                write!(f, "{}", endpoint.path)?;
+                continue;
+            }
+            let access = match &endpoint.access {
+                serde_json::Value::Array(roles) => {
+                    let roles = roles.iter().filter_map(|role| role.as_str());
+                    roles.collect::<Vec<_>>().join(", ")
+                }
+                other => other.as_str().unwrap_or_default().into(),
+            };
+            write!(f, "{:<widest$}  {access}", endpoint.path)?;
         }
         Ok(())
     }

@@ -5,6 +5,7 @@ declare module "script-server" {
     Variables extends Record<string, Variable> = Record<string, Variable>,
     Changeable extends Record<string, WithDefault<any, any>> = Record<string, WithDefault<any, any>>,
     Gates extends Record<string, string> = Record<string, string>,
+    Roles extends readonly string[] = readonly string[],
   > {
     name: string;
     version: string;
@@ -15,6 +16,11 @@ declare module "script-server" {
       /** The folder it writes to. Everything in it becomes public. */
       output: string;
     };
+    /**
+     * What users can be, such as `["customer", "staff"]`. Each user has one role, and
+     * new ones get the first. Without this, the app has no users.
+     */
+    roles?: Roles;
     /** What users can allow agents to do, by a name such as "orders:read". */
     scopes?: Record<`${string}:${string}`, Scope>;
     /** What endpoints can reach with `fetch`. Nothing if left out. */
@@ -90,24 +96,38 @@ declare module "script-server" {
     const Variables extends Record<string, Variable> = {},
     const Changeable extends Record<string, WithDefault<any, any>> = {},
     const Gates extends Record<string, string> = {},
-  >(app: App<Variables, Changeable, Gates>): App<Variables, Changeable, Gates>;
+    const Roles extends readonly string[] = [],
+  >(app: App<Variables, Changeable, Gates, Roles>): App<Variables, Changeable, Gates, Roles>;
 
   /** The app's config. Filled in by `endpoints.d.ts`. */
   export interface ConfigFile {}
   /** The values that app.config.ts declares. */
-  export type Env = ConfigFile extends { config: { default: App<infer Variables, any, any> } }
+  export type Env = ConfigFile extends { config: { default: App<infer Variables, any, any, any> } }
     ? { readonly [Name in keyof Variables]: string }
     : Readonly<Record<string, string>>;
   /** The settings that app.config.ts declares. */
-  export type Settings = ConfigFile extends { config: { default: App<any, infer Changeable, any> } }
+  export type Settings = ConfigFile extends { config: { default: App<any, infer Changeable, any, any> } }
     ? { readonly [Name in keyof Changeable]: GotOf<Changeable[Name]> }
     : Readonly<Record<string, any>>;
   /** Whether each feature that app.config.ts declares is on. */
-  export type Features = ConfigFile extends { config: { default: App<any, any, infer Gates> } }
+  export type Features = ConfigFile extends { config: { default: App<any, any, infer Gates, any> } }
     ? { readonly [Name in keyof Gates]: boolean }
     : Readonly<Record<string, boolean>>;
+  /** One of the roles that app.config.ts declares. */
+  export type Role = ConfigFile extends { config: { default: App<any, any, any, infer Roles> } }
+    ? Roles[number]
+    : string;
+  /** Somebody who is signed in. */
+  export interface User {
+    /** Never changes, and is never given to anyone else. Store this in your tables. */
+    readonly id: string;
+    readonly email: string;
+    readonly role: Role;
+  }
+  /** Who may call an endpoint: everyone, all who are signed in, or those with one of these roles. */
+  export type Access = "public" | "user" | readonly Role[];
   /** Those that the front end can have. */
-  export type PublicEnv = ConfigFile extends { config: { default: App<infer Variables, any, any> } }
+  export type PublicEnv = ConfigFile extends { config: { default: App<infer Variables, any, any, any> } }
     ? { readonly [Name in keyof Variables as Variables[Name] extends { public: true } ? Name : never]: string }
     : Readonly<Record<string, string>>;
 
@@ -195,9 +215,11 @@ declare module "script-server" {
   };
 
   /** What a handler can use. */
-  export interface Context<Input, Code extends string> {
+  export interface Context<Input, Code extends string, Who extends Access = Access> {
     /** Has been checked. `null` if the endpoint has no `input` schema. */
     input: Input;
+    /** Who made the call. `null` if nobody is signed in, which only "public" allows. */
+    user: Who extends "public" ? User | null : User;
     /** Makes one of the endpoint's `errors`. Use it as `throw error("unknown_sku")`. */
     error(code: Code): Error;
     /**
@@ -330,15 +352,23 @@ declare module "script-server" {
     bytes(): Promise<Uint8Array>;
   }
 
-  export interface Endpoint<Name extends string, Input, InputGiven, Output, OutputGiven, Code extends string> {
+  export interface Endpoint<
+    Name extends string,
+    Input,
+    InputGiven,
+    Output,
+    OutputGiven,
+    Code extends string,
+    Who extends Access,
+  > {
     /** Unique in the app, such as "orders.create". */
     name: Name;
     description?: string;
     /** "POST" if left out. "GET" and "DELETE" take their input from the address. */
     method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     path: `/${string}`;
-    /** Who may call it. Other values come with user accounts. */
-    access: "public";
+    /** Who may call it: "public", "user" for all who are signed in, or roles such as `["staff"]`. */
+    access: Who;
     /** Anything else is refused before the handler runs. */
     input?: Schema<Input, InputGiven>;
     /** Returning anything else is an error, so that nothing gets out by accident. */
@@ -377,7 +407,7 @@ declare module "script-server" {
      */
     reuse?: boolean;
     /** Runs in a fresh copy of the app for every request, unless `reuse` is set. */
-    handler(context: Context<NoInfer<Input>, NoInfer<Code>>): NoInfer<OutputGiven> | Promise<NoInfer<OutputGiven>>;
+    handler(context: Context<NoInfer<Input>, NoInfer<Code>, NoInfer<Who>>): NoInfer<OutputGiven> | Promise<NoInfer<OutputGiven>>;
   }
 
   export function defineEndpoint<
@@ -387,8 +417,9 @@ declare module "script-server" {
     Output = null,
     OutputGiven = null | undefined | void,
     Code extends string = never,
+    const Who extends Access = Access,
   >(
-    endpoint: Endpoint<Name, Input, InputGiven, Output, OutputGiven, Code>,
+    endpoint: Endpoint<Name, Input, InputGiven, Output, OutputGiven, Code, Who>,
   ): Defined<Name, InputGiven, Output>;
 
   const defined: unique symbol;
@@ -431,13 +462,20 @@ declare module "script-server" {
 }
 
 declare module "script-server/client" {
-  import type { Endpoints, InputOf, PublicEnv } from "script-server";
+  import type { Endpoints, InputOf, PublicEnv, User } from "script-server";
 
   /**
    * The values that app.config.ts declares as `public`, as they are on the server
    * that sent the page.
    */
   export const env: PublicEnv;
+
+  /** Who is signed in, or `null`. Asks the server every time. */
+  export function getUser(): Promise<User | null>;
+  /** Goes to the server's page for signing in, and then back to this one. */
+  export function signIn(): void;
+  /** Ends this session. Then show the page for visitors, such as with `location.reload()`. */
+  export function signOut(): Promise<void>;
 
   /** Calls an endpoint by its name. Throws a `CallError` if that fails. */
   export function call<Name extends keyof Endpoints>(
@@ -462,7 +500,7 @@ declare module "script-server/client" {
 }
 
 declare module "script-server/test" {
-  import type { Database, Endpoints, Features, InputOf, Settings } from "script-server";
+  import type { Database, Endpoints, Features, InputOf, Role, Settings } from "script-server";
 
   export interface Failure {
     code: string;
@@ -492,16 +530,25 @@ declare module "script-server/test" {
     json?: unknown;
   }
 
+  export interface Caller {
+    /**
+     * Calls an endpoint by its name, with its own method and path. To test input
+     * that is wrong on purpose, put `// @ts-expect-error` above it.
+     */
+    call<Name extends keyof Endpoints>(
+      name: Name,
+      ...input: InputOf<Name>
+    ): Promise<Result<Endpoints[Name]["output"]>>;
+  }
+
   export interface TestContext {
-    app: {
+    /** Its own `call` is that of a visitor who is not signed in. */
+    app: Caller & {
       /**
-       * Calls an endpoint by its name, with its own method and path. To test input
-       * that is wrong on purpose, put `// @ts-expect-error` above it.
+       * Calls as a user with this role. The user's id is "dev-" and the name, which is
+       * the role if left out. Use names to have several users with one role.
        */
-      call<Name extends keyof Endpoints>(
-        name: Name,
-        ...input: InputOf<Name>
-      ): Promise<Result<Endpoints[Name]["output"]>>;
+      as(role: Role, name?: string): Caller;
       /**
        * Changes settings and features, such as `{ newCheckout: true }`, until the end
        * of this test. Each test starts with the defaults.

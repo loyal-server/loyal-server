@@ -2235,3 +2235,246 @@ fn settings_change_while_the_app_runs() {
     let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
     assert_eq!(text(&server, "gettrue"), last);
 }
+
+/// Runs `users` with these arguments.
+fn users(files: &Files, data: &Path, arguments: &[&str]) -> (bool, String) {
+    let output = Command::new(RUNTIME)
+        .args(["users", "--bundle"])
+        .arg(save(files).path())
+        .args(arguments)
+        .env("DATA_DIR", data)
+        .env("PUBLIC_URL", "https://a.example")
+        .output()
+        .unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(text).unwrap())
+}
+
+#[test]
+fn only_the_right_users_get_in() {
+    let endpoint = |name: &str, more: &str| {
+        format!(
+            "['{name}.js', {{ name: '{name}', path: '/api/{name}', {more}, output: {{ type: 'string' }},
+              handler: ({{ user }}) => JSON.stringify(user && [user.email, user.role, Object.isFrozen(user)]) }}],"
+        )
+    };
+    let app = |roles: &str| {
+        let endpoints = [
+            endpoint("public", "access: 'public', reuse: true"),
+            endpoint("user", "access: 'user'"),
+            endpoint("staff", "access: ['staff']"),
+            endpoint("read", "access: 'user', method: 'GET'"),
+        ];
+        module(&format!(
+            "export default {{ config: {{ name: 'test', version: '1', roles: {roles} }}, endpoints: [{}] }};",
+            endpoints.concat()
+        ))
+    };
+    let files = app("['customer', 'staff']");
+    for command in ["serve", "check"] {
+        let (is_ok, said) = run(command, &files, None, "0");
+        assert!(!is_ok && said.contains("set DATA_DIR"), "{command}: {said}");
+    }
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let start = |files: &Files| {
+        let values = [
+            ("DATA_DIR", data.to_str().unwrap()),
+            ("PUBLIC_URL", "https://a.example"),
+        ];
+        Server::start_with(files, &[], &values)
+    };
+    let server = start(&files);
+    let site = "host: a.example\r\norigin: https://a.example\r\ncontent-type: application/json\r\n";
+    // Without our own `host`, there would be two.
+    let send = |server: &Server, request: &str, headers: &str| {
+        let mut stream = TcpStream::connect(&server.address).unwrap();
+        write!(
+            stream,
+            "{request} HTTP/1.1\r\nconnection: close\r\ncontent-length: 0\r\n{headers}\r\n"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").expect("an answer");
+        Answer {
+            status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+            head: head.into(),
+            body: body.into(),
+        }
+    };
+    let call = |name: &str, cookie: &str| {
+        let headers = format!("{site}cookie: a=b; {cookie}\r\n");
+        let answer = send(&server, &format!("POST /api/{name}"), &headers);
+        (answer.status, answer.body)
+    };
+    let invite = |email: &str, role: &[&str]| {
+        let (is_ok, said) = users(&files, data, &[&["invite", email], role].concat());
+        assert!(is_ok, "{said}");
+        let link = said
+            .trim()
+            .strip_prefix("https://a.example")
+            .expect("a link");
+        link.to_string()
+    };
+    let cookie_of = |answer: &Answer| {
+        let line = answer
+            .head
+            .lines()
+            .find_map(|line| line.strip_prefix("set-cookie: "));
+        let line = line.expect("a cookie").to_string();
+        assert!(
+            line.starts_with("__Host-session=")
+                && line.ends_with("; HttpOnly; SameSite=Lax; Secure"),
+            "{line}"
+        );
+        line.split(';').next().unwrap().to_string()
+    };
+
+    // Visitors, also with a cookie that somebody has made up.
+    for cookie in ["", "__Host-session=x", "__Host-session=", "session-test=x"] {
+        assert_eq!(call("public", cookie), (200, "\"null\"".into()));
+        for name in ["user", "staff"] {
+            let (status, body) = call(name, cookie);
+            assert!(status == 401 && body.contains("sign_in_required"), "{body}");
+        }
+    }
+
+    // Looking at a link does not use it up, and using it does.
+    let link = invite("Sam@a.example", &["--role", "staff"]);
+    let (_, said) = users(&files, data, &[]);
+    assert!(
+        said.starts_with("sam@a.example  staff  invited until "),
+        "{said}"
+    );
+    for _ in 0..2 {
+        let page = send(&server, &format!("GET {link}"), site);
+        assert_eq!(page.status, 200);
+        assert!(
+            page.body.contains("<strong>sam@a.example</strong>"),
+            "{}",
+            page.body
+        );
+        assert!(page.head.contains("cache-control: no-store"));
+        assert!(!page.head.contains("set-cookie"));
+    }
+    let other = "host: a.example\r\norigin: https://b.example\r\n";
+    assert_eq!(send(&server, &format!("POST {link}"), other).status, 403);
+    let answer = send(&server, &format!("POST {link}"), site);
+    assert_eq!(answer.status, 303);
+    let sam = cookie_of(&answer);
+    for method in ["GET", "POST"] {
+        assert_eq!(send(&server, &format!("{method} {link}"), site).status, 410);
+    }
+    let expected = (200, r#""[\"sam@a.example\",\"staff\",true]""#.to_string());
+    for name in ["public", "user", "staff"] {
+        assert_eq!(call(name, &sam), expected, "{name}");
+    }
+    let who = |cookie: &str| {
+        let headers = format!("host: a.example\r\ncookie: {cookie}\r\n");
+        send(&server, "GET /auth/user", &headers).body
+    };
+    assert!(
+        who(&sam).contains(r#""email":"sam@a.example","role":"staff""#),
+        "{}",
+        who(&sam)
+    );
+    assert_eq!(who("a=b"), "null");
+
+    // A request that changes something must say which page it is from.
+    let silent = format!("host: a.example\r\ncookie: {sam}\r\n");
+    for name in ["/api/user", "/api/public", "/auth/sign-out"] {
+        let answer = send(&server, &format!("POST {name}"), &silent);
+        assert!(
+            answer.status == 403 && answer.body.contains("wrong_origin"),
+            "{}",
+            answer.body
+        );
+    }
+    assert_eq!(send(&server, "GET /api/read", &silent).status, 200);
+
+    // Everything that the operator does applies to the next request.
+    let alex = cookie_of(&send(
+        &server,
+        &format!("POST {}", invite("alex@a.example", &[])),
+        site,
+    ));
+    assert_eq!(call("user", &alex).0, 200);
+    let (status, body) = call("staff", &alex);
+    assert!(status == 403 && body.contains("not_allowed"), "{body}");
+    let change = |arguments: &[&str]| {
+        let (is_ok, said) = users(&files, data, arguments);
+        assert!(is_ok, "{said}");
+        said
+    };
+    change(&["role", "alex@a.example", "staff"]);
+    assert_eq!(call("staff", &alex).0, 200);
+    change(&["sign-out", "alex@a.example"]);
+    assert_eq!(call("staff", &alex).0, 401);
+    let link = change(&["link", "alex@a.example"]);
+    let link = link.trim().strip_prefix("https://a.example").unwrap();
+    let alex = cookie_of(&send(&server, &format!("POST {link}"), site));
+    assert_eq!(call("staff", &alex).0, 200);
+    change(&["disable", "alex@a.example"]);
+    assert_eq!(call("staff", &alex).0, 401);
+    for (arguments, expected) in [
+        (["link", "alex@a.example"].as_slice(), "is disabled"),
+        (&["invite", "SAM@a.example"], "has an account already"),
+        (&["invite", "nonsense"], "is not an email address"),
+        (
+            &["invite", "b@a.example", "--role", "boss"],
+            "no role \"boss\". There are: customer, staff",
+        ),
+        (
+            &["role", "b@a.example", "staff"],
+            "there is no user b@a.example",
+        ),
+    ] {
+        let (is_ok, said) = users(&files, data, arguments);
+        assert!(!is_ok && said.contains(expected), "{said}");
+    }
+
+    let signed = format!("{site}cookie: {sam}\r\n");
+    let answer = send(&server, "POST /auth/sign-out", &signed);
+    assert!(answer.status == 200 && answer.head.contains("__Host-session=; Path=/; Max-Age=0"));
+    assert_eq!(call("user", &sam).0, 401);
+    let log = server.log.lock().unwrap().clone();
+    assert!(
+        !log.contains("session") && !log.contains("@a.example"),
+        "{log}"
+    );
+
+    // A version without the role gives its users no rights.
+    let link = change(&["link", "sam@a.example"]);
+    drop(server);
+    let newer = app("['customer', 'staff', 'boss']");
+    let older = {
+        let text = String::from_utf8(newer.values().next().unwrap().to_vec()).unwrap();
+        module(
+            &text
+                .replace("['customer', 'staff', 'boss']", "['customer', 'boss']")
+                .replace("['staff']", "['boss']"),
+        )
+    };
+    let server = start(&older);
+    let link = link.trim().strip_prefix("https://a.example").unwrap();
+    let sam = cookie_of(&send(&server, &format!("POST {link}"), site));
+    let signed = format!("{site}cookie: {sam}\r\n");
+    assert_eq!(send(&server, "POST /api/user", &signed).status, 403);
+    assert_eq!(send(&server, "POST /api/public", &signed).body, "\"null\"");
+    let (_, said) = users(&older, data, &[]);
+    assert!(
+        said.contains("signed in. This version of the app does not have the role"),
+        "{said}"
+    );
+    drop(server);
+
+    // Without roles, there is nothing of this.
+    let plain = Server::start(
+        &module("export default { config: { name: 'test', version: '1' }, endpoints: [] };"),
+        &[],
+    );
+    for page in ["/auth/user", "/auth/sign-in", "/auth/link/x"] {
+        assert_eq!(plain.get(page).status, 404);
+    }
+}

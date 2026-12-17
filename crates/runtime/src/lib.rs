@@ -4,6 +4,7 @@
 
 mod address;
 mod app;
+mod auth;
 mod browser;
 mod client;
 mod connection;
@@ -36,15 +37,16 @@ use tokio::net::{TcpListener, TcpSocket};
 
 pub use address::{Address, PUBLIC_URL};
 pub use app::{App, Client, Endpoint};
+pub use auth::{SIGN_IN, escape, go_to, hash, next_page, now, secret};
 pub use client::{Proxies, TRUSTED_PROXIES};
 pub use database::{Queries, Question as DatabaseQuestion, refusal};
 pub use fetch::{Answer as FetchAnswer, Outside, Question as FetchQuestion};
 pub use http::{Detail, Endpoints, Server, error, needs_data, needs_no_data, serve};
 pub use log::finish as finish_log;
 pub use pool::{Answer, Caller, Given, Options, QUEUE_TIME, Rules, Terms};
-pub use program::{Failure, Program};
+pub use program::{Failure, Passed, Program};
 pub use query::{is_used_by as uses_query, write as write_query};
-pub use schema::Schema;
+pub use schema::{Schema, is_email};
 pub use settings::{Declared, Settings};
 pub use snapshots::snapshot_daily;
 pub use wire::Requests;

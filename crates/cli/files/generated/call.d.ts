@@ -4,4 +4,4 @@
 
 /// <reference path="./script-server.d.ts" />
 /// <reference path="./endpoints.d.ts" />
-export { call, CallError, env } from "script-server/client";
+export { call, CallError, env, getUser, signIn, signOut } from "script-server/client";

@@ -9,6 +9,7 @@ use serde_json::value::RawValue;
 use crate::env::Env;
 use crate::load::Loaded;
 use crate::log::log;
+pub use crate::pool::Passed;
 use crate::pool::{Options, Pool, Refused, Rules, Terms};
 use crate::positions::Positions;
 use crate::queue::Permit;
@@ -90,12 +91,14 @@ impl Program {
         &self,
         name: &str,
         handler: usize,
-        input: Box<RawValue>,
+        passed: impl Into<Passed>,
         terms: Terms,
         permit: Option<Permit>,
         until: Instant,
     ) -> std::result::Result<Box<RawValue>, Failure> {
-        let call = self.pool.call(handler as u32, input, terms, permit, until);
+        let call = self
+            .pool
+            .call(handler as u32, passed.into(), terms, permit, until);
         let reply = match call.await {
             Ok(reply) => reply,
             Err(Refused::Busy) => return Err(Failure::Busy),

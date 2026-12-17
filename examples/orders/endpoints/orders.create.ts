@@ -4,7 +4,7 @@ export default defineEndpoint({
   name: "orders.create",
   description: "Place an order.",
   path: "/api/orders",
-  access: "public",
+  access: "user",
   db: { read: ["products"], write: ["orders"] },
   input: schema.object({
     sku: schema.string().max(20).describe("Product code, such as A1"),
@@ -17,12 +17,12 @@ export default defineEndpoint({
     closed: { status: 409, message: "The shop takes no orders at the moment" },
   },
   mcp: { expose: true, scope: "orders:write" },
-  async handler({ input: { sku, quantity }, db, error, features, settings }) {
+  async handler({ input: { sku, quantity }, user, db, error, features, settings }) {
     if (features.closed) throw error("closed");
     if (quantity > settings.mostPerOrder) throw error("above_limit");
     const order = await db.first<{ id: number; total: number }>(
-      sql`INSERT INTO orders (sku, quantity, total)
-          SELECT sku, ${quantity}, price * ${quantity} FROM products WHERE sku = ${sku}
+      sql`INSERT INTO orders (user_id, sku, quantity, total)
+          SELECT ${user.id}, sku, ${quantity}, price * ${quantity} FROM products WHERE sku = ${sku}
           RETURNING id, total`,
     );
     if (!order) throw error("unknown_sku");

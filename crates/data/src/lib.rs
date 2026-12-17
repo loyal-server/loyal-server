@@ -6,6 +6,7 @@ mod folder;
 mod migrations;
 mod snapshots;
 mod system;
+mod users;
 
 use rusqlite::Connection;
 use rusqlite::config::DbConfig;
@@ -16,6 +17,9 @@ pub use folder::{Changes, Folder, Status};
 pub use migrations::{Checked, Migration, check, new_name};
 pub use snapshots::{Restore, Snapshot, now};
 pub use system::{Stored, System};
+pub use users::{
+    Hash, LONGEST as LONGEST_SESSION, Listed, State, User, Users, normalize as normalize_email,
+};
 
 pub type Result<T> = std::result::Result<T, String>;
 

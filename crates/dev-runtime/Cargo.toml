@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+url = "2"
 app-bundle.workspace = true
 app-data.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }

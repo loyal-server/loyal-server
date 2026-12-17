@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
 
-use crate::Shown;
+use crate::{Shown, sign_in};
 
 /// Below `/_app/`, which apps cannot use themselves.
 const SCRIPT: &str = "/_app/_dev/page.js";
@@ -60,6 +60,9 @@ async fn answer(State(watching): State<Watching>, mut request: Request) -> Respo
     };
     // Pages change without their file changing, because of the version we add.
     request.headers_mut().remove(header::IF_NONE_MATCH);
+    if let Some(response) = sign_in::answer(&server, &request) {
+        return response;
+    }
     // Only this computer can connect.
     let peer = Ipv4Addr::LOCALHOST.into();
     let mut response = server.answer(request, Some(peer)).await;

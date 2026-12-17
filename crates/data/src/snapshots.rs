@@ -287,7 +287,7 @@ impl Folder {
     pub(crate) fn snapshot_before(&self, version: &str) -> Result<()> {
         self.snapshot_now(&format!("{BEFORE}{version}")).map_err(|problem| {
             format!(
-                "no migration has run, because there is no snapshot: {problem}\nTo start without one, set SNAPSHOTS=off"
+                "nothing was changed, because there is no snapshot: {problem}\nTo start without one, set SNAPSHOTS=off"
             )
         })?;
         self.tidy_up()
@@ -406,6 +406,11 @@ impl Restore<'_> {
             copies.push((from.join(file), new));
         }
         copy(&copies)?;
+        // What somebody has ended since then must not come back.
+        let mut new = copies.iter().map(|(_, new)| new);
+        if let Some(system) = new.find(|new| !new.ends_with(format!("{APP}{NEW}"))) {
+            system::revoke(system).map_err(|problem| folder.problem(problem))?;
+        }
 
         let current = folder.files();
         let mut kept = None;

@@ -19,6 +19,10 @@ const MAX_PARTS: usize = 5000;
 /// JavaScript cannot tell larger whole numbers apart.
 const MAX_INTEGER: f64 = 9_007_199_254_740_991.0;
 
+pub fn is_email(text: &str) -> bool {
+    Format::Email.accepts(text)
+}
+
 #[derive(Debug, Clone)]
 pub struct Schema {
     kind: Kind,

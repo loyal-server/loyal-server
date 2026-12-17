@@ -21,6 +21,7 @@ use tokio::sync::Semaphore;
 
 use crate::address::{Address, Foreign};
 use crate::app::{App, Endpoint};
+use crate::auth::{Auth, admit};
 use crate::client::Proxies;
 use crate::connection::{self, Limits};
 use crate::database::{self, Queries};
@@ -28,7 +29,7 @@ use crate::env::Env;
 use crate::fetch::{Fetcher, Outside};
 use crate::log::log;
 use crate::pool::{Answer, Options, QUEUE_TIME, Rules};
-use crate::program::{Failure, Program};
+use crate::program::{Failure, Passed, Program};
 use crate::queue::Gate;
 use crate::rate::Rates;
 use crate::room::Room;
@@ -69,6 +70,7 @@ pub struct Endpoints {
     bodies: Arc<Semaphore>,
     queries: Arc<Queries>,
     settings: Arc<Settings>,
+    pub(crate) auth: Auth,
 }
 
 impl Endpoints {
@@ -83,14 +85,15 @@ impl Endpoints {
         data: Option<&Folder>,
     ) -> Result<Self> {
         let migrations = crate::migrations(bundle)?;
-        let (mut own_queries, mut own_settings) = (None, None);
+        let (mut own_queries, mut own_settings, mut own_auth) = (None, None, None);
         let rules = |app: &App| {
             let env = Env::read(&app.env, env, |name| std::env::var_os(name))?;
             migrate(data, &migrations, &app.version)?;
             let declared = Declared::of(app);
-            if let Some(data) = data.filter(|_| !declared.is_empty()) {
+            if let Some(data) = data.filter(|_| !declared.is_empty() || !app.roles.is_empty()) {
                 data.claim()?;
             }
+            own_auth = Some(Auth::start(&app.roles, data)?);
             let settings = Settings::start(declared, &env.json, data)?;
             let values = settings.values().clone();
             own_settings = Some(settings);
@@ -132,6 +135,7 @@ impl Endpoints {
             bodies: Arc::new(Semaphore::new(MAX_BODIES)),
             queries: own_queries.expect("the rules have made them"),
             settings: own_settings.expect("the rules have made them"),
+            auth: own_auth.expect("the rules have made it"),
         })
     }
 
@@ -182,9 +186,9 @@ fn migrate(data: Option<&Folder>, migrations: &[Migration], version: &str) -> Re
 /// The two halves of an app. Development replaces them separately.
 #[derive(Clone)]
 pub struct Server {
-    endpoints: Arc<Endpoints>,
+    pub(crate) endpoints: Arc<Endpoints>,
     site: Arc<Site>,
-    address: Arc<Address>,
+    pub(crate) address: Arc<Address>,
     proxies: Proxies,
     /// Part of every answer.
     headers: Arc<HeaderMap>,
@@ -223,7 +227,7 @@ pub fn error(status: StatusCode, code: &str, message: &str) -> Response<Body> {
     json_response(status, body.to_string())
 }
 
-fn json_response(status: StatusCode, body: String) -> Response<Body> {
+pub fn json_response(status: StatusCode, body: String) -> Response<Body> {
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
     let headers = response.headers_mut();
@@ -314,6 +318,15 @@ async fn state(server: &Server, method: Method, asks_workers: bool) -> Response<
     json_response(StatusCode::OK, json!({ "ok": true }).to_string())
 }
 
+pub fn wrong_origin() -> Response<Body> {
+    let message = "Pages of other sites cannot do this";
+    error(StatusCode::FORBIDDEN, "wrong_origin", message)
+}
+
+pub fn not_found() -> Response<Body> {
+    error(StatusCode::NOT_FOUND, "not_found", "There is nothing here")
+}
+
 fn refuse(address: &Address, foreign: Foreign) -> Response<Body> {
     // Programs that try every address on the internet would fill the log.
     static FIRST: std::sync::Once = std::sync::Once::new();
@@ -328,15 +341,20 @@ fn refuse(address: &Address, foreign: Foreign) -> Response<Body> {
             );
         });
     }
-    let (code, message) = match foreign {
-        Foreign::Host => ("wrong_host", "The app does not answer at this address"),
-        Foreign::Site => ("wrong_origin", "Pages of other sites cannot do this"),
-    };
-    error(StatusCode::FORBIDDEN, code, message)
+    match foreign {
+        Foreign::Host => {
+            let message = "The app does not answer at this address";
+            error(StatusCode::FORBIDDEN, "wrong_host", message)
+        }
+        Foreign::Site => wrong_origin(),
+    }
 }
 
 async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Response<Body> {
     let path = request.uri().path();
+    if path.starts_with("/auth/") {
+        return server.auth_page(&request.into_parts().0).await;
+    }
     if let Some(name) = path.strip_prefix(CALL) {
         let endpoints = &server.endpoints;
         let mut list = endpoints.app.endpoints.iter();
@@ -345,7 +363,7 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
             return error(StatusCode::NOT_FOUND, "not_found", message);
         };
         return match *request.method() {
-            Method::POST => call(endpoints, index, Way::Name, request, client).await,
+            Method::POST => call(server, index, Way::Name, request, client).await,
             _ => wrong_method("POST"),
         };
     }
@@ -353,7 +371,7 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
     for (index, endpoint) in server.endpoints.app.endpoints.iter().enumerate() {
         if endpoint.path == path {
             if endpoint.method == request.method().as_str() {
-                return call(&server.endpoints, index, Way::Path, request, client).await;
+                return call(server, index, Way::Path, request, client).await;
             }
             methods.push(endpoint.method.as_str());
         }
@@ -373,7 +391,7 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
         (wants_page && !is_own).then(|| server.site.page())?
     });
     let Some(file) = file else {
-        return error(StatusCode::NOT_FOUND, "not_found", "There is nothing here");
+        return not_found();
     };
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return wrong_method("GET, HEAD");
@@ -381,7 +399,7 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
     server.site.respond(&file, request.method(), headers)
 }
 
-fn wrong_method(allowed: &str) -> Response<Body> {
+pub fn wrong_method(allowed: &str) -> Response<Body> {
     let message = format!("Use {allowed}");
     let mut response = error(StatusCode::METHOD_NOT_ALLOWED, "wrong_method", &message);
     let allowed = HeaderValue::from_str(allowed).expect("is a list of methods");
@@ -546,17 +564,26 @@ fn too_many(endpoints: &Endpoints, index: usize, client: IpAddr) -> Option<Respo
 }
 
 async fn call(
-    endpoints: &Endpoints,
+    server: &Server,
     index: usize,
     way: Way,
     request: Request,
     client: Option<IpAddr>,
 ) -> Response<Body> {
+    let endpoints = &server.endpoints;
     // Before anything that costs more.
     if let Some(refusal) = client.and_then(|client| too_many(endpoints, index, client)) {
         return refusal;
     }
     let endpoint = &endpoints.app.endpoints[index];
+    let user = match server.user(request.method(), request.headers()) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let user = match admit(&endpoint.access, &endpoints.app.roles, user) {
+        Ok(user) => user,
+        Err(refusal) => return refusal.response(),
+    };
     let query = request.uri().query().unwrap_or_default().to_string();
     // Held until the call is over, since a copy of the input waits with it.
     let mut room = Room::new(&endpoints.bodies);
@@ -569,13 +596,14 @@ async fn call(
         Err(response) => return response,
     };
     drop(body);
+    let passed = Passed { input, user };
     let name = &endpoint.name;
     let until = Instant::now() + QUEUE_TIME;
     let called = match endpoints.gates[index].enter(until).await {
         Some(permit) => {
             let mut terms = endpoint.terms();
             terms.requests.fetch = !endpoints.app.fetch.allow.is_empty();
-            let call = (endpoints.program).call(name, index, input, terms, Some(permit), until);
+            let call = (endpoints.program).call(name, index, passed, terms, Some(permit), until);
             call.await
         }
         None => Err(Failure::Busy),

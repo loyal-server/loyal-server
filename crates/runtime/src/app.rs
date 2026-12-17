@@ -26,6 +26,8 @@ pub struct App {
     pub version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<Client>,
+    /// Of users. New ones get the first. Without any, the app has no users.
+    pub roles: Vec<String>,
     /// By name.
     pub scopes: BTreeMap<String, Scope>,
     pub fetch: Fetch,
@@ -81,8 +83,7 @@ pub struct Endpoint {
     pub description: Option<String>,
     pub method: String,
     pub path: String,
-    /// Who may call it. Always "public" so far.
-    pub access: &'static str,
+    pub access: Audience,
     /// `None` if it takes no input.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Schema>,
@@ -150,6 +151,17 @@ pub struct DeclaredError {
     pub status: u16,
     /// Sent to whoever made the request.
     pub message: String,
+}
+
+/// Who may call an endpoint.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Audience {
+    Public,
+    /// Everyone who is signed in.
+    User,
+    #[serde(untagged)]
+    Roles(Vec<String>),
 }
 
 /// How agents can use an endpoint.
@@ -237,9 +249,11 @@ const OWN_ERRORS: &[&str] = &[
     "invalid_input",
     "invalid_json",
     "memory_limit",
+    "not_allowed",
     "not_found",
     "not_json",
     "not_ready",
+    "sign_in_required",
     "stopped",
     "time_limit",
     "too_large",
@@ -375,6 +389,62 @@ impl Problems {
             }
         }
         env
+    }
+
+    fn roles(&mut self, file: &str, value: Option<&Value>) -> Vec<String> {
+        let Some(value) = value else {
+            return Vec::new();
+        };
+        let Ok(roles) = Vec::<String>::deserialize(value) else {
+            self.add(
+                file,
+                "\"roles\" must be a list of names, such as [\"customer\", \"staff\"]",
+            );
+            return Vec::new();
+        };
+        if roles.is_empty() {
+            self.add(
+                file,
+                "\"roles\" is empty. Leave it out if the app has no users",
+            );
+        }
+        for (index, role) in roles.iter().enumerate() {
+            if !is_code(role) {
+                let rule = "must be a lowercase name, such as \"customer\"";
+                self.add(file, format!("roles: {role:?} {rule}"));
+            }
+            // They mean something else in "access" and for features.
+            if matches!(role.as_str(), "public" | "user" | "on" | "off") {
+                self.add(file, format!("roles: the server uses {role:?} itself"));
+            }
+            if roles[..index].contains(role) {
+                self.add(file, format!("roles: {role:?} is there twice"));
+            }
+        }
+        roles
+    }
+
+    /// Required, so that nothing becomes public by accident.
+    fn access(&mut self, file: &str, value: Option<&Value>, roles: &[String]) -> Audience {
+        let audience = match value {
+            Some(Value::String(text)) if text == "public" => return Audience::Public,
+            Some(Value::String(text)) if text == "user" => Some(Audience::User),
+            Some(value) => Vec::deserialize(value).ok().map(Audience::Roles),
+            None => None,
+        };
+        match &audience {
+            Some(Audience::Roles(listed)) if !listed.is_empty() => {
+                for role in listed.iter().filter(|role| !roles.contains(role)) {
+                    self.add(file, format!("access: \"roles\" in app.config.ts does not have {role:?}"));
+                }
+            }
+            Some(Audience::User) if roles.is_empty() => {
+                self.add(file, "access: \"user\" needs \"roles\" in app.config.ts");
+            }
+            Some(Audience::User) => {}
+            _ => self.add(file, "\"access\" must be \"public\", \"user\" for everyone who is signed in, or a list of roles such as [\"staff\"]"),
+        }
+        audience.unwrap_or(Audience::User)
     }
 
     fn settings(&mut self, file: &str, value: Option<&Value>) -> Option<Schema> {
@@ -620,6 +690,7 @@ impl App {
                     | "browser"
                     | "settings"
                     | "features"
+                    | "roles"
             ) {
                 problems.add(config, format!("\"{field}\" is not supported yet"));
             }
@@ -631,6 +702,7 @@ impl App {
             client.map_err(|_| problems.add(config, rule)).ok()
         });
 
+        let roles = problems.roles(config, fields.get("roles"));
         let scopes = problems.scopes(config, fields.get("scopes"));
 
         let fetch = problems.fetch(config, fields.get("fetch"));
@@ -660,14 +732,7 @@ impl App {
             if RESERVED.contains(&first) {
                 problems.add(file, format!("the server uses \"/{first}\" itself"));
             }
-            // Required, so that nothing becomes public by accident. Other rules
-            // need users, which do not exist yet.
-            if endpoint.access != Some("public".into()) {
-                problems.add(
-                    file,
-                    "\"access\" must be \"public\" until sign-in is supported",
-                );
-            }
+            let access = problems.access(file, endpoint.access.as_ref(), &roles);
             if !has_handler {
                 problems.add(file, "\"handler\" must be a function");
             }
@@ -737,7 +802,7 @@ impl App {
                 description,
                 method,
                 path,
-                access: "public",
+                access,
                 input,
                 output,
                 errors,
@@ -752,6 +817,7 @@ impl App {
                 name,
                 version,
                 client,
+                roles,
                 scopes,
                 fetch,
                 env,
@@ -802,6 +868,15 @@ mod tests {
     fn refuses_anything_unclear() {
         let cases = [
             (json!({ "access": null }), "\"access\" must be \"public\""),
+            (json!({ "access": [] }), "\"access\" must be \"public\""),
+            (
+                json!({ "access": "user" }),
+                "access: \"user\" needs \"roles\"",
+            ),
+            (
+                json!({ "access": ["staff"] }),
+                "access: \"roles\" in app.config.ts does not have \"staff\"",
+            ),
             (
                 json!({ "access": "admin" }),
                 "\"access\" must be \"public\"",
@@ -1159,6 +1234,32 @@ mod tests {
             ),
         ] {
             let problem = config(settings, features).unwrap_err();
+            assert!(problem.contains(expected), "{problem}");
+        }
+    }
+
+    #[test]
+    fn roles_are_declared_once() {
+        let config = |roles: Value| json!({ "name": "a", "version": "1", "roles": roles });
+        let one = endpoint(json!({ "access": ["staff"] }));
+        let app = parse(config(json!(["customer", "staff"])), &[one]).unwrap();
+        let access = serde_json::to_value(&app.endpoints[0].access).unwrap();
+        assert_eq!(access, json!(["staff"]));
+        for (audience, expected) in [(Audience::Public, "public"), (Audience::User, "user")] {
+            assert_eq!(serde_json::to_value(audience).unwrap(), expected);
+        }
+        for (roles, expected) in [
+            (json!("staff"), "\"roles\" must be a list"),
+            (json!([1]), "\"roles\" must be a list"),
+            (json!([]), "\"roles\" is empty"),
+            (
+                json!(["Staff"]),
+                "roles: \"Staff\" must be a lowercase name",
+            ),
+            (json!(["user"]), "roles: the server uses \"user\" itself"),
+            (json!(["a", "b", "a"]), "roles: \"a\" is there twice"),
+        ] {
+            let problem = parse(config(roles), &[]).unwrap_err();
             assert!(problem.contains(expected), "{problem}");
         }
     }

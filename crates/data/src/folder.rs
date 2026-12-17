@@ -11,7 +11,8 @@ use rusqlite::{Connection, OpenFlags};
 use crate::database::{Database, Rights};
 use crate::migrations::{self, Applied, Migration, Refused};
 use crate::snapshots::{self, Snapshot};
-use crate::system::{Stored, System};
+use crate::system::{self, Stored, System};
+use crate::users::Users;
 use crate::{Result, set_up, text};
 
 pub const APP: &str = "app.db";
@@ -46,6 +47,9 @@ pub struct Status {
     pub is_rollback_safe: bool,
     /// Whether there would be a snapshot before them.
     pub has_snapshot: bool,
+    /// Whether the server's own database would change, which older servers do not
+    /// work with.
+    pub updates_server: bool,
     /// No app has used the folder yet.
     pub is_new: bool,
 }
@@ -254,6 +258,29 @@ impl Folder {
         System::new(self.connect_to(SYSTEM)?).map_err(problem)
     }
 
+    /// Also makes the database if it is not there, and does not need the lock.
+    pub fn users(&self) -> Result<Users> {
+        self.create().map_err(|error| self.problem(error))?;
+        self.check_is_whole()?;
+        let problem = |problem| format!("{}: {problem}", self.path.join(SYSTEM).display());
+        let writer = self.connect_to(SYSTEM)?;
+        if system::prepare(&writer).map_err(problem)? {
+            let reason =
+                "it is from an older version of the server. Start the app with this version first";
+            return Err(problem(reason.into()));
+        }
+        Ok(Users::new(self.connect_to(SYSTEM)?, writer))
+    }
+
+    /// Whether the server's own database must change for this version.
+    fn has_outdated_system(&self) -> Result<bool> {
+        let path = self.path.join(SYSTEM);
+        if !path.exists() {
+            return Ok(false);
+        }
+        system::check_version(&path).map_err(|problem| format!("{}: {problem}", path.display()))
+    }
+
     /// What is stored for settings and features. Makes nothing.
     pub fn settings(&self) -> Result<Vec<Stored>> {
         match self.path.join(SYSTEM).exists() {
@@ -375,20 +402,30 @@ impl Folder {
             return Ok(0);
         }
         self.claim()?;
+        let is_outdated = self
+            .has_outdated_system()
+            .map_err(|problem| self.advise(problem, migrations))?;
         // An older version without migrations must still look at what is there.
-        if migrations.is_empty() && !self.app().exists() {
-            return Ok(0);
-        }
-        let connection = self.connect()?;
-        let applied = migrations::applied(&connection).map_err(|e| self.database_problem(e))?;
+        let connection = match migrations.is_empty() && !self.app().exists() {
+            true => None,
+            false => Some(self.connect()?),
+        };
+        let applied = connection.as_ref().map(migrations::applied).transpose();
+        let applied = applied.map_err(|e| self.database_problem(e))?;
+        let applied = applied.unwrap_or_default();
         let pending = self.pending(migrations, &applied)?;
-        if !pending.is_empty() {
-            if self.makes_snapshots && !applied.is_empty() {
-                say("making a snapshot");
-                self.snapshot_before(version)?;
-            }
+        let changes_data = !pending.is_empty() && !applied.is_empty();
+        if self.makes_snapshots && (changes_data || is_outdated) {
+            say("making a snapshot");
+            self.snapshot_before(version)?;
+        }
+        if let Some(connection) = connection.filter(|_| !pending.is_empty()) {
             let before = |name: &str| say(&format!("running the migration {name}"));
             migrations::run(connection, pending, version, before)?;
+        }
+        if is_outdated {
+            say("updating the server's own database");
+            system::update(&self.connect_to(SYSTEM)?)?;
         }
         Ok(pending.len())
     }
@@ -404,18 +441,25 @@ impl Folder {
                 is_too_new,
             } = refused;
             if self.is_development {
-                return format!("{problem}\nOr start over with a new database: script-server dev --reset");
+                return format!(
+                    "{problem}\nOr start over with a new database: script-server dev --reset"
+                );
             }
             if !is_too_new {
                 return problem;
             }
-            match self.find_snapshot_for(migrations) {
-                Some(Snapshot { name, .. }) => format!(
-                    "{problem}\nStart the newer version. Or go back to the data from before the change, and lose what was saved since: snapshot restore {name}"
-                ),
-                None => format!("{problem}\nStart the newer version"),
-            }
+            self.advise(problem, migrations)
         })
+    }
+
+    /// For data that is too new.
+    fn advise(&self, problem: String, migrations: &[Migration]) -> String {
+        match self.find_snapshot_for(migrations) {
+            Some(Snapshot { name, .. }) => format!(
+                "{problem}\nStart the newer version. Or go back to the data from before the change, and lose what was saved since: snapshot restore {name}"
+            ),
+            None => format!("{problem}\nStart the newer version"),
+        }
     }
 
     /// Changes nothing, and also works while a server uses the folder.
@@ -442,12 +486,17 @@ impl Folder {
             }
         };
         let pending = self.pending(migrations, &applied)?;
-        let has_snapshot = self.makes_snapshots && !pending.is_empty() && !applied.is_empty();
+        let updates_server = self
+            .has_outdated_system()
+            .map_err(|problem| self.advise(problem, migrations))?;
+        let changes_data = !pending.is_empty() && !applied.is_empty();
+        let has_snapshot = self.makes_snapshots && (changes_data || updates_server);
         if has_snapshot {
             self.check_space()?;
         }
         Ok(Status {
             has_snapshot,
+            updates_server,
             pending: pending.iter().map(|one| one.name().into()).collect(),
             is_rollback_safe: pending.iter().all(Migration::is_rollback_safe),
             is_new,

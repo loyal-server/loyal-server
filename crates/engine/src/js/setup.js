@@ -498,6 +498,8 @@
         setPrototypeOf(value, null);
         add(names[i], freeze(value));
       }
+      const user = hasOwn(values, "user") ? values.user : null;
+      add("user", user === null ? null : freeze(user));
       add("fetch", (allow & 1) !== 0 ? fetch : noFetch);
       add("crypto", crypto);
     }

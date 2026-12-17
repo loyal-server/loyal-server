@@ -8,6 +8,7 @@
 mod fetches;
 mod fresh;
 mod page;
+mod sign_in;
 mod tests;
 
 use std::collections::HashMap;

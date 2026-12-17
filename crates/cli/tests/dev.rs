@@ -420,6 +420,48 @@ fn settings_change_without_a_new_build() {
 }
 
 #[test]
+fn signing_in_takes_one_click() {
+    let dev = Dev::start(&[
+        (
+            "app.config.ts",
+            "export default { name: 'a', version: '1', roles: ['customer', 'staff'] }",
+        ),
+        (
+            "endpoints/a.ts",
+            "export default { name: 'a', path: '/a', access: ['staff'], output: { type: 'string' }, handler: ({ user }) => user.id }",
+        ),
+    ]);
+    dev.expect("started: ready in");
+    assert_eq!(dev.call()["error"]["code"], "sign_in_required");
+    let page = dev.send("GET /auth/sign-in?next=/b%3Fc=1");
+    let action = "/auth/sign-in?role=staff&amp;next=%2Fb%3Fc%3D1";
+    assert!(
+        page.contains(action) && page.contains("staff@dev.test"),
+        "{page}"
+    );
+    let answer = dev.send(&format!("POST {}", action.replace("&amp;", "&")));
+    assert!(answer.contains("location: /b?c=1\r\n"), "{answer}");
+    let cookie = answer.split("set-cookie: ").nth(1).expect("a cookie");
+    let cookie = cookie.split(';').next().unwrap();
+    assert!(cookie.starts_with("session-a="), "{cookie}");
+    let origin = format!("http://localhost:{}", dev.port);
+    let headers = format!(
+        "localhost:{}\r\norigin: {origin}\r\ncookie: {cookie}",
+        dev.port
+    );
+    let mut answer = String::new();
+    let mut reader = dev.connect("POST /a", &headers);
+    reader.read_to_string(&mut answer).unwrap();
+    assert!(answer.ends_with("\"dev-staff\""), "{answer}");
+    assert!(dev.send("POST /auth/sign-in?role=boss").contains("400"));
+    let mut answer = String::new();
+    let other = "localhost\r\norigin: https://evil.example";
+    let mut reader = dev.connect("POST /auth/sign-in?role=staff", other);
+    reader.read_to_string(&mut answer).unwrap();
+    assert!(answer.contains(" 403 "), "{answer}");
+}
+
+#[test]
 fn type_errors_do_not_hold_up_the_app() {
     let dev = Dev::start(&[
         (

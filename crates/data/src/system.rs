@@ -8,25 +8,100 @@ use rusqlite::{Connection, OpenFlags, params};
 
 use crate::{Result, text};
 
-/// Of its tables. A database with a higher one is from a newer server.
-const VERSION: i64 = 1;
+/// Each brings the tables to the next version. What is here must never change,
+/// since databases exist that have it.
+const STEPS: [&str; 2] = [
+    "CREATE TABLE settings (
+        name TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        changed_at TEXT NOT NULL
+    ) STRICT, WITHOUT ROWID;",
+    // Times are in seconds since 1970.
+    "CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        role TEXT NOT NULL,
+        is_disabled INTEGER NOT NULL DEFAULT 0,
+        created INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE sessions (
+        hash BLOB PRIMARY KEY,
+        user TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+        created INTEGER NOT NULL,
+        used INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX sessions_of_user ON sessions (user);
+    CREATE TABLE links (
+        hash BLOB PRIMARY KEY,
+        email TEXT NOT NULL,
+        -- For a new user.
+        role TEXT,
+        ends INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID;",
+];
+const VERSION: i64 = STEPS.len() as i64;
 
 fn version(connection: &Connection) -> rusqlite::Result<i64> {
     connection.query_row("PRAGMA user_version", [], |row| row.get(0))
 }
 
-fn check(version: i64) -> Result<()> {
+/// Returns whether it lacks something that this version of the server needs.
+fn is_outdated(version: i64) -> Result<bool> {
     match version <= VERSION {
-        true => Ok(()),
+        true => Ok(version < VERSION),
         false => Err("it was changed by a newer version of the server".into()),
     }
 }
 
-/// Whether this version of the server works with it.
-pub fn check_version(path: &Path) -> Result<()> {
+/// Fails if this version of the server does not work with it.
+pub fn check_version(path: &Path) -> Result<bool> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let found = Connection::open_with_flags(path, flags).and_then(|open| version(&open));
-    check(found.map_err(text)?)
+    is_outdated(found.map_err(text)?)
+}
+
+/// Adds what is missing, or nothing if that fails.
+pub fn update(connection: &Connection) -> Result<()> {
+    let update = || {
+        connection.execute_batch("BEGIN IMMEDIATE")?;
+        // Another process can have done the same just now.
+        let version = version(connection)?.clamp(0, VERSION);
+        for step in &STEPS[version as usize..] {
+            connection.execute_batch(step)?;
+        }
+        connection.pragma_update(None, "user_version", VERSION)?;
+        connection.execute_batch("COMMIT")
+    };
+    update().map_err(|error| {
+        let _ = connection.execute_batch("ROLLBACK");
+        text(error)
+    })
+}
+
+/// Makes the tables of a new database. An older one stays as it is, since a server
+/// may be using it. Returns whether it is one.
+pub fn prepare(connection: &Connection) -> Result<bool> {
+    let found = version(connection).map_err(text)?;
+    if found == 0 {
+        update(connection)?;
+        return Ok(false);
+    }
+    is_outdated(found)
+}
+
+/// Ends everything that lets somebody in. For a copy of which nobody needs half.
+pub fn revoke(path: &Path) -> Result<()> {
+    let revoke = || {
+        let connection = Connection::open(path)?;
+        if version(&connection)? < 2 {
+            return Ok(());
+        }
+        // Another file could be left behind, and then be used for the next copy.
+        connection.query_row("PRAGMA journal_mode = MEMORY", [], |_| Ok(()))?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        connection.execute_batch("BEGIN; DELETE FROM sessions; DELETE FROM links; COMMIT")
+    };
+    revoke().map_err(text)
 }
 
 /// What is stored for one setting or feature.
@@ -43,23 +118,8 @@ pub struct System {
 
 impl System {
     pub(crate) fn new(connection: Connection) -> Result<Self> {
-        check(version(&connection).map_err(text)?)?;
-        let create = || {
-            connection.execute_batch("BEGIN IMMEDIATE")?;
-            // Another process can have done the same just now.
-            if version(&connection)? == 0 {
-                connection.execute_batch(
-                    "CREATE TABLE settings (
-                        name TEXT PRIMARY KEY,
-                        value TEXT NOT NULL,
-                        changed_at TEXT NOT NULL
-                    ) STRICT, WITHOUT ROWID;",
-                )?;
-                connection.pragma_update(None, "user_version", VERSION)?;
-            }
-            connection.execute_batch("COMMIT")
-        };
-        create().map_err(text)?;
+        // Settings have been there from the start.
+        prepare(&connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -101,5 +161,77 @@ impl System {
         let connection = self.connection.lock().unwrap();
         let state = connection.query_row("PRAGMA data_version", [], |row| row.get(0));
         state.map_err(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::Folder;
+
+    #[test]
+    fn an_older_database_is_updated_after_a_snapshot() {
+        let parent = TempDir::new().unwrap();
+        let path = parent.path().join("system.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(STEPS[0]).unwrap();
+        old.execute_batch("PRAGMA user_version = 1").unwrap();
+        drop(old);
+        let folder = Folder::new(parent.path());
+        // This can be while the older server still runs.
+        folder.system().unwrap().set("a", Some("1")).unwrap();
+        let problem = folder.users().err().unwrap();
+        assert!(
+            problem.contains("Start the app with this version first"),
+            "{problem}"
+        );
+        assert!(folder.status(&[]).unwrap().updates_server);
+
+        let mut said = Vec::new();
+        let update = |said: &mut Vec<String>| {
+            folder
+                .migrate(&[], "2", |step| said.push(step.into()))
+                .unwrap();
+        };
+        update(&mut said);
+        assert_eq!(
+            said,
+            ["making a snapshot", "updating the server's own database"]
+        );
+        update(&mut said);
+        assert_eq!(said.len(), 2);
+        assert!(folder.users().unwrap().list(0).unwrap().is_empty());
+        assert_eq!(folder.settings().unwrap().len(), 1);
+        assert!(!folder.status(&[]).unwrap().updates_server);
+
+        // As an older server would see it.
+        let new = Connection::open(&path).unwrap();
+        new.pragma_update(None, "user_version", VERSION + 1)
+            .unwrap();
+        let problem = folder.migrate(&[], "1", |_| {}).unwrap_err();
+        assert!(problem.contains("snapshot restore before-2"), "{problem}");
+    }
+
+    #[test]
+    fn a_restore_lets_nobody_in() {
+        let parent = TempDir::new().unwrap();
+        let folder = Folder::new(parent.path());
+        let users = folder.users().unwrap();
+        users
+            .add_link(&[1; 32], "a@a.example", Some("staff"), 10)
+            .unwrap();
+        assert!(users.use_link(&[1; 32], "a", &[2; 32], 1).unwrap());
+        users
+            .add_link(&[3; 32], "b@a.example", Some("staff"), 10)
+            .unwrap();
+        drop(users);
+        let name = folder.create_snapshot().unwrap();
+        folder.prepare_restore(&name, &[]).unwrap().run().unwrap();
+        let users = folder.users().unwrap();
+        assert!(users.find("a@a.example").unwrap().is_some());
+        assert!(users.find_session(&[2; 32], 1).unwrap().is_none());
+        assert!(users.find_link(&[3; 32], 1).unwrap().is_none());
     }
 }

@@ -54,12 +54,17 @@ fn run(program: &Path, arguments: &[&str]) -> Output {
     Command::new(program).args(arguments).output().unwrap()
 }
 
-struct Server(Child, String, #[expect(dead_code)] TempDir);
+struct Server {
+    process: Child,
+    address: String,
+    cookie: String,
+    _data: TempDir,
+}
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 }
 
@@ -79,16 +84,38 @@ impl Server {
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         stdout.read_line(&mut line).unwrap();
         let address = line.trim().rsplit_once("http://").expect("an address").1;
-        Self(child, address.into(), data)
+        let mut server = Self {
+            process: child,
+            address: address.into(),
+            cookie: String::new(),
+            _data: data,
+        };
+        // With the same program, while it serves.
+        let invited = Command::new(program)
+            .env("DATA_DIR", server._data.path())
+            .args(["users", "invite", "sam@a.example"])
+            .output()
+            .unwrap();
+        let link = String::from_utf8(invited.stdout).unwrap();
+        let link = link.trim().strip_prefix("http://localhost:3000").unwrap();
+        let answer = server.post(link, "");
+        let cookie = answer.split("set-cookie: ").nth(1).expect("a cookie");
+        server.cookie = cookie.split(';').next().unwrap().into();
+        server
     }
 
     fn order(&self) -> String {
-        let mut stream = TcpStream::connect(&self.1).unwrap();
-        let body = r#"{"sku":"A1","quantity":3}"#;
+        self.post("/api/orders", r#"{"sku":"A1","quantity":3}"#)
+    }
+
+    fn post(&self, path: &str, body: &str) -> String {
+        let mut stream = TcpStream::connect(&self.address).unwrap();
         write!(
             stream,
-            "POST /api/orders HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\
+            "POST {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\
+             origin: http://localhost\r\ncookie: {}\r\n\
              content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            self.cookie,
             body.len()
         )
         .unwrap();
@@ -146,7 +173,7 @@ fn a_running_server_survives_being_replaced() {
     let server = Server::start(&path);
     std::fs::remove_file(&path).unwrap();
     std::fs::write(&path, "another program").unwrap();
-    let id = server.0.id().to_string();
+    let id = server.process.id().to_string();
     for _ in 0..3 {
         let killed = run(Path::new("pkill"), &["-KILL", "-P", &id]);
         assert!(killed.status.success());
