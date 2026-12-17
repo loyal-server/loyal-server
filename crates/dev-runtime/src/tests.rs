@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::StatusCode;
-use axum::http::header::{CONTENT_TYPE, COOKIE, HOST, HeaderMap, HeaderValue, ORIGIN};
+use axum::http::header::{
+    AUTHORIZATION, CONTENT_TYPE, COOKIE, HOST, HeaderMap, HeaderValue, ORIGIN,
+};
 use runtime::{
     Address, Answer, Caller, DatabaseQuestion, Detail, Endpoints, Failure, Given, Mail, Options,
     Program, Proxies, QUEUE_TIME, Queries, Requests, Result, Rules, Server, Settings, Terms,
@@ -153,6 +155,8 @@ struct Person {
     role: String,
     /// The same as the role, if the test does not say.
     name: Option<String>,
+    /// Those of an API token, instead of a browser.
+    scopes: Option<Vec<String>>,
 }
 
 fn given<'de, D: Deserializer<'de>>(
@@ -251,18 +255,27 @@ async fn send(server: &Server, call: Call) -> Value {
         }
     }
     let mut headers = HeaderMap::new();
-    if let Some(Person { role, name }) = call.user {
+    if let Some(Person { role, name, scopes }) = call.user {
         if !server.app().roles.contains(&role) {
             return json!({ "problem": format!("the app has no role \"{role}\"") });
         }
         let user = sign_in::user(name.as_deref().unwrap_or(&role), &role);
-        match server.sign_in_as(&user) {
-            Ok(cookie) => drop(headers.insert(COOKIE, cookie)),
+        let given = match &scopes {
+            Some(scopes) => server.token_as(&user, scopes).map(|token| {
+                let value = HeaderValue::from_str(&format!("Bearer {token}"));
+                (AUTHORIZATION, value.expect("the app's name was checked"))
+            }),
+            None => server.sign_in_as(&user).map(|cookie| (COOKIE, cookie)),
+        };
+        match given {
+            Ok((name, value)) => drop(headers.insert(name, value)),
             Err(problem) => return json!({ "problem": problem }),
         }
-        // As a browser would send it.
-        let own = HeaderValue::from_static("http://localhost");
-        headers.insert(ORIGIN, own);
+        if scopes.is_none() {
+            // As a browser would send it.
+            let own = HeaderValue::from_static("http://localhost");
+            headers.insert(ORIGIN, own);
+        }
     }
     let mut request = Request::builder()
         .method(endpoint.method.as_str())

@@ -17,7 +17,7 @@ They never share tokens. An app token cannot reach an admin tool, even if the us
 
 ## Three gates for every app tool
 
-1. **Developer:** the endpoint opts in through `mcp.expose` and names the scope it needs.
+1. **Developer:** the endpoint opts in through `mcp.expose` and names the `scope` it needs.
 2. **Operator:** the dashboard can turn off agent access for a tool, a role or the whole app at once.
 3. **User:** grants specific scopes to a specific agent.
 

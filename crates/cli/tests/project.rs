@@ -77,10 +77,11 @@ fn the_example_is_in_order() {
     assert_eq!(app["endpoints"][4]["reuse"], true);
     assert_eq!(
         app["endpoints"][4]["mcp"],
-        serde_json::json!({ "scope": "orders:read", "readOnly": true })
+        serde_json::json!({ "readOnly": true })
     );
+    assert_eq!(app["endpoints"][4]["scope"], "orders:read");
     let (is_ok, text) = run("test", &project);
-    assert!(is_ok && text.contains("11 passed"), "{text}");
+    assert!(is_ok && text.contains("12 passed"), "{text}");
 }
 
 #[test]
@@ -159,7 +160,7 @@ export default defineEndpoint({{ name: 'greet', path: '/greet', access: 'public'
     for (input, output, handler) in [
         (errors, "", throws("other").as_str()),
         ("", "", throws("gone").as_str()),
-        ("mcp: { expose: true },", "", "handler() {},"),
+        ("mcp: { expose: true, scope: 'a:b' },", "", "handler() {},"),
         (input, output, "handler: ({ input }) => ({ n: input.b }),"),
         (input, output, "handler: ({ input }) => ({ n: input.z }),"),
         (input, output, "handler: () => ({ n: 'text' }),"),
@@ -392,7 +393,7 @@ export default defineApp({ name: 'shop', version: '1', fetch: { allow: ['pay.exa
         "import { defineEndpoint, schema } from 'script-server';
 const text = schema.string();
 export default defineEndpoint({ name: 'pay', path: '/pay', access: 'public', input: schema.object({ n: text }), output: text,
-  description: 'Pays', mcp: { expose: true, scope: 'pay:read', readOnly: true },
+  description: 'Pays', scope: 'pay:read', mcp: { expose: true, readOnly: true },
   handler: async ({ input: { n }, fetch }) => {
     const body = n === 'bytes' ? new Uint8Array([255, 0]) : JSON.stringify({ n });
     const answer = await fetch(`https://${n === 'evil' ? 'evil' : 'pay'}.example/${n}`, { method: 'POST', body });
@@ -870,7 +871,8 @@ fn users_have_types_and_tests_can_be_anyone() {
     let folder = shop();
     let project = folder.path().join("shop");
     let config = "import { defineApp } from 'script-server';
-export default defineApp({ name: 'shop', version: '1', roles: ['customer', 'staff'], signIn: { signUp: 'invited', password: true }, features: { gate: 'Opens the gate' } });";
+export default defineApp({ name: 'shop', version: '1', roles: ['customer', 'staff'], signIn: { signUp: 'invited', password: true, tokens: true }, features: { gate: 'Opens the gate' },
+  scopes: { 'a:read': { access: 'read', description: 'See it' }, 'a:write': { access: 'write', description: 'Change it' } } });";
     save(&project, "app.config.ts", config);
     let endpoint = |name: &str, access: &str, body: &str| {
         let text = format!(
@@ -894,6 +896,13 @@ export default defineEndpoint({{ name: '{name}', path: '/{name}', access: {acces
         "import { defineEndpoint, schema } from 'script-server';
 export default defineEndpoint({ name: 'gate', path: '/gate', access: 'public', output: schema.boolean(), handler: ({ features }) => features.gate });",
     );
+    save(
+        &project,
+        "endpoints/how.ts",
+        "import { defineEndpoint, schema } from 'script-server';
+export default defineEndpoint({ name: 'how', path: '/how', access: 'public', scope: 'a:read', output: schema.string(),
+  handler: ({ user, via }) => { const how: 'browser' | 'token' | null = via; return `${how} ${user?.id ?? 'visitor'}`; } });",
+    );
     let test = "import { expect, test } from 'script-server/test';
 test('opens for some', async ({ app }) => {
   const open = async () => {
@@ -909,6 +918,14 @@ test('opens for some', async ({ app }) => {
   expect(await open()).toEqual([true, true, true]);
   // @ts-expect-error
   await expect(app.set({ gate: 'boss' })).toThrow('or a role: customer, staff');
+});
+test('uses tokens', async ({ app }) => {
+  expect((await app.withToken('staff', ['a:read'], 'sam').call('how')).output).toBe('token dev-sam');
+  expect((await app.as('staff').call('how')).output).toBe('browser dev-staff');
+  expect((await app.call('how')).output).toBe('null visitor');
+  expect((await app.withToken('staff', ['a:write']).call('how')).error?.code).toBe('missing_scope');
+  expect((await app.withToken('staff', ['a:read']).call('staff')).error?.code).toBe('not_allowed');
+  await expect(app.withToken('staff', ['a:other']).call('how')).toThrow('the app has no scope \"a:other\"');
 });
 test('is anyone', async ({ app }) => {
   expect((await app.call('anyone')).output).toBe('nobody');

@@ -34,8 +34,16 @@ declare module "script-server" {
       signUp: "open" | "invited";
       /** With an email address and a password. */
       password: true;
+      /**
+       * Whether users can make API tokens on /auth/account, for programs that act for
+       * them. Needs `scopes`. Tokens reach only endpoints with a `scope`.
+       */
+      tokens?: boolean;
     };
-    /** What users can allow agents to do, by a name such as "orders:read". */
+    /**
+     * What users can allow API tokens and agents to do, by a name such as
+     * "orders:read". Endpoints name theirs as `scope`.
+     */
     scopes?: Record<`${string}:${string}`, Scope>;
     /** What endpoints can reach with `fetch`. Nothing if left out. */
     fetch?: { allow: (string | AllowedHost)[] };
@@ -103,7 +111,7 @@ declare module "script-server" {
 
   export interface Scope {
     access: "read" | "write";
-    /** Users see this when an agent asks for access. */
+    /** Users see this when they make a token, or an agent asks for access. */
     description: string;
   }
 
@@ -229,12 +237,16 @@ declare module "script-server" {
     ): Schema<Record<string, GotOf<S>>, Record<string, GivenOf<S>>>;
   };
 
+  export type Via = "browser" | "token";
+
   /** What a handler can use. */
   export interface Context<Input, Code extends string, Who extends Access = Access> {
     /** Has been checked. `null` if the endpoint has no `input` schema. */
     input: Input;
     /** Who made the call. `null` if nobody is signed in, which only "public" allows. */
     user: Who extends "public" ? User | null : User;
+    /** How they made it: on the app's own pages, or with an API token. `null` for visitors. */
+    via: Who extends "public" ? Via | null : Via;
     /** Makes one of the endpoint's `errors`. Use it as `throw error("unknown_sku")`. */
     error(code: Code): Error;
     /**
@@ -393,8 +405,13 @@ declare module "script-server" {
      * made the request gets the code and the message.
      */
     errors?: Record<Code, { /** From 400 to 499. */ status: number; message: string }>;
-    /** Whether agents can use it on behalf of a user. Needs a `description`. */
-    mcp?: { expose: true; scope: string; /** Changes nothing. */ readOnly?: boolean } | { expose: false };
+    /**
+     * What API tokens and agents need to call it, from `scopes` in app.config.ts.
+     * Without one, they cannot. With one that is only for reading, it can change nothing.
+     */
+    scope?: `${string}:${string}`;
+    /** Whether agents can use it on behalf of a user. Needs a `description` and a `scope`. */
+    mcp?: { expose: true; /** Changes nothing. */ readOnly?: boolean } | { expose: false };
     /**
      * The tables and views it uses, also through triggers and views. It can use no
      * others. An endpoint with the method "GET" or `readOnly` can only read.
@@ -564,6 +581,8 @@ declare module "script-server/test" {
        * the role if left out. Use names to have several users with one role.
        */
       as(role: Role, name?: string): Caller;
+      /** Calls with an API token of this user, which has these scopes. */
+      withToken(role: Role, scopes: `${string}:${string}`[], name?: string): Caller;
       /**
        * Changes settings and features, such as `{ newCheckout: true }`, until the end
        * of this test. Each test starts with the defaults. A feature can also be on for

@@ -23,8 +23,13 @@ pub enum Change {
     /// Give a user another role
     Role { email: String, role: String },
     /// End all sessions of a user
-    SignOut { email: String },
-    /// Keep a user out, but keep the account
+    SignOut {
+        email: String,
+        /// Also end their API tokens
+        #[arg(long)]
+        tokens: bool,
+    },
+    /// Keep a user out, but keep the account. Ends sessions and API tokens
     Disable { email: String },
     /// Let a disabled user in again
     Enable { email: String },
@@ -123,9 +128,10 @@ pub async fn run(
             let done = format!("{email} has the role {role}");
             found(users.set_role(&email, &role)?, &email, done)
         }
-        Some(Change::SignOut { email }) => {
-            let done = format!("ended all sessions of {email}");
-            found(users.sign_out(&email)?, &email, done)
+        Some(Change::SignOut { email, tokens }) => {
+            let more = if tokens { " and API tokens" } else { "" };
+            let done = format!("ended all sessions{more} of {email}");
+            found(users.sign_out(&email, tokens)?, &email, done)
         }
         Some(Change::Disable { email }) => {
             let done = format!("{email} is disabled");

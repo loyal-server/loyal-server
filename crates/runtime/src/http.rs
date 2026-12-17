@@ -592,12 +592,13 @@ async fn call(
         return refusal;
     }
     let endpoint = &endpoints.app.endpoints[index];
-    let user = match server.user(request.method(), request.headers()) {
-        Ok(user) => user,
+    let caller = match server.caller(request.method(), request.headers()) {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
-    let user = match admit(&endpoint.access, &endpoints.app.roles, user) {
-        Ok(user) => user,
+    let (access, scope) = (&endpoint.access, endpoint.scope.as_deref());
+    let caller = match admit(access, scope, &endpoints.app.roles, caller) {
+        Ok(caller) => caller,
         Err(refusal) => return refusal.response(),
     };
     let query = request.uri().query().unwrap_or_default().to_string();
@@ -612,7 +613,7 @@ async fn call(
         Err(response) => return response,
     };
     drop(body);
-    let passed = Passed { input, user };
+    let passed = Passed { input, caller };
     let name = &endpoint.name;
     let until = Instant::now() + QUEUE_TIME;
     let called = match endpoints.gates[index].enter(until).await {

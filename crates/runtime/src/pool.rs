@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use app_data::{Transaction, User};
+use app_data::Transaction;
 use engine::Limits;
 use sandbox::Handover;
 use serde_json::value::RawValue;
@@ -15,6 +15,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::Result;
+use crate::auth::Identity;
 use crate::env::Env;
 use crate::load::{last_words, pair, spawn};
 use crate::log::log;
@@ -113,13 +114,16 @@ pub struct Rules {
 /// What one call is about.
 pub struct Passed {
     pub input: Box<RawValue>,
-    /// Who is signed in.
-    pub user: Option<User>,
+    /// `None` for visitors.
+    pub caller: Option<Identity>,
 }
 
 impl From<Box<RawValue>> for Passed {
     fn from(input: Box<RawValue>) -> Self {
-        Self { input, user: None }
+        Self {
+            input,
+            caller: None,
+        }
     }
 }
 
@@ -313,7 +317,7 @@ impl Pool {
     pub async fn call(
         &self,
         endpoint: u32,
-        Passed { input, user }: Passed,
+        Passed { input, caller }: Passed,
         terms: Terms,
         permit: Option<Permit>,
         until: Instant,
@@ -327,7 +331,7 @@ impl Pool {
             memory: terms.memory,
             reuse: terms.reuse,
             requests: terms.requests,
-            values: self.rules.values.get(user.as_ref()),
+            values: self.rules.values.get(caller.as_ref()),
         };
         let job = Job {
             call,

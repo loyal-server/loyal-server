@@ -18,6 +18,12 @@ impl Form {
         Self(form_urlencoded::parse(body).into_owned().collect())
     }
 
+    /// Of a field that can be there many times.
+    pub fn all(&self, name: &str) -> impl Iterator<Item = &str> {
+        let all = self.0.iter().filter(move |(given, _)| given == name);
+        all.map(|(_, value)| value.as_str())
+    }
+
     /// Empty if it is missing.
     pub fn get(&self, name: &str) -> &str {
         let found = self.0.iter().find(|(given, _)| given == name);
@@ -189,14 +195,15 @@ impl Server {
 }
 
 /// For somebody who has opened a link from an email.
-pub fn choose_password_form(email: &str, problem: Option<&str>) -> String {
+/// `more` is HTML.
+pub fn choose_password_form(email: &str, more: &str, problem: Option<&str>) -> String {
     let email = escape(email);
     // The hidden field tells password managers whose password it is.
     format!(
         "{}<p>For <strong>{email}</strong>. You will be signed out everywhere else.</p>
 <form method=\"post\">
 <input type=\"text\" name=\"email\" value=\"{email}\" autocomplete=\"username\" readonly hidden>
-{}<button>Save and sign in</button>
+{}{more}<button>Save and sign in</button>
 </form>",
         alert(problem),
         new_password_fields(),
@@ -206,6 +213,6 @@ pub fn choose_password_form(email: &str, problem: Option<&str>) -> String {
 /// A form on the account page with nothing but a button. `value` can be used in HTML.
 pub fn button(action: &str, value: &str, label: &str) -> String {
     format!(
-        "<form method=\"post\" action=\"{ACCOUNT}\"><input type=\"hidden\" name=\"session\" value=\"{value}\"><button name=\"action\" value=\"{action}\">{label}</button></form>"
+        "<form method=\"post\" action=\"{ACCOUNT}\"><input type=\"hidden\" name=\"id\" value=\"{value}\"><button name=\"action\" value=\"{action}\">{label}</button></form>"
     )
 }

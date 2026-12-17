@@ -12,6 +12,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::app::App;
+use crate::auth::{Identity, Via};
 use crate::log::log;
 use crate::schema::Schema;
 use crate::text::printable;
@@ -113,11 +114,17 @@ struct Shown {
 
 impl Values {
     /// Together with what is only for one call.
-    pub fn get(&self, user: Option<&User>) -> Box<RawValue> {
+    pub fn get(&self, caller: Option<&Identity>) -> Box<RawValue> {
         let values = self.0.read().unwrap();
         if values.start.is_empty() {
             return RawValue::NULL.to_owned();
         }
+        let user = caller.map(|caller| &caller.user);
+        let via = match caller.map(|caller| &caller.via) {
+            None => "null",
+            Some(Via::Browser) => "\"browser\"",
+            Some(Via::Token(_)) => "\"token\"",
+        };
         let features = values.features.iter().map(|(name, gate)| {
             let is_on = if gate.is_on(name, user) {
                 "true"
@@ -128,7 +135,7 @@ impl Values {
         });
         let (start, features) = (&values.start, write(features));
         let user = serde_json::to_string(&user).expect("is plain data");
-        let values = format!("{start},\"features\":{features},\"user\":{user}}}");
+        let values = format!("{start},\"features\":{features},\"user\":{user},\"via\":{via}}}");
         RawValue::from_string(values).expect("is made of JSON")
     }
 }

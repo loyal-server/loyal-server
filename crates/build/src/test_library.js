@@ -24,6 +24,12 @@ export const test = (name, run) => {
       if (typeof role !== "string") throw new TypeError('use app.as("role") or app.as("role", "name")');
       return { call: callAs({ role, name }) };
     };
+    const withToken = (role, scopes, name) => {
+      if (typeof role !== "string" || !Array.isArray(scopes)) {
+        throw new TypeError('use app.withToken("role", ["orders:read"]) or add a name');
+      }
+      return { call: callAs({ role, name, scopes }) };
+    };
     const set = async (values) => {
       if (!isObject(values)) throw new TypeError("use app.set({ name: value })");
       const { problem } = await request({ set: values });
@@ -32,7 +38,7 @@ export const test = (name, run) => {
     const fetches = answerFetches(request);
     let failure;
     try {
-      await run({ app: { call: callAs(), as, set, onFetch: fetches.on }, db });
+      await run({ app: { call: callAs(), as, withToken, set, onFetch: fetches.on }, db });
     } catch (error) {
       failure = { error };
     }

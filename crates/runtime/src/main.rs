@@ -312,7 +312,7 @@ async fn restore(bundle: &Bundle, data: &Folder, name: &str, yes: bool) -> Resul
         "This replaces all data with the snapshot {name} from {}.
 Anything saved since then ({}) will be lost.
 Roles, and accounts that were disabled or deleted, go back to that time too.
-Everyone will be signed out, and links to sign in will stop working.
+Everyone will be signed out, and links to sign in and API tokens will stop working.
 The current data will be kept as another snapshot.",
         snapshot.time()?,
         duration((app_data::now() - snapshot.created) / 1000)

@@ -11,6 +11,7 @@ use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 
 use super::pages::{Form, alert, button, escape, new_password_fields, password_field};
+use super::tokens::named;
 use super::{ACCOUNT, Answer, Client, EMAIL, SIGN_IN, blocking, failed, go_to, now, session};
 use crate::http::{Server, wrong_method};
 
@@ -69,7 +70,10 @@ impl Server {
                     return self.account_page(users, &user, &current, status, &note);
                 }
                 let password = self.hash_password(form.get("new")).await?;
-                let change = move |users: &Users| users.set_password(&user.id, &password, &current);
+                let ends_tokens = form.get("tokens") == "end";
+                let change = move |users: &Users| {
+                    users.set_password(&user.id, &password, &current, ends_tokens)
+                };
                 blocking(users, change).await?;
                 Ok(go_to(&format!("{ACCOUNT}?changed")))
             }
@@ -81,10 +85,15 @@ impl Server {
                 Ok(response)
             }
             "end" => {
-                let given = BASE64_URL_SAFE_NO_PAD.decode(form.get("session"));
-                let given = given.ok().and_then(|given| Hash::try_from(given).ok());
-                if let Some(given) = given {
+                if let Some(given) = named(&form) {
                     let end = move |users: &Users| users.end_session_of(&user.id, &given);
+                    blocking(users, end).await?;
+                }
+                Ok(go_to(ACCOUNT))
+            }
+            "end-token" => {
+                if let Some(given) = named(&form) {
+                    let end = move |users: &Users| users.end_token_of(&user.id, &given);
                     blocking(users, end).await?;
                 }
                 Ok(go_to(ACCOUNT))
@@ -132,11 +141,13 @@ impl Server {
             (true, _) => format!(
                 "<form method=\"post\" action=\"{ACCOUNT}\">
 <input type=\"text\" name=\"email\" value=\"{}\" autocomplete=\"username\" readonly hidden>
-{}{}<button name=\"action\" value=\"password\">Change the password</button>
+{}{}{}<button name=\"action\" value=\"password\">Change the password</button>
 </form>",
                 escape(&user.email),
                 password_field("Current password"),
                 new_password_fields(),
+                self.token_question(users, &user.id)
+                    .map_err(|e| failed(&e))?,
             ),
             (false, Some(_)) => {
                 format!("<p>You have none. <a href=\"{EMAIL}\">Get a link to choose one</a></p>")
@@ -145,6 +156,7 @@ impl Server {
                 "<p>You have none. Ask whoever runs this app for a link to choose one.</p>".into()
             }
         };
+        let tokens = self.token_list(users, user).map_err(|e| failed(&e))?;
         let body = format!(
             "{note}<p>You are signed in as <strong>{}</strong>.</p>
 {}
@@ -154,7 +166,7 @@ impl Server {
 <ul>
 {rows}</ul>
 {end_others}
-<p><a href=\"/\">Back to the app</a></p>",
+{tokens}<p><a href=\"/\">Back to the app</a></p>",
             escape(&user.email),
             button("sign-out", "", "Sign out"),
         );

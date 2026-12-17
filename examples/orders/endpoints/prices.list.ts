@@ -13,7 +13,8 @@ export default defineEndpoint({
   output: schema.record(schema.int().describe("In cents")),
   // Safe, because nothing outside the handler ever changes.
   reuse: true,
-  mcp: { expose: true, scope: "orders:read", readOnly: true },
+  scope: "orders:read",
+  mcp: { expose: true, readOnly: true },
   async handler({ input: { most = null }, db }) {
     const products = await db.all<{ sku: string; price: number }>(
       sql`SELECT sku, price FROM products WHERE ${most} IS NULL OR price <= ${most} ORDER BY sku`,

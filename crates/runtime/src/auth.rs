@@ -3,6 +3,7 @@
 mod account;
 mod pages;
 mod password;
+mod tokens;
 mod tries;
 
 use std::net::IpAddr;
@@ -33,6 +34,7 @@ use crate::{Result, is_email, needs_data};
 pub use pages::escape;
 use pages::{Form, browser, choose_password_form};
 use password::Passwords;
+use tokens::bearer;
 use tries::{TooMany, Tries};
 
 /// Followed by the secret.
@@ -41,10 +43,12 @@ pub const SIGN_IN: &str = "/auth/sign-in";
 /// Where people say which address gets a link.
 const EMAIL: &str = "/auth/email";
 const ACCOUNT: &str = "/auth/account";
+const NEW_TOKEN: &str = "/auth/account/token";
 const SIGN_OUT: &str = "/auth/sign-out";
 const USER: &str = "/auth/user";
 
 const HOUR: i64 = 60 * 60;
+const DAY: i64 = 24 * HOUR;
 /// For those that people ask for themselves.
 pub const LINK_TIME: i64 = HOUR;
 const FORM_KB: usize = 8;
@@ -76,6 +80,8 @@ pub struct Auth {
     users: Option<Arc<Users>>,
     roles: Vec<String>,
     sign_up: SignUp,
+    /// Whether users can make API tokens.
+    tokens: bool,
     /// CSS of the app, for our pages.
     style: String,
     mail: Mail,
@@ -100,6 +106,7 @@ impl Auth {
                 .sign_in
                 .as_ref()
                 .map_or(SignUp::Invited, |rules| rules.sign_up),
+            tokens: app.sign_in.as_ref().is_some_and(|rules| rules.tokens),
             // This means the same in CSS, and cannot end the part of the page.
             style: style.replace("</", "<\\/"),
             mail,
@@ -140,15 +147,40 @@ fn session(headers: &HeaderMap, name: &str) -> Option<Hash> {
     Some(hash(value))
 }
 
+/// What acts for a user. It can do at most what the user can.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Via {
+    Browser,
+    /// With these scopes.
+    Token(Vec<String>),
+}
+
+/// Who makes a call. Never only a user, so that nothing forgets to look at the rest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Identity {
+    pub user: User,
+    pub via: Via,
+}
+
 /// Why somebody may not call an endpoint.
 #[derive(Debug, PartialEq)]
 pub enum Refusal {
     SignIn,
     Role,
+    /// The endpoint is not for tokens.
+    Token,
+    /// The token lacks this one.
+    Scope(String),
 }
 
 impl Refusal {
     pub fn response(self) -> Response<Body> {
+        if let Self::Scope(scope) = self {
+            let message = format!("The token lacks the scope {scope}");
+            let response = error(StatusCode::FORBIDDEN, "missing_scope", &message);
+            let reason = format!("Bearer error=\"insufficient_scope\", scope=\"{scope}\"");
+            return challenge(response, &reason);
+        }
         let (status, code, message) = match self {
             Self::SignIn => (
                 StatusCode::UNAUTHORIZED,
@@ -160,27 +192,55 @@ impl Refusal {
                 "not_allowed",
                 "Your account cannot do this",
             ),
+            Self::Token | Self::Scope(_) => (
+                StatusCode::FORBIDDEN,
+                "not_allowed",
+                "API tokens cannot call this",
+            ),
         };
         error(status, code, message)
     }
 }
 
-/// Returns the user as the handler may see them. A role that this version of the
+/// Says what programs have to send instead.
+fn challenge(mut response: Response<Body>, reason: &str) -> Response<Body> {
+    let reason = HeaderValue::from_str(reason).expect("names of scopes are checked");
+    let headers = response.headers_mut();
+    headers.insert(header::WWW_AUTHENTICATE, reason);
+    response
+}
+
+/// Whether users with this role may call an endpoint.
+fn admits(audience: &Audience, roles: &[String], role: &str) -> bool {
+    let is_listed = |list: &[String]| list.iter().any(|one| one == role);
+    is_listed(roles)
+        && match audience {
+            Audience::Public | Audience::User => true,
+            Audience::Roles(allowed) => is_listed(allowed),
+        }
+}
+
+/// Returns the caller as the handler may see them. A role that this version of the
 /// app does not have gives no rights at all.
 pub fn admit(
     audience: &Audience,
+    scope: Option<&str>,
     roles: &[String],
-    user: Option<User>,
-) -> std::result::Result<Option<User>, Refusal> {
-    let is_known = |user: &User| roles.contains(&user.role);
-    let allowed = match audience {
-        Audience::Public => return Ok(user.filter(is_known)),
-        Audience::User => roles,
-        Audience::Roles(allowed) => allowed,
-    };
-    let user = user.ok_or(Refusal::SignIn)?;
-    match is_known(&user) && allowed.contains(&user.role) {
-        true => Ok(Some(user)),
+    caller: Option<Identity>,
+) -> std::result::Result<Option<Identity>, Refusal> {
+    if let Some(Via::Token(scopes)) = caller.as_ref().map(|caller| &caller.via) {
+        let scope = scope.ok_or(Refusal::Token)?;
+        if !scopes.iter().any(|one| one == scope) {
+            return Err(Refusal::Scope(scope.into()));
+        }
+    }
+    let is_admitted = |caller: &Identity| admits(audience, roles, &caller.user.role);
+    if *audience == Audience::Public {
+        return Ok(caller.filter(is_admitted));
+    }
+    let caller = caller.ok_or(Refusal::SignIn)?;
+    match is_admitted(&caller) {
+        true => Ok(Some(caller)),
         false => Err(Refusal::Role),
     }
 }
@@ -213,7 +273,29 @@ impl Server {
         cookie_name(&self.address, &self.app().name)
     }
 
-    /// Who sent a request, as their browser says. Looked up every time, so that
+    /// Who makes a call, and by what. A request with a token ignores cookies. The
+    /// error is the answer.
+    pub(crate) fn caller(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+    ) -> std::result::Result<Option<Identity>, Response<Body>> {
+        if let (Some(users), Some(token)) = (&self.auth().users, bearer(headers)) {
+            let caller = self.token_caller(users, token).map_err(|e| failed(&e))?;
+            let invalid = || {
+                let message = "The token is not valid, or not any more";
+                let response = error(StatusCode::UNAUTHORIZED, "invalid_token", message);
+                challenge(response, "Bearer error=\"invalid_token\"")
+            };
+            return caller.ok_or_else(invalid).map(Some);
+        }
+        let user = self.user(method, headers)?;
+        let via = Via::Browser;
+        Ok(user.map(|user| Identity { user, via }))
+    }
+
+    /// Who sent a request, as their browser says. This is all that our own pages look
+    /// at, so a token can never change an account. Looked up every time, so that
     /// changes apply at once. The error is the answer.
     pub(crate) fn user(
         &self,
@@ -286,6 +368,7 @@ impl Server {
             SIGN_IN => self.sign_in(users, request, body, client).await,
             EMAIL => self.email(users, request, body, client).await,
             ACCOUNT => self.account(users, request, body, client).await,
+            NEW_TOKEN => self.token_page(users, request, body, client).await,
             path => match path.strip_prefix(LINK) {
                 Some(secret) => self.link(users, request, body, secret).await,
                 None => Err(not_found()),
@@ -520,8 +603,9 @@ impl Server {
             return Err(wrong_method("GET"));
         }
         let user = self.user(&request.method, &request.headers)?;
-        let user = admit(&Audience::Public, &self.auth().roles, user);
-        let user = user.map_err(Refusal::response)?;
+        // Like an endpoint for everyone.
+        let roles = &self.auth().roles;
+        let user = user.filter(|user| admits(&Audience::Public, roles, &user.role));
         let json = serde_json::to_string(&user).expect("is plain data");
         Ok(json_response(StatusCode::OK, json))
     }
@@ -560,18 +644,28 @@ impl Server {
         };
         let email = users.find_link(&link, now()).map_err(|e| failed(&e))?;
         let email = email.ok_or_else(gone)?;
+        let user = users.find(&email).map_err(|e| failed(&e))?;
+        let question = match user {
+            Some(user) => self.token_question(users, &user.id),
+            None => Ok(String::new()),
+        };
+        let question = question.map_err(|e| failed(&e))?;
         if !is_post {
-            return Ok(self.page(StatusCode::OK, title, &choose_password_form(&email, None)));
+            let form = choose_password_form(&email, &question, None);
+            return Ok(self.page(StatusCode::OK, title, &form));
         }
         let form = self.form(request, body).await?;
         if let Some(problem) = self.password_problem(&form, &email) {
-            let form = choose_password_form(&email, Some(&problem));
+            let form = choose_password_form(&email, &question, Some(&problem));
             return Err(self.page(StatusCode::UNPROCESSABLE_ENTITY, title, &form));
         }
         let password = self.hash_password(form.get("new")).await?;
         let (secret, session) = new_session(&request.headers);
         let id = new_id();
-        let use_link = move |users: &Users| users.use_link(&link, &id, &password, &session, now());
+        let ends_tokens = form.get("tokens") == "end";
+        let use_link = move |users: &Users| {
+            users.use_link(&link, &id, &password, &session, now(), ends_tokens)
+        };
         match blocking(users, use_link).await? {
             true => Ok(self.signed_in("/", &secret)),
             false => Err(gone()),
@@ -683,15 +777,17 @@ mod tests {
     #[test]
     fn only_known_roles_have_rights() {
         let roles = ["staff".to_string(), "customer".to_string()];
-        let user = |role: &str| {
-            Some(User {
+        let caller = |role: &str, via: &Via| Identity {
+            user: User {
                 id: "a".into(),
                 email: "a@a.example".into(),
                 role: role.into(),
-            })
+            },
+            via: via.clone(),
         };
         let staff = Audience::Roles(vec!["staff".into()]);
         let old = Audience::Roles(vec!["old".into()]);
+        let via = Via::Browser;
         for (audience, role, expected) in [
             (&Audience::Public, None, Ok(false)),
             (&Audience::Public, Some("staff"), Ok(true)),
@@ -704,8 +800,33 @@ mod tests {
             (&staff, Some("customer"), Err(Refusal::Role)),
             (&old, Some("old"), Err(Refusal::Role)),
         ] {
-            let found = admit(audience, &roles, role.and_then(user));
-            assert_eq!(found.map(|user| user.is_some()), expected, "{role:?}");
+            let found = admit(audience, None, &roles, role.map(|role| caller(role, &via)));
+            assert_eq!(found.map(|found| found.is_some()), expected, "{role:?}");
+        }
+
+        // A token needs the scope, and then can do no more than its user.
+        let token = Via::Token(vec!["a:read".into(), "a:old".into()]);
+        for (audience, scope, role, expected) in [
+            (&Audience::Public, None, "staff", Err(Refusal::Token)),
+            (&Audience::User, None, "staff", Err(Refusal::Token)),
+            (
+                &Audience::Public,
+                Some("a:write"),
+                "staff",
+                Err(Refusal::Scope("a:write".into())),
+            ),
+            (&Audience::Public, Some("a:read"), "staff", Ok(true)),
+            (&Audience::Public, Some("a:read"), "old", Ok(false)),
+            (&Audience::User, Some("a:read"), "customer", Ok(true)),
+            (&staff, Some("a:read"), "customer", Err(Refusal::Role)),
+            (&staff, Some("a:read"), "staff", Ok(true)),
+        ] {
+            let found = admit(audience, scope, &roles, Some(caller(role, &token)));
+            assert_eq!(
+                found.map(|found| found.is_some()),
+                expected,
+                "{scope:?} {role}"
+            );
         }
     }
 

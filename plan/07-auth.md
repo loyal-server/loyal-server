@@ -56,7 +56,7 @@ async handler({ user, db }) {
 
 - `user` has `id`, `email` and `role`. With `access: "public"` it can be `null`, and the types say so. `via` is `"browser"`, `"token"` or, from phase 10, `"agent"`.
 - The server checks `access` before a worker gets the call. Without sign-in the answer is 401 `sign_in_required`, and with the wrong role 403 `not_allowed`.
-- `scope` moves from `mcp` to the endpoint itself, since tokens use it too.
+- `scope` belongs to the endpoint itself and not to `mcp`, since tokens use it too.
 - IDs are random text and never used again. Apps store them in their own tables. A foreign key to users is not possible, because they are in `system.db`.
 - **The server protects endpoints, not static files.** Anyone can load the front end, so it must not contain secrets.
 - The front end gets `getUser()`, `signIn()` and `signOut()` from `script-server/client`. `signIn()` goes to the server's page and comes back.
@@ -168,7 +168,16 @@ Each ends with something that runs:
    - Which users are in a share follows from their ID and the feature's name. So each feature goes to other users first, and nothing has to be stored.
    - If a new version of the app no longer has the role, the feature is off, and `my-app check` says so.
    - In tests: `app.set({ newCheckout: "staff" })`.
-4. **API tokens** with scopes.
+4. **API tokens** with scopes. *Built 2026-12-16. Tested on macOS and Linux arm64.*
+   - `signIn` needs `tokens: true`, and the config needs `scopes`. If a later version of the app leaves it out, all tokens stop working.
+   - `mcp: { expose: true, scope: ... }` is now `scope: ...` next to `mcp`. The old form is refused, with a hint.
+   - An endpoint whose scope is only for reading cannot have `db.write`, whether or not agents can use it.
+   - An endpoint without a scope refuses tokens, even if it is public. A token that is not valid is refused everywhere, and never falls back to a cookie.
+   - Tokens end after 7, 30, 90 or 365 days. They look like `orders_` and 43 random characters, so lost ones can be found and recognized.
+   - Users see only scopes that could do something with their role. One user can have 50 tokens.
+   - Tokens never reach `/auth/`, so a stolen one cannot make others or change the account.
+   - Changing or resetting the password asks whether tokens should end too. `my-app users disable` always ends them, and `users sign-out` does with `--tokens`.
+   - `db.write` is the only change that a scope for reading rules out. What an endpoint does on other servers with `fetch` is up to the developer.
 5. **Other providers.**
 6. **Passkeys.**
 

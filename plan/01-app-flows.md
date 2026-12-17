@@ -108,7 +108,8 @@ scopes: {
 2. Opt the endpoint in:
 
 ```ts
-mcp: { expose: true, scope: "orders:read", readOnly: true },
+scope: "orders:read",
+mcp: { expose: true, readOnly: true },
 ```
 
 3. Run `script-server dev`. The terminal lists what agents can see:

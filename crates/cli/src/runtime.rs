@@ -39,6 +39,7 @@ pub struct Endpoint {
     pub method: String,
     pub path: String,
     pub access: serde_json::Value,
+    pub scope: Option<String>,
     pub db: Option<app_data::Rights>,
 }
 
@@ -67,6 +68,9 @@ impl std::fmt::Display for App {
                 other => other.as_str().unwrap_or_default().into(),
             };
             write!(f, "{:<widest$}  {access}", endpoint.path)?;
+            if let Some(scope) = &endpoint.scope {
+                write!(f, "  ({scope})")?;
+            }
         }
         Ok(())
     }

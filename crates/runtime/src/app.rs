@@ -53,6 +53,9 @@ pub struct SignIn {
     pub sign_up: SignUp,
     #[serde(default)]
     pub password: bool,
+    /// Whether users can make API tokens.
+    #[serde(default)]
+    pub tokens: bool,
 }
 
 /// Who can make an account.
@@ -71,7 +74,7 @@ pub struct Fetch {
     pub allow: Vec<Allowed>,
 }
 
-/// Something users can allow an agent to do.
+/// Something users can allow a token or an agent to do.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
@@ -105,6 +108,9 @@ pub struct Endpoint {
     pub method: String,
     pub path: String,
     pub access: Audience,
+    /// What tokens and agents need to call it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// `None` if it takes no input.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Schema>,
@@ -189,7 +195,6 @@ pub enum Audience {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Exposed {
-    pub scope: String,
     pub read_only: bool,
 }
 
@@ -197,7 +202,6 @@ pub struct Exposed {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DeclaredMcp {
     expose: bool,
-    scope: Option<String>,
     #[serde(default)]
     read_only: bool,
 }
@@ -221,6 +225,7 @@ struct DeclaredEndpoint {
     input: Option<Value>,
     output: Option<Value>,
     errors: Option<Value>,
+    scope: Option<Value>,
     mcp: Option<Value>,
     limits: Option<Value>,
     reuse: Option<Value>,
@@ -269,7 +274,9 @@ const OWN_ERRORS: &[&str] = &[
     "internal",
     "invalid_input",
     "invalid_json",
+    "invalid_token",
     "memory_limit",
+    "missing_scope",
     "not_allowed",
     "not_found",
     "not_json",
@@ -448,7 +455,13 @@ impl Problems {
     }
 
     /// Has no default, since guessing wrong about who can sign up is bad either way.
-    fn sign_in(&mut self, file: &str, value: Option<&Value>, has_roles: bool) -> Option<SignIn> {
+    fn sign_in(
+        &mut self,
+        file: &str,
+        value: Option<&Value>,
+        has_roles: bool,
+        has_scopes: bool,
+    ) -> Option<SignIn> {
         let rule = "{ signUp: \"open\" or \"invited\", password: true }";
         match (value, has_roles) {
             (None, false) => None,
@@ -473,6 +486,12 @@ impl Problems {
                 };
                 if !rules.password {
                     self.add(file, "signIn: nobody could sign in. Add password: true");
+                }
+                if rules.tokens && !has_scopes {
+                    self.add(
+                        file,
+                        "signIn.tokens: needs \"scopes\", since they say what a token can do",
+                    );
                 }
                 Some(rules)
             }
@@ -654,13 +673,17 @@ impl Problems {
         &mut self,
         file: &str,
         value: Option<&Value>,
-        scopes: &BTreeMap<String, Scope>,
+        scope: Option<&Scope>,
         description: Option<&str>,
         input: Option<&Schema>,
     ) -> Option<Exposed> {
         let Ok(mcp) = DeclaredMcp::deserialize(value?) else {
-            let rule = "{ expose: true, scope: \"orders:read\", readOnly: true }";
-            self.add(file, format!("\"mcp\" must be like {rule}"));
+            let rule = "{ expose: true, readOnly: true }";
+            let hint = match value.and_then(|value| value.get("scope")) {
+                Some(_) => ". The scope belongs to the endpoint itself, as \"scope\"",
+                None => "",
+            };
+            self.add(file, format!("\"mcp\" must be like {rule}{hint}"));
             return None;
         };
         if !mcp.expose {
@@ -672,29 +695,41 @@ impl Problems {
         if input.is_some_and(|input| !input.is_object()) {
             self.add(file, "mcp: agents can only send an object as \"input\"");
         }
-        let Some(name) = mcp.scope else {
-            self.add(file, "mcp: an exposed endpoint needs a \"scope\"");
-            return None;
-        };
-        match scopes.get(&name) {
-            None => self.add(
-                file,
-                format!("mcp: app.config.ts does not declare the scope \"{name}\""),
-            ),
+        match scope {
+            None => self.add(file, "mcp: an exposed endpoint needs a \"scope\""),
             // Users would allow reading, and get changes.
             Some(scope) if scope.access == Access::Read && !mcp.read_only => {
                 let rule = "so the endpoint must be \"readOnly\"";
-                self.add(
-                    file,
-                    format!("mcp: the scope \"{name}\" is only for reading, {rule}"),
-                );
+                self.add(file, format!("mcp: the scope is only for reading, {rule}"));
             }
             Some(_) => {}
         }
         Some(Exposed {
-            scope: name,
             read_only: mcp.read_only,
         })
+    }
+
+    fn scope<'a>(
+        &mut self,
+        file: &str,
+        value: Option<&Value>,
+        scopes: &'a BTreeMap<String, Scope>,
+    ) -> Option<(&'a String, &'a Scope)> {
+        let Some(name) = value?.as_str() else {
+            self.add(
+                file,
+                "\"scope\" must be a name from \"scopes\" in app.config.ts",
+            );
+            return None;
+        };
+        let found = scopes.get_key_value(name);
+        if found.is_none() {
+            self.add(
+                file,
+                format!("app.config.ts does not declare the scope \"{name}\""),
+            );
+        }
+        found
     }
 }
 
@@ -760,8 +795,9 @@ impl App {
 
         let roles = problems.roles(config, fields.get("roles"));
         let has_roles = fields.contains_key("roles");
-        let sign_in = problems.sign_in(config, fields.get("signIn"), has_roles);
         let scopes = problems.scopes(config, fields.get("scopes"));
+        let sign_in = fields.get("signIn");
+        let sign_in = problems.sign_in(config, sign_in, has_roles, !scopes.is_empty());
 
         let fetch = problems.fetch(config, fields.get("fetch"));
         let env = problems.env(config, fields.get("env"));
@@ -830,15 +866,20 @@ impl App {
                     false
                 }
             };
+            let scope = problems.scope(file, endpoint.scope.as_ref(), &scopes);
             let mcp = problems.exposed(
                 file,
                 endpoint.mcp.as_ref(),
-                &scopes,
+                scope.map(|(_, scope)| scope),
                 description.as_deref(),
                 input.as_ref(),
             );
             let is_read_only = mcp.as_ref().is_some_and(|mcp| mcp.read_only);
             let db = problems.db(file, endpoint.db.as_ref(), &method, is_read_only);
+            let is_for_reading = scope.is_some_and(|(_, scope)| scope.access == Access::Read);
+            if is_for_reading && db.as_ref().is_some_and(|db| !db.write.is_empty()) {
+                problems.add(file, "db.write: the scope is only for reading, so the endpoint cannot change anything");
+            }
             if is_read_only && endpoint.mentions_fetch && !fetch.allow.is_empty() {
                 let warning = "is \"readOnly\" but uses fetch. Make sure that it changes nothing on other servers";
                 warnings.push(printable(&format!("{file}: {warning}")));
@@ -861,6 +902,7 @@ impl App {
                 method,
                 path,
                 access,
+                scope: scope.map(|(name, _)| name.clone()),
                 input,
                 output,
                 errors,
@@ -997,39 +1039,53 @@ mod tests {
             "a:read": { "access": "read", "description": "See" },
             "a:write": { "access": "write", "description": "Change" },
         });
-        let exposed = |mcp: Value| json!({ "description": "Does it", "mcp": mcp });
-        for (mcp, read_only) in [
-            (json!({ "expose": true, "scope": "a:write" }), Some(false)),
-            (
-                json!({ "expose": true, "scope": "a:read", "readOnly": true }),
-                Some(true),
-            ),
-            (json!({ "expose": false }), None),
+        let exposed = |scope: &str, mcp: Value| json!({ "description": "Does it", "scope": scope, "mcp": mcp });
+        let reads = json!({ "expose": true, "readOnly": true });
+        for (scope, mcp, read_only) in [
+            ("a:write", json!({ "expose": true }), Some(false)),
+            ("a:read", reads, Some(true)),
+            ("a:read", json!({ "expose": false }), None),
         ] {
-            let app = parse(config(scopes.clone()), &[endpoint(exposed(mcp))]).unwrap();
+            let app = parse(config(scopes.clone()), &[endpoint(exposed(scope, mcp))]).unwrap();
+            assert_eq!(app.endpoints[0].scope.as_deref(), Some(scope));
             let found = app.endpoints[0].mcp.as_ref().map(|mcp| mcp.read_only);
             assert_eq!(found, read_only);
         }
-        let good = json!({ "expose": true, "scope": "a:write" });
+        let good = json!({ "expose": true });
         for (changes, problem) in [
-            (json!({ "mcp": good }), "agents need a \"description\""),
-            (exposed(json!(true)), "\"mcp\" must be like"),
-            (exposed(json!({ "expose": "true" })), "\"mcp\" must be like"),
             (
-                exposed(json!({ "expose": true, "readonly": true })),
+                json!({ "scope": "a:write", "mcp": good }),
+                "agents need a \"description\"",
+            ),
+            (exposed("a:read", json!(true)), "\"mcp\" must be like"),
+            (
+                exposed("a:read", json!({ "expose": "true" })),
                 "\"mcp\" must be like",
             ),
-            (exposed(json!({ "expose": true })), "needs a \"scope\""),
             (
-                exposed(json!({ "expose": true, "scope": "b:c" })),
+                exposed("a:read", json!({ "expose": true, "readonly": true })),
+                "\"mcp\" must be like",
+            ),
+            (
+                exposed("a:read", json!({ "expose": true, "scope": "a:read" })),
+                "The scope belongs to the endpoint itself",
+            ),
+            (
+                json!({ "description": "x", "mcp": good }),
+                "needs a \"scope\"",
+            ),
+            (json!({ "scope": 1 }), "\"scope\" must be a name"),
+            (
+                json!({ "scope": "b:c" }),
                 "does not declare the scope \"b:c\"",
             ),
+            (exposed("a:read", good.clone()), "only for reading"),
             (
-                exposed(json!({ "expose": true, "scope": "a:read" })),
-                "only for reading",
+                json!({ "scope": "a:read", "db": { "write": ["a"] } }),
+                "db.write: the scope is only for reading",
             ),
             (
-                json!({ "description": "x", "mcp": good, "input": { "type": "string" } }),
+                json!({ "description": "x", "scope": "a:write", "mcp": good, "input": { "type": "string" } }),
                 "can only send an object",
             ),
         ] {
@@ -1136,8 +1192,10 @@ mod tests {
             let scopes = json!({ "a:read": { "access": "read", "description": "See" } });
             json!({ "name": "a", "version": "1", "scopes": scopes, "fetch": fetch })
         };
-        let mcp = json!({ "expose": true, "scope": "a:read", "readOnly": true });
-        let reads = endpoint(json!({ "description": "x", "mcp": mcp, "mentionsFetch": true }));
+        let mcp = json!({ "expose": true, "readOnly": true });
+        let reads = endpoint(
+            json!({ "description": "x", "scope": "a:read", "mcp": mcp, "mentionsFetch": true }),
+        );
         let some = config(json!({ "allow": ["b.example"] }));
         let app = parse(some.clone(), std::slice::from_ref(&reads)).unwrap();
         assert_eq!(app.fetch.allow[0].host, "b.example");
@@ -1176,7 +1234,7 @@ mod tests {
         let reads = json!({ "read": ["a"] });
         assert!(parse(json!({ "method": "GET", "db": reads })).is_ok());
 
-        let mcp = json!({ "expose": true, "scope": "a:read", "readOnly": true });
+        let mcp = json!({ "expose": true, "readOnly": true });
         for (changes, problem) in [
             (json!({ "db": true }), "\"db\" must be like {"),
             (json!({ "db": { "read": "a" } }), "\"db\" must be like {"),
@@ -1186,7 +1244,7 @@ mod tests {
                 "a GET endpoint cannot change",
             ),
             (
-                json!({ "db": both, "description": "x", "mcp": mcp }),
+                json!({ "db": both, "description": "x", "scope": "a:read", "mcp": mcp }),
                 "is \"readOnly\" for agents, so it cannot change",
             ),
         ] {
@@ -1335,6 +1393,10 @@ mod tests {
                 "\"signIn\" must be {",
             ),
             (json!({ "signUp": "open" }), "signIn: nobody could sign in"),
+            (
+                json!({ "signUp": "open", "password": true, "tokens": true }),
+                "signIn.tokens: needs \"scopes\"",
+            ),
         ] {
             let config = json!({ "name": "a", "version": "1", "roles": ["a"], "signIn": rules });
             let problem = parse(config, &[]).unwrap_err();

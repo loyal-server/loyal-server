@@ -10,7 +10,7 @@ use crate::{Result, text};
 
 /// Each brings the tables to the next version. What is here must never change,
 /// since databases exist that have it.
-const STEPS: [&str; 3] = [
+const STEPS: [&str; 4] = [
     "CREATE TABLE settings (
         name TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -43,6 +43,17 @@ const STEPS: [&str; 3] = [
     ALTER TABLE sessions ADD COLUMN browser TEXT NOT NULL DEFAULT '';
     ALTER TABLE links ADD COLUMN is_invitation INTEGER NOT NULL DEFAULT 1;
     CREATE INDEX links_by_email ON links (email);",
+    "CREATE TABLE tokens (
+        hash BLOB PRIMARY KEY,
+        user TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        -- With spaces in between.
+        scopes TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        ends INTEGER NOT NULL,
+        used INTEGER
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX tokens_of_user ON tokens (user);",
 ];
 const VERSION: i64 = STEPS.len() as i64;
 
@@ -98,13 +109,15 @@ pub fn prepare(connection: &Connection) -> Result<bool> {
 pub fn revoke(path: &Path) -> Result<()> {
     let revoke = || {
         let connection = Connection::open(path)?;
-        if version(&connection)? < 2 {
-            return Ok(());
-        }
+        let tables = match version(&connection)? {
+            ..2 => return Ok(()),
+            2 | 3 => "DELETE FROM sessions; DELETE FROM links;",
+            _ => "DELETE FROM sessions; DELETE FROM links; DELETE FROM tokens;",
+        };
         // Another file could be left behind, and then be used for the next copy.
         connection.query_row("PRAGMA journal_mode = MEMORY", [], |_| Ok(()))?;
         connection.pragma_update(None, "synchronous", "FULL")?;
-        connection.execute_batch("BEGIN; DELETE FROM sessions; DELETE FROM links; COMMIT")
+        connection.execute_batch(&format!("BEGIN; {tables} COMMIT"))
     };
     revoke().map_err(text)
 }
@@ -174,7 +187,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{Folder, NewSession};
+    use crate::{Folder, NewSession, NewToken};
 
     #[test]
     fn an_older_database_is_updated_after_a_snapshot() {
@@ -234,10 +247,21 @@ mod tests {
         users
             .add_link(&[1; 32], "a@a.example", Some("staff"), 10)
             .unwrap();
-        assert!(users.use_link(&[1; 32], "a", "", &session(2), 1).unwrap());
+        assert!(
+            users
+                .use_link(&[1; 32], "a", "", &session(2), 1, false)
+                .unwrap()
+        );
         users
             .add_link(&[3; 32], "b@a.example", Some("staff"), 10)
             .unwrap();
+        let token = NewToken {
+            hash: [4; 32],
+            name: "a".into(),
+            scopes: vec!["a:read".into()],
+            ends: 10,
+        };
+        assert!(users.add_token(&token, "a", 1).unwrap());
         drop(users);
         let name = folder.create_snapshot().unwrap();
         folder.prepare_restore(&name, &[]).unwrap().run().unwrap();
@@ -245,5 +269,6 @@ mod tests {
         assert!(users.find("a@a.example").unwrap().is_some());
         assert!(users.find_session(&[2; 32], 1).unwrap().is_none());
         assert!(users.find_link(&[3; 32], 1).unwrap().is_none());
+        assert!(users.find_token(&[4; 32], 1).unwrap().is_none());
     }
 }

@@ -1,4 +1,4 @@
-//! Users, their sessions, and the links that let people in. Whoever calls this
+//! Users, their sessions and API tokens, and the links that let people in. Whoever calls this
 //! makes the random values. Only their hashes are stored, so that a copy of the
 //! data lets nobody in.
 
@@ -40,6 +40,31 @@ pub struct Session {
     pub browser: String,
     /// The last use, to the hour.
     pub used: String,
+}
+
+pub struct NewToken {
+    pub hash: Hash,
+    /// For its user, who chooses it.
+    pub name: String,
+    /// What it can do. Names without spaces.
+    pub scopes: Vec<String>,
+    pub ends: i64,
+}
+
+/// As its user sees it.
+#[derive(Debug, PartialEq)]
+pub struct Token {
+    pub hash: Hash,
+    pub name: String,
+    pub scopes: Vec<String>,
+    /// A day.
+    pub ends: String,
+    /// To the hour, if it was ever used.
+    pub used: Option<String>,
+}
+
+fn scopes(text: &str) -> Vec<String> {
+    text.split(' ').map(String::from).collect()
 }
 
 /// What somebody needs who asks for a link.
@@ -229,6 +254,7 @@ impl Users {
         password: &str,
         session: &NewSession,
         now: i64,
+        ends_tokens: bool,
     ) -> Result<bool> {
         self.write(|write| {
             let sql = "SELECT email, role FROM links WHERE hash = ? AND ends > ?";
@@ -241,7 +267,7 @@ impl Users {
             let sql = "SELECT is_disabled FROM users WHERE email = ?";
             let found = write.query_row(sql, [&email], |row| row.get::<_, bool>(0));
             match (found.optional()?, role) {
-                (Some(false), _) => drop(sign_out(write, &email)?),
+                (Some(false), _) => drop(sign_out(write, &email, ends_tokens)?),
                 (None, Some(role)) => {
                     write.execute("DELETE FROM links WHERE email = ?", [&email])?;
                     let sql = "INSERT INTO users (id, email, role, created) VALUES (?, ?, ?, ?)";
@@ -295,8 +321,17 @@ impl Users {
     }
 
     /// Ends all links, and all sessions but this one.
-    pub fn set_password(&self, id: &str, password: &str, kept: &Hash) -> Result<()> {
+    pub fn set_password(
+        &self,
+        id: &str,
+        password: &str,
+        kept: &Hash,
+        ends_tokens: bool,
+    ) -> Result<()> {
         self.write(|write| {
+            if ends_tokens {
+                write.execute("DELETE FROM tokens WHERE user = ?", [id])?;
+            }
             let sql = "UPDATE users SET password = ? WHERE id = ?";
             write.execute(sql, [password, id])?;
             let sql = "DELETE FROM sessions WHERE user = ? AND hash <> ?";
@@ -322,6 +357,76 @@ impl Users {
             })?;
             rows.collect()
         })
+    }
+
+    /// Whether somebody has signed in since `time` to get it, and not only used it.
+    pub fn is_newer(&self, session: &Hash, time: i64) -> Result<bool> {
+        let sql = "SELECT created > ? FROM sessions WHERE hash = ?";
+        self.read(|read| {
+            let found = read.query_row(sql, params![time, session], |row| row.get(0));
+            Ok(found.optional()?.unwrap_or(false))
+        })
+    }
+
+    /// Returns whether there is such a user, who is not disabled.
+    pub fn add_token(&self, token: &NewToken, id: &str, now: i64) -> Result<bool> {
+        self.write(|write| {
+            write.execute("DELETE FROM tokens WHERE ends <= ?", [now])?;
+            let sql = "INSERT INTO tokens (hash, user, name, scopes, created, ends)
+                 SELECT ?, id, ?, ?, ?, ? FROM users WHERE id = ? AND NOT is_disabled";
+            let scopes = token.scopes.join(" ");
+            let values = params![token.hash, token.name, scopes, now, token.ends, id];
+            Ok(write.execute(sql, values)? > 0)
+        })
+    }
+
+    /// Whose token this is, its scopes, and whether [`Self::touch_token`] should be
+    /// called.
+    pub fn find_token(&self, token: &Hash, now: i64) -> Result<Option<(User, Vec<String>, bool)>> {
+        self.read(|read| {
+            let mut query = read.prepare_cached(
+                "SELECT users.id, email, role, scopes, used FROM tokens JOIN users ON users.id = user
+                 WHERE hash = ? AND ends > ? AND NOT is_disabled",
+            )?;
+            let found = query.query_row(params![token, now], |row| {
+                let used: Option<i64> = row.get(4)?;
+                let is_stale = used.is_none_or(|used| used <= now - EXACT);
+                Ok((user(row)?, scopes(&row.get::<_, String>(3)?), is_stale))
+            });
+            found.optional()
+        })
+    }
+
+    pub fn touch_token(&self, token: &Hash, now: i64) -> Result<()> {
+        let sql = "UPDATE tokens SET used = ? WHERE hash = ?";
+        self.write(|write| write.execute(sql, params![now, token]).map(drop))
+    }
+
+    /// The newest first.
+    pub fn tokens(&self, id: &str, now: i64) -> Result<Vec<Token>> {
+        self.read(|read| {
+            let mut query = read.prepare(
+                "SELECT hash, name, scopes, strftime('%Y-%m-%d', ends, 'unixepoch'),
+                 strftime('%Y-%m-%d %H:00 UTC', used, 'unixepoch') FROM tokens
+                 WHERE user = ? AND ends > ? ORDER BY created DESC, name, hash",
+            )?;
+            let rows = query.query_map(params![id, now], |row| {
+                Ok(Token {
+                    hash: row.get(0)?,
+                    name: row.get(1)?,
+                    scopes: scopes(&row.get::<_, String>(2)?),
+                    ends: row.get(3)?,
+                    used: row.get(4)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Of this user only, whatever the hash is.
+    pub fn end_token_of(&self, id: &str, token: &Hash) -> Result<()> {
+        let sql = "DELETE FROM tokens WHERE user = ? AND hash = ?";
+        self.write(|write| write.execute(sql, params![id, token]).map(drop))
     }
 
     /// Of this user only, whatever the hash is.
@@ -386,15 +491,16 @@ impl Users {
     }
 
     /// Also ends links, which would let the person in again.
-    pub fn sign_out(&self, email: &str) -> Result<bool> {
-        self.write(|write| sign_out(write, &normalize(email)))
+    pub fn sign_out(&self, email: &str, ends_tokens: bool) -> Result<bool> {
+        self.write(|write| sign_out(write, &normalize(email), ends_tokens))
     }
 
+    /// Ends everything that could let the user in again later.
     pub fn set_disabled(&self, email: &str, is_disabled: bool) -> Result<bool> {
         self.write(|write| {
             let email = normalize(email);
             if is_disabled {
-                sign_out(write, &email)?;
+                sign_out(write, &email, true)?;
             }
             let sql = "UPDATE users SET is_disabled = ? WHERE email = ?";
             Ok(write.execute(sql, params![is_disabled, email])? > 0)
@@ -412,9 +518,13 @@ impl Users {
     }
 }
 
-fn sign_out(write: &Transaction, email: &str) -> rusqlite::Result<bool> {
+fn sign_out(write: &Transaction, email: &str, ends_tokens: bool) -> rusqlite::Result<bool> {
     let sql = "DELETE FROM sessions WHERE user = (SELECT id FROM users WHERE email = ?)";
     write.execute(sql, [email])?;
+    if ends_tokens {
+        let sql = "DELETE FROM tokens WHERE user = (SELECT id FROM users WHERE email = ?)";
+        write.execute(sql, [email])?;
+    }
     write.execute("DELETE FROM links WHERE email = ?", [email])?;
     let sql = "SELECT 1 FROM users WHERE email = ?";
     let found = write.query_row(sql, [email], |_| Ok(())).optional()?;
@@ -456,7 +566,14 @@ mod tests {
             add.unwrap();
         };
         let use_link = |link: u8, id: &str, session: u8| {
-            let used = users.use_link(&[link; 32], id, &format!("hash{link}"), &new(session), NOW);
+            let used = users.use_link(
+                &[link; 32],
+                id,
+                &format!("hash{link}"),
+                &new(session),
+                NOW,
+                false,
+            );
             used.unwrap()
         };
         link(1, Some("staff"), NOW + 1);
@@ -493,6 +610,72 @@ mod tests {
     }
 
     #[test]
+    fn tokens_end_with_everything_that_should_end_them() {
+        let (_parent, users) = start();
+        for id in ["a", "b"] {
+            let user = User {
+                id: id.into(),
+                email: format!("{id}@a.example"),
+                role: "staff".into(),
+            };
+            users.put(&user, NOW).unwrap();
+        }
+        let add = |token: u8, id: &str| {
+            let token = NewToken {
+                hash: [token; 32],
+                name: format!("token {token}"),
+                scopes: vec!["a:read".into(), "a:write".into()],
+                ends: NOW + DAY,
+            };
+            users.add_token(&token, id, NOW).unwrap()
+        };
+        let find = |token: u8, now| users.find_token(&[token; 32], now).unwrap();
+        assert!(add(1, "a") && add(2, "a") && add(3, "b") && !add(4, "c"));
+        let (user, scopes, is_stale) = find(1, NOW).unwrap();
+        assert_eq!((user.id.as_str(), is_stale), ("a", true));
+        assert_eq!(scopes, ["a:read", "a:write"]);
+        assert!(find(1, NOW + DAY).is_none() && find(9, NOW).is_none());
+        users.touch_token(&[1; 32], NOW).unwrap();
+        assert!(!find(1, NOW + 1).unwrap().2 && find(1, NOW + HOUR).unwrap().2);
+        let all = users.tokens("a", NOW).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].ends, "2027-01-16");
+        assert_eq!(all[0].used.as_deref(), Some("2027-01-15 08:00 UTC"));
+        assert_eq!(all[1].used, None);
+
+        users.end_token_of("b", &[1; 32]).unwrap();
+        assert!(find(1, NOW).is_some(), "it is not theirs");
+        users.end_token_of("a", &[1; 32]).unwrap();
+        assert!(find(1, NOW).is_none());
+        // Only if somebody asks for it.
+        users.sign_out("a@a.example", false).unwrap();
+        users.set_password("a", "hash", &[0; 32], false).unwrap();
+        assert!(find(2, NOW).is_some());
+        users.set_password("a", "hash", &[0; 32], true).unwrap();
+        assert!(find(2, NOW).is_none() && find(3, NOW).is_some());
+        assert!(add(5, "a"));
+        users
+            .add_link(&[1; 32], "a@a.example", None, NOW + 1)
+            .unwrap();
+        assert!(
+            users
+                .use_link(&[1; 32], "x", "", &new(1), NOW, true)
+                .unwrap()
+        );
+        assert!(find(5, NOW).is_none());
+        assert!(users.is_newer(&[1; 32], NOW - 1).unwrap());
+        assert!(!users.is_newer(&[1; 32], NOW).unwrap());
+        // Nothing comes back with the user.
+        for is_disabled in [true, false] {
+            users.set_disabled("b@a.example", is_disabled).unwrap();
+            assert!(find(3, NOW).is_none());
+        }
+        assert!(add(6, "b"));
+        users.delete("b@a.example").unwrap();
+        assert!(find(6, NOW).is_none());
+    }
+
+    #[test]
     fn people_can_ask_for_links() {
         let (_parent, users) = start();
         let ask = |link: u8, email: &str, role| {
@@ -500,7 +683,7 @@ mod tests {
             asked.unwrap()
         };
         let use_link = |link: u8, id: &str| {
-            let used = users.use_link(&[link; 32], id, "hash", &new(link), NOW);
+            let used = users.use_link(&[link; 32], id, "hash", &new(link), NOW, false);
             used.unwrap()
         };
         assert_eq!(ask(1, "a@a.example", None), None);
@@ -605,7 +788,7 @@ mod tests {
         assert_eq!(sessions().len(), 3, "it is not theirs");
         users.end_session_of("a", &[4; 32]).unwrap();
         assert_eq!(sessions(), [5, 1]);
-        users.set_password("a", "hash", &[1; 32]).unwrap();
+        users.set_password("a", "hash", &[1; 32], false).unwrap();
         assert_eq!(sessions(), [1]);
         for (password, expected) in [("old", false), ("hash", true)] {
             let signed_in = users.sign_in(&new(6), "a", password, NOW + 2 * HOUR);
@@ -615,10 +798,10 @@ mod tests {
         users.end_others("a", &[1; 32]).unwrap();
         assert_eq!(sessions(), [1]);
         assert_eq!(who(&users, 2, NOW).as_deref(), Some("b"));
-        assert!(users.sign_out("b@a.example").unwrap());
+        assert!(users.sign_out("b@a.example", false).unwrap());
         assert_eq!(who(&users, 2, NOW), None);
         for found in [
-            users.sign_out("c@a.example"),
+            users.sign_out("c@a.example", true),
             users.set_disabled("c@a.example", true),
             users.set_role("c@a.example", "staff"),
         ] {

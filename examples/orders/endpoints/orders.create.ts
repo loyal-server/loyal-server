@@ -16,7 +16,8 @@ export default defineEndpoint({
     above_limit: { status: 409, message: "One order cannot have that many" },
     closed: { status: 409, message: "The shop takes no orders at the moment" },
   },
-  mcp: { expose: true, scope: "orders:write" },
+  scope: "orders:write",
+  mcp: { expose: true },
   async handler({ input: { sku, quantity }, user, db, error, features, settings }) {
     if (features.closed) throw error("closed");
     if (quantity > settings.mostPerOrder) throw error("above_limit");

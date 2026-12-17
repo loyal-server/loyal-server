@@ -35,7 +35,8 @@ export default defineEndpoint({
   errors: {
     unknown_sku: { status: 404, message: "There is no product with this code" },
   },
-  mcp: { expose: true, scope: "orders:write", readOnly: false },
+  scope: "orders:write",
+  mcp: { expose: true, readOnly: false },
   limits: { seconds: 5, memoryMB: 64, bodyKB: 100, atOnce: 20 },
   async handler({ input, error, log }) {
     if (!known(input.sku)) throw error("unknown_sku");

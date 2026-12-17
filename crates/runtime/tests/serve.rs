@@ -2725,12 +2725,9 @@ fn people_sign_up_and_sign_in_with_passwords() {
         let more = format!("cookie: {cookie}\r\n");
         post("/auth/account", "4.0.0.1", &more, body)
     };
-    let hash = page.split("name=\"session\" value=\"").nth(2).unwrap();
+    let hash = page.split("name=\"id\" value=\"").nth(2).unwrap();
     let hash = hash.split('"').next().unwrap();
-    assert_eq!(
-        change(&sam, &format!("action=end&session={hash}")).status,
-        303
-    );
+    assert_eq!(change(&sam, &format!("action=end&id={hash}")).status, 303);
     let page = get("/auth/account", &sam).body;
     assert_eq!(page.matches("Firefox on Linux").count(), 3, "{page}");
     let new = "new=seven+green+teapots&again=seven+green+teapots";
@@ -2783,4 +2780,240 @@ fn people_sign_up_and_sign_in_with_passwords() {
     ] {
         assert!(!log.contains(secret), "{log}");
     }
+}
+
+#[test]
+fn programs_use_tokens() {
+    let endpoint = |name: &str, more: &str| {
+        format!(
+            "['{name}.js', {{ name: '{name}', path: '/api/{name}', {more}, output: {{ type: 'string' }},
+              handler: ({{ user, via }}) => `${{via}} ${{user?.email}}` }}],"
+        )
+    };
+    let endpoints = [
+        endpoint("read", "access: 'user', scope: 'a:read'"),
+        endpoint("write", "access: 'user', scope: 'a:write'"),
+        endpoint("staff", "access: ['staff'], scope: 'a:staff'"),
+        endpoint("none", "access: 'public'"),
+    ];
+    let app = |tokens: bool| {
+        module(&format!(
+            "const scope = (description) => ({{ access: 'write', description }});
+             export default {{ config: {{ name: 'test', version: '1', roles: ['customer', 'staff'],
+             signIn: {{ signUp: 'invited', password: true, tokens: {tokens} }},
+             scopes: {{ 'a:read': scope('See <it>'), 'a:write': scope('Change it'), 'a:staff': scope('All'), 'a:unused': scope('-') }} }},
+             endpoints: [{}] }};",
+            endpoints.concat()
+        ))
+    };
+    let files = app(true);
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let start = |files: &Files| {
+        let values = [
+            ("DATA_DIR", data.to_str().unwrap()),
+            ("PUBLIC_URL", "https://a.example"),
+        ];
+        Server::start_with(files, &[], &values)
+    };
+    let server = start(&files);
+    let (is_ok, link) = users(&files, data, &["invite", "sam@a.example"]);
+    assert!(is_ok, "{link}");
+    let link = link.trim().strip_prefix("https://a.example").unwrap();
+    let password = "new=kettle-lamp-orbit&again=kettle-lamp-orbit";
+    let answer = raw(&server, &format!("POST {link}"), FORM, password);
+    let cookie = answer.header("set-cookie").expect("a cookie");
+    let cookie = cookie.split(';').next().unwrap().to_string();
+
+    let page = "/auth/account/token";
+    let get = |path: &str, more: &str| {
+        let headers = format!("host: a.example\r\n{more}\r\n");
+        raw(&server, &format!("GET {path}"), &headers, "")
+    };
+    let post = |path: &str, cookie: &str, body: &str| {
+        let headers = format!("{FORM}cookie: {cookie}\r\n");
+        raw(&server, &format!("POST {path}"), &headers, body)
+    };
+    let signed = format!("cookie: {cookie}");
+    let visitor = get(page, "cookie: a=b");
+    assert_eq!(
+        visitor.header("location"),
+        Some("/auth/sign-in?next=/auth/account/token")
+    );
+    // Only what this user could do is there to choose.
+    let form = get(page, &signed).body;
+    assert!(
+        form.contains("See &lt;it&gt;") && form.contains("a:write"),
+        "{form}"
+    );
+    assert!(
+        !form.contains("a:staff") && !form.contains("a:unused"),
+        "{form}"
+    );
+    assert!(!form.contains("type=\"password\""), "{form}");
+    for (body, expected) in [
+        ("scope=a:read&days=90", "a name"),
+        ("name=x%0Ay&scope=a:read&days=90", "a name"),
+        ("name=x&days=90", "what the token can do"),
+        ("name=x&scope=a:staff&days=90", "what the token can do"),
+        ("name=x&scope=a:read&days=9000", "when the token ends"),
+        ("name=x&scope=a:read", "when the token ends"),
+    ] {
+        let answer = post(page, &cookie, body);
+        assert!(
+            answer.status == 422 && answer.body.contains(expected),
+            "{}",
+            answer.body
+        );
+    }
+    let token_in = |answer: &Answer| {
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let token = answer.body.split("<code>").nth(1).expect("a token");
+        token.split('<').next().unwrap().to_string()
+    };
+    let make = |name: &str, scopes: &str| {
+        token_in(&post(
+            page,
+            &cookie,
+            &format!("name={name}&{scopes}&days=30"),
+        ))
+    };
+    let reads = make("%3Cb%3Ebackup", "scope=a:read");
+    assert!(reads.starts_with("test_") && reads.len() == 48, "{reads}");
+
+    // Programs do not say which page they are from, and need no cookie.
+    let call = |server: &Server, name: &str, token: &str, more: &str| {
+        let headers = format!(
+            "host: a.example\r\nauthorization: Bearer {token}\r\ncontent-type: application/json\r\n{more}"
+        );
+        raw(server, &format!("POST /api/{name}"), &headers, "")
+    };
+    let answer = call(&server, "read", &reads, "");
+    assert_eq!(
+        (answer.status, answer.body.as_str()),
+        (200, "\"token sam@a.example\"")
+    );
+    let answer = call(&server, "write", &reads, "");
+    assert!(
+        answer.status == 403 && answer.body.contains("missing_scope"),
+        "{}",
+        answer.body
+    );
+    assert!(
+        answer
+            .header("www-authenticate")
+            .unwrap()
+            .contains("scope=\"a:write\"")
+    );
+    let answer = call(&server, "none", &reads, "");
+    assert!(
+        answer.status == 403 && answer.body.contains("not_allowed"),
+        "{}",
+        answer.body
+    );
+    // A bad token does not fall back to the cookie.
+    let more = format!("{signed}\r\norigin: https://a.example\r\n");
+    let answer = call(&server, "read", "test_nonsense", &more);
+    assert!(
+        answer.status == 401 && answer.body.contains("invalid_token"),
+        "{}",
+        answer.body
+    );
+    let more = "origin: https://b.example\r\n";
+    assert_eq!(call(&server, "read", &reads, more).status, 403);
+    // Tokens reach nothing of the account, or they could make others.
+    let bearer = format!("authorization: Bearer {reads}");
+    assert_eq!(get("/auth/user", &bearer).body, "null");
+    for path in ["/auth/account", page] {
+        assert_eq!(get(path, &bearer).status, 303);
+    }
+
+    let account = get("/auth/account", &signed).body;
+    assert!(
+        account.contains("&lt;b&gt;backup<br><small>a:read<br>"),
+        "{account}"
+    );
+    assert!(account.contains("Also end my API tokens (1)"), "{account}");
+    assert!(!account.contains(&reads));
+    let id = account.split("name=\"id\" value=\"").last().unwrap();
+    let id = id.split('"').next().unwrap();
+    assert_eq!(
+        post(
+            "/auth/account",
+            &cookie,
+            &format!("action=end-token&id={id}")
+        )
+        .status,
+        303
+    );
+    assert_eq!(call(&server, "read", &reads, "").status, 401);
+
+    // The user's role counts at the moment of the call.
+    assert!(users(&files, data, &["role", "sam@a.example", "staff"]).0);
+    let all = make("all", "scope=a:read&scope=a:staff");
+    assert_eq!(call(&server, "staff", &all, "").status, 200);
+    assert!(users(&files, data, &["role", "sam@a.example", "customer"]).0);
+    let answer = call(&server, "staff", &all, "");
+    assert!(
+        answer.status == 403 && answer.body.contains("not_allowed"),
+        "{}",
+        answer.body
+    );
+
+    // Some time after signing in, the password is needed again.
+    let store = app_data::Folder::new(data).users().unwrap();
+    let sam = store.find("sam@a.example").unwrap().unwrap();
+    let old = app_data::NewSession {
+        hash: runtime::hash("old"),
+        browser: String::new(),
+    };
+    assert!(
+        store
+            .add_session(&old, &sam.id, runtime::now() - 3600)
+            .unwrap()
+    );
+    let old = "__Host-session=old";
+    let ask = "name=x&scope=a:read&days=7";
+    let answer = post(page, old, ask);
+    assert!(
+        answer.status == 401 && answer.body.contains("type=\"password\""),
+        "{}",
+        answer.body
+    );
+    let answer = post(page, old, &format!("{ask}&password=kettle-lamp-orbit"));
+    let late = token_in(&answer);
+    assert_eq!(call(&server, "read", &late, "").status, 200);
+
+    // A new password ends them if the user says so, and the operator can too.
+    let new = "action=password&password=kettle-lamp-orbit&new=seven+green+teapots&again=seven+green+teapots";
+    assert_eq!(post("/auth/account", &cookie, new).status, 303);
+    assert_eq!(call(&server, "read", &late, "").status, 200);
+    let (is_ok, said) = users(&files, data, &["sign-out", "sam@a.example"]);
+    assert!(is_ok && said.contains("ended all sessions of"), "{said}");
+    assert_eq!(call(&server, "read", &late, "").status, 200);
+    let (_, said) = users(&files, data, &["sign-out", "sam@a.example", "--tokens"]);
+    assert!(
+        said.contains("ended all sessions and API tokens of"),
+        "{said}"
+    );
+    assert_eq!(call(&server, "read", &late, "").status, 401);
+    let log = server.log.lock().unwrap().clone();
+    assert!(!log.contains("test_"), "{log}");
+
+    // A version of the app without tokens accepts none.
+    let new = app_data::NewToken {
+        hash: runtime::hash("kept"),
+        name: "a".into(),
+        scopes: vec!["a:read".into()],
+        ends: runtime::now() + 1000,
+    };
+    assert!(store.add_token(&new, &sam.id, runtime::now()).unwrap());
+    assert_eq!(call(&server, "read", "kept", "").status, 200);
+    drop(server);
+    let server = start(&app(false));
+    assert_eq!(call(&server, "read", "kept", "").status, 401);
+    assert_eq!(
+        raw(&server, &format!("GET {page}"), "host: a.example\r\n", "").status,
+        404
+    );
 }
