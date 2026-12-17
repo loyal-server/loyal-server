@@ -472,7 +472,7 @@
     return stringify({ config: app.config, endpoints });
   };
 
-  const invoke = async (app, index, inputJson, allow, envJson) => {
+  const invoke = async (app, index, inputJson, allow, valuesJson) => {
     // An earlier call can have left one that never ends.
     open = null;
     const endpoint = app.endpoints[index][1];
@@ -491,9 +491,13 @@
     if (isTest) {
       add("request", request);
     } else {
-      const env = parse(envJson) ?? {};
-      setPrototypeOf(env, null);
-      add("env", freeze(env));
+      const values = parse(valuesJson) ?? {};
+      const names = ["env", "settings", "features"];
+      for (let i = 0; i < names.length; i++) {
+        const value = hasOwn(values, names[i]) ? values[names[i]] : {};
+        setPrototypeOf(value, null);
+        add(names[i], freeze(value));
+      }
       add("fetch", (allow & 1) !== 0 ? fetch : noFetch);
       add("crypto", crypto);
     }

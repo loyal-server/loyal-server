@@ -1,7 +1,11 @@
 // Written by script-server. Changes are lost.
 
 declare module "script-server" {
-  export interface App<Variables extends Record<string, Variable> = Record<string, Variable>> {
+  export interface App<
+    Variables extends Record<string, Variable> = Record<string, Variable>,
+    Changeable extends Record<string, WithDefault<any, any>> = Record<string, WithDefault<any, any>>,
+    Gates extends Record<string, string> = Record<string, string>,
+  > {
     name: string;
     version: string;
     /** A front end with a build of its own, such as Vue or Svelte. */
@@ -21,6 +25,17 @@ declare module "script-server" {
      * read them from the file .env.
      */
     env?: Variables;
+    /**
+     * Values that whoever runs the app can change while it runs, such as
+     * `banner: schema.string().max(200).default("")`. Each needs a default. They are
+     * not for secrets, which belong in `env`.
+     */
+    settings?: Changeable;
+    /**
+     * Parts of the app that can be turned on while it runs, by a name such as
+     * "newCheckout", each with a description. They are off at first.
+     */
+    features?: Gates;
     /**
      * Other sites that pages can use, such as "https://cdn.example.com". Browsers
      * refuse everything that is not listed.
@@ -71,18 +86,28 @@ declare module "script-server" {
     description: string;
   }
 
-  export function defineApp<const Variables extends Record<string, Variable> = {}>(
-    app: App<Variables>,
-  ): App<Variables>;
+  export function defineApp<
+    const Variables extends Record<string, Variable> = {},
+    const Changeable extends Record<string, WithDefault<any, any>> = {},
+    const Gates extends Record<string, string> = {},
+  >(app: App<Variables, Changeable, Gates>): App<Variables, Changeable, Gates>;
 
   /** The app's config. Filled in by `endpoints.d.ts`. */
   export interface ConfigFile {}
   /** The values that app.config.ts declares. */
-  export type Env = ConfigFile extends { config: { default: App<infer Variables> } }
+  export type Env = ConfigFile extends { config: { default: App<infer Variables, any, any> } }
     ? { readonly [Name in keyof Variables]: string }
     : Readonly<Record<string, string>>;
+  /** The settings that app.config.ts declares. */
+  export type Settings = ConfigFile extends { config: { default: App<any, infer Changeable, any> } }
+    ? { readonly [Name in keyof Changeable]: GotOf<Changeable[Name]> }
+    : Readonly<Record<string, any>>;
+  /** Whether each feature that app.config.ts declares is on. */
+  export type Features = ConfigFile extends { config: { default: App<any, any, infer Gates> } }
+    ? { readonly [Name in keyof Gates]: boolean }
+    : Readonly<Record<string, boolean>>;
   /** Those that the front end can have. */
-  export type PublicEnv = ConfigFile extends { config: { default: App<infer Variables> } }
+  export type PublicEnv = ConfigFile extends { config: { default: App<infer Variables, any, any> } }
     ? { readonly [Name in keyof Variables as Variables[Name] extends { public: true } ? Name : never]: string }
     : Readonly<Record<string, string>>;
 
@@ -184,6 +209,10 @@ declare module "script-server" {
     db: Database;
     /** What app.config.ts declares under `env`. */
     env: Env;
+    /** As they were when the call began. Front ends get them only from endpoints. */
+    settings: Settings;
+    /** Which features are on, as they were when the call began. */
+    features: Features;
     crypto: Crypto;
     log(...values: unknown[]): void;
     /** Time spent waiting counts towards the time limit. */
@@ -433,7 +462,7 @@ declare module "script-server/client" {
 }
 
 declare module "script-server/test" {
-  import type { Database, Endpoints, InputOf } from "script-server";
+  import type { Database, Endpoints, Features, InputOf, Settings } from "script-server";
 
   export interface Failure {
     code: string;
@@ -473,6 +502,11 @@ declare module "script-server/test" {
         name: Name,
         ...input: InputOf<Name>
       ): Promise<Result<Endpoints[Name]["output"]>>;
+      /**
+       * Changes settings and features, such as `{ newCheckout: true }`, until the end
+       * of this test. Each test starts with the defaults.
+       */
+      set(values: Partial<Settings & Features>): Promise<void>;
       /**
        * Answers what the app sends with `fetch`. Without this, every `fetch` fails:
        * tests never reach other servers.

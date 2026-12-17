@@ -29,8 +29,10 @@ context.db.run
 context.db.transaction
 context.env
 context.error
+context.features
 context.fetch
 context.log
+context.settings
 context.sleep
 errors
 errors.0

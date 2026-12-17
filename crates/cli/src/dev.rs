@@ -16,7 +16,7 @@ use crate::runtime::{self, App, DEVELOPMENT};
 use crate::{env, project, typescript, watch};
 
 /// Of a project, for its data during development.
-const DATA: &str = ".data";
+pub const DATA: &str = ".data";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -181,7 +181,7 @@ pub async fn run(project: &Path, port: u16, reset: bool) -> Result<()> {
     let data = project.join(DATA);
     if reset {
         Folder::for_development(&data).reset()?;
-        println!("Deleted the old database");
+        println!("Deleted the old database and settings");
     }
     let (runtime, port) = Runtime::start(port, &data).await?;
     let mut dev = Dev {

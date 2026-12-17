@@ -17,10 +17,15 @@ export const test = (name, run) => {
       if (problem) throw fail(problem, call);
       return result;
     };
+    const set = async (values) => {
+      if (!isObject(values)) throw new TypeError("use app.set({ name: value })");
+      const { problem } = await request({ set: values });
+      if (problem) throw fail(problem, set);
+    };
     const fetches = answerFetches(request);
     let failure;
     try {
-      await run({ app: { call, onFetch: fetches.on }, db });
+      await run({ app: { call, set, onFetch: fetches.on }, db });
     } catch (error) {
       failure = { error };
     }

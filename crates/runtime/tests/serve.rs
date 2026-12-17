@@ -1575,7 +1575,7 @@ fn app_with_data(endpoints: &[(&str, &str, &str)]) -> Files {
     };
     save(
         "app.config.ts",
-        "export default { name: 'test', version: '1' };",
+        "export default { name: 'test', version: '1', features: { gate: 'Opens the gate' } };",
     );
     save(
         "migrations/20260101000000_a.sql",
@@ -1590,7 +1590,7 @@ fn app_with_data(endpoints: &[(&str, &str, &str)]) -> Files {
             "import {{ schema, sql }} from 'script-server';
 export default {{ name: '{name}', path: '/api/{name}', access: 'public', {db}
   limits: {{ seconds: 2, perMinute: 1000000 }}, input: schema.record(schema.string()), output: schema.string(),
-  handler: async ({{ db, input }}) => {{
+  handler: async ({{ db, input, features }}) => {{
 {body}
   }} }};"
         );
@@ -2062,7 +2062,7 @@ fn restoring_can_be_killed_at_any_moment() {
     }
     if (input.n) await db.run(sql`UPDATE counter SET n = ${Number(input.n)}`);
     const { c } = await db.first(sql`SELECT count(*) AS c, sum(length(data)) FROM a`);
-    return `${(await db.first(sql`SELECT n FROM counter`)).n} ${c}`;",
+    return `${(await db.first(sql`SELECT n FROM counter`)).n} ${c} ${features.gate}`;",
     )]);
     let folder = TempDir::new().unwrap();
     let data = folder.path();
@@ -2072,7 +2072,10 @@ fn restoring_can_be_killed_at_any_moment() {
         let body = start().call("state", input).body;
         serde_json::from_str::<String>(&body).unwrap_or_else(|_| panic!("{body}"))
     };
-    assert_eq!(state(r#"{"fill":"1","n":"1"}"#), "1 3000");
+    // It is in the other database, and the two must always belong together.
+    let gate = |value: &str| assert!(settings(&files, data, &["set", "gate", value]).0);
+    gate("on");
+    assert_eq!(state(r#"{"fill":"1","n":"1"}"#), "1 3000 true");
     let (_, text) = snapshot(&["create"], data, "");
     let name = text.trim().rsplit(' ').next().unwrap().to_string();
     let bundle = save(&files);
@@ -2083,23 +2086,152 @@ fn restoring_can_be_killed_at_any_moment() {
         command.stdout(Stdio::null());
         command
     };
-    assert_eq!(state(r#"{"fill":"1","n":"2"}"#), "2 6000");
+    gate("off");
+    assert_eq!(state(r#"{"fill":"1","n":"2"}"#), "2 6000 false");
     let begun = Instant::now();
     assert!(restore().status().unwrap().success());
     let whole = begun.elapsed();
-    assert_eq!(state("{}"), "1 3000");
+    assert_eq!(state("{}"), "1 3000 true");
     let mut seen = [0, 0];
     for step in 0..16 {
-        assert_eq!(state(r#"{"n":"2"}"#), "2 3000");
+        gate("off");
+        assert_eq!(state(r#"{"n":"2"}"#), "2 3000 false");
         let mut child = restore().spawn().unwrap();
         std::thread::sleep(whole * step / 14);
         let _ = child.kill();
         child.wait().unwrap();
         match state("{}").as_str() {
-            "1 3000" => seen[0] += 1,
-            "2 3000" => seen[1] += 1,
+            "1 3000 true" => seen[0] += 1,
+            "2 3000 false" => seen[1] += 1,
             other => panic!("{other}"),
         }
     }
     assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+}
+
+/// Runs `settings` with these arguments.
+fn settings(files: &Files, data: &Path, arguments: &[&str]) -> (bool, String) {
+    let output = Command::new(RUNTIME)
+        .args(["settings", "--bundle"])
+        .arg(save(files).path())
+        .args(arguments)
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(text).unwrap())
+}
+
+#[test]
+fn settings_change_while_the_app_runs() {
+    let app = |config: &str| {
+        module(&format!(
+            "const reply = (reuse) => ({{ name: 'get' + reuse, path: '/api/get' + reuse, access: 'public', reuse, output: {{ type: 'string' }},
+               handler: ({{ settings, features }}) => JSON.stringify([settings, features, Object.isFrozen(settings) && Object.isFrozen(features), settings.constructor === undefined]) }});
+             export default {{ config: {{ name: 'test', version: '1', {config} }}, endpoints: [['a.js', reply(true)], ['b.js', reply(false)]] }};"
+        ))
+    };
+    let files = app(
+        "settings: { banner: { type: 'string', maxLength: 9, default: '' }, many: { type: 'number', default: 1 } }, features: { gate: 'Opens the gate' }",
+    );
+    for command in ["serve", "check"] {
+        let (is_ok, said) = run(command, &files, None, "0");
+        assert!(!is_ok && said.contains("set DATA_DIR"), "{command}: {said}");
+    }
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().join("data");
+    let path = data.to_str().unwrap();
+    // Looking makes nothing.
+    let (is_ok, said) = settings(&files, &data, &[]);
+    assert!(is_ok && said.contains("  banner = \"\"\n"), "{said}");
+    assert!(said.contains("  gate = off\n"), "{said}");
+    let (is_ok, said) = run("check", &files, Some(&data), "0");
+    assert!(is_ok && !data.exists(), "{said}");
+
+    let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
+    let first = r#"[{"banner":"","many":1},{"gate":false},true,true]"#;
+    for name in ["gettrue", "getfalse"] {
+        assert_eq!(text(&server, name), first);
+    }
+    // Even without a database, the folder belongs to this server.
+    let (is_ok, said) = run("serve", &files, Some(&data), "0");
+    assert!(
+        !is_ok && said.contains("another server is using it"),
+        "{said}"
+    );
+    let wait_for = |expected: &str| {
+        let start = Instant::now();
+        while ["gettrue", "getfalse"]
+            .iter()
+            .any(|name| text(&server, name) != expected)
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{}",
+                text(&server, "gettrue")
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    for (arguments, expected) in [
+        (
+            ["set", "banner", "Closed"].as_slice(),
+            r#"[{"banner":"Closed","many":1},{"gate":false},true,true]"#,
+        ),
+        (
+            &["set", "gate", "on"],
+            r#"[{"banner":"Closed","many":1},{"gate":true},true,true]"#,
+        ),
+        (
+            &["set", "many", "-2.5"],
+            r#"[{"banner":"Closed","many":-2.5},{"gate":true},true,true]"#,
+        ),
+        (
+            &["reset", "banner"],
+            r#"[{"banner":"","many":-2.5},{"gate":true},true,true]"#,
+        ),
+    ] {
+        let (is_ok, said) = settings(&files, &data, arguments);
+        assert!(is_ok, "{said}");
+        wait_for(expected);
+    }
+    server.expect_log("banner was changed");
+    for arguments in [
+        ["set", "banner", "far too long"],
+        ["set", "gate", "maybe"],
+        ["set", "other", "1"],
+    ] {
+        let (is_ok, said) = settings(&files, &data, &arguments);
+        assert!(!is_ok, "{said}");
+    }
+    let last = r#"[{"banner":"","many":-2.5},{"gate":true},true,true]"#;
+    wait_for(last);
+    drop(server);
+
+    // They are still there, but a version that accepts less uses its default.
+    let newer = app(
+        "settings: { many: { type: 'number', minimum: 0, default: 3 } }, features: { gate: 'Opens the gate' }",
+    );
+    let (is_ok, said) = run("check", &newer, Some(&data), "0");
+    assert!(
+        is_ok && said.contains("the stored value of many is not used"),
+        "{said}"
+    );
+    let server = Server::start_with(&newer, &[], &[("DATA_DIR", path)]);
+    server.expect_log("the stored value of many is not used");
+    let expected = r#"[{"many":3},{"gate":true},true,true]"#;
+    assert_eq!(text(&server, "gettrue"), expected);
+    drop(server);
+
+    // Snapshots have them too.
+    let (is_ok, said) = snapshot(&["create"], &data, "");
+    assert!(is_ok, "{said}");
+    let name = said.trim().rsplit(' ').next().unwrap().to_string();
+    assert!(settings(&files, &data, &["reset", "gate"]).0);
+    let bundle = save(&files);
+    let arguments = ["restore", &name, bundle.path().to_str().unwrap(), "--yes"];
+    let (is_ok, said) = snapshot(&arguments, &data, "");
+    assert!(is_ok, "{said}");
+    let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
+    assert_eq!(text(&server, "gettrue"), last);
 }

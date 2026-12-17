@@ -33,6 +33,7 @@ use crate::queue::Gate;
 use crate::rate::Rates;
 use crate::room::Room;
 use crate::schema::{Invalid, Schema};
+use crate::settings::{Declared, Settings};
 use crate::site::Site;
 use crate::text::printable;
 use crate::{DATA_DIR, Result, query};
@@ -67,6 +68,7 @@ pub struct Endpoints {
     warned: Vec<Mutex<Option<Instant>>>,
     bodies: Arc<Semaphore>,
     queries: Arc<Queries>,
+    settings: Arc<Settings>,
 }
 
 impl Endpoints {
@@ -81,10 +83,17 @@ impl Endpoints {
         data: Option<&Folder>,
     ) -> Result<Self> {
         let migrations = crate::migrations(bundle)?;
-        let mut own_queries = None;
+        let (mut own_queries, mut own_settings) = (None, None);
         let rules = |app: &App| {
             let env = Env::read(&app.env, env, |name| std::env::var_os(name))?;
             migrate(data, &migrations, &app.version)?;
+            let declared = Declared::of(app);
+            if let Some(data) = data.filter(|_| !declared.is_empty()) {
+                data.claim()?;
+            }
+            let settings = Settings::start(declared, &env.json, data)?;
+            let values = settings.values().clone();
+            own_settings = Some(settings);
             let agent = format!("{}/{}", app.name, app.version);
             let fetcher = Arc::new(Fetcher::new(app.fetch.allow.clone(), agent, outside));
             let queries = Arc::new(Queries::start(data, &app.endpoints)?);
@@ -102,7 +111,11 @@ impl Endpoints {
                 })
             });
             let answer = Some(answer);
-            Ok(Rules { answer, env })
+            Ok(Rules {
+                answer,
+                env,
+                values,
+            })
         };
         let (app, program) = Program::start(bundle, options, App::parse, rules).await?;
         // One that hangs must not take every runtime.
@@ -118,11 +131,16 @@ impl Endpoints {
             warned,
             bodies: Arc::new(Semaphore::new(MAX_BODIES)),
             queries: own_queries.expect("the rules have made them"),
+            settings: own_settings.expect("the rules have made them"),
         })
     }
 
     pub fn queries(&self) -> &Arc<Queries> {
         &self.queries
+    }
+
+    pub fn settings(&self) -> &Arc<Settings> {
+        &self.settings
     }
 
     pub fn app(&self) -> &App {

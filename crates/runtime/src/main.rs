@@ -11,8 +11,8 @@ use app_bundle::{ABOUT, About, Bundle};
 use app_data::{Folder, Status};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use runtime::{
-    Address, DATA_DIR, Endpoints, Options, Outside, PUBLIC_URL, Proxies, Result, SNAPSHOTS, Server,
-    TRUSTED_PROXIES,
+    Address, DATA_DIR, Declared, Endpoints, Options, Outside, PUBLIC_URL, Proxies, Result,
+    SNAPSHOTS, Server, TRUSTED_PROXIES,
 };
 
 /// Lets the CLI read our version and system from the file.
@@ -58,6 +58,28 @@ enum Command {
     /// Copies of all data, kept in the data folder
     #[command(subcommand)]
     Snapshot(SnapshotCommand),
+    /// Show settings and features, or change them. Also works while the app runs
+    Settings {
+        /// The app, if none is attached to this program
+        #[arg(long, value_name = "FILE")]
+        bundle: Option<PathBuf>,
+        #[command(subcommand)]
+        change: Option<Change>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Change {
+    /// Give a setting another value, or turn a feature on or off
+    Set {
+        name: String,
+        /// Text without quotes, a number, true or false, or JSON. For features, on
+        /// or off
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Go back to the default
+    Reset { name: String },
 }
 
 #[derive(Subcommand)]
@@ -104,7 +126,7 @@ fn main_command() -> Result<()> {
             "{} (runtime {runtime}, content {content})",
             about.version
         ));
-        for name in ["serve", "check", "describe", "verify"] {
+        for name in ["serve", "check", "describe", "verify", "settings"] {
             let hide = |command: clap::Command| command.mut_arg("bundle", |arg| arg.hide(true));
             command = command.mut_subcommand(name, hide);
         }
@@ -127,6 +149,9 @@ fn main_command() -> Result<()> {
         Command::Snapshot(SnapshotCommand::Restore { name, bundle, yes }) => {
             let bundle = open(attached, bundle)?;
             run(restore(&bundle, &data_folder()?, &name, yes))
+        }
+        Command::Settings { bundle, change } => {
+            run(settings(&open(attached, bundle)?, &data_folder()?, change))
         }
         Command::Serve {
             bundle,
@@ -182,13 +207,13 @@ async fn describe(bundle: Bundle) -> Result<()> {
 }
 
 /// What the operator sets in the environment.
-struct Settings {
+struct Environment {
     public: Address,
     proxies: Proxies,
     data: Option<Folder>,
 }
 
-impl Settings {
+impl Environment {
     fn read() -> Result<Self> {
         let value = |name| match std::env::var(name) {
             Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not valid text")),
@@ -224,6 +249,17 @@ fn list_snapshots(data: &Folder) -> Result<()> {
         let size = one.size as f64 / 1e6;
         println!("{:<32} {}  {size:>9.1} MB", one.name, one.time()?);
     }
+    Ok(())
+}
+
+async fn settings(bundle: &Bundle, data: &Folder, change: Option<Change>) -> Result<()> {
+    let declared = Declared::of(&runtime::describe(bundle).await?);
+    let text = match change {
+        None => declared.list(&data.settings()?),
+        Some(Change::Set { name, value }) => declared.change(data, &name, Some(&value))? + "\n",
+        Some(Change::Reset { name }) => declared.change(data, &name, None)? + "\n",
+    };
+    print!("{text}");
     Ok(())
 }
 
@@ -274,13 +310,13 @@ The current data will be kept as another snapshot.",
 /// Reports everything that would stop the app from starting.
 async fn check(bundle: Bundle) -> Result<()> {
     let app = runtime::describe(&bundle).await?;
-    let settings = Settings::read();
-    let data = match &settings {
-        Ok(settings) => settings.data.as_ref(),
+    let environment = Environment::read();
+    let data = match &environment {
+        Ok(environment) => environment.data.as_ref(),
         Err(_) => None,
     };
-    let data = check_data(data, &bundle);
-    let environment = settings.and_then(|_| app.check_environment(&HashMap::new()));
+    let data = check_data(data, &bundle, &Declared::of(&app));
+    let environment = environment.and_then(|_| app.check_environment(&HashMap::new()));
     let results = [
         environment.map(|()| Some("environment values".to_string())),
         data,
@@ -304,9 +340,16 @@ async fn check(bundle: Bundle) -> Result<()> {
 }
 
 /// Nothing to say if the app stores no data.
-fn check_data(data: Option<&Folder>, bundle: &Bundle) -> Result<Option<String>> {
+fn check_data(
+    data: Option<&Folder>,
+    bundle: &Bundle,
+    declared: &Declared,
+) -> Result<Option<String>> {
     let migrations = runtime::migrations(bundle)?;
     let Some(data) = data else {
+        if !declared.is_empty() {
+            return Err(runtime::needs_data());
+        }
         return runtime::needs_no_data(&migrations).map(|()| None);
     };
     let Status {
@@ -315,8 +358,11 @@ fn check_data(data: Option<&Folder>, bundle: &Bundle) -> Result<Option<String>> 
         has_snapshot,
         is_new,
     } = data.status(&migrations)?;
+    let ignored = declared.ignored(&data.settings()?);
+    let ignored: String = ignored.iter().map(|one| format!("\n{one}")).collect();
     if pending.is_empty() {
-        return Ok(Some("data folder. New migrations: none".into()));
+        let text = format!("data folder. New migrations: none{ignored}");
+        return Ok(Some(text));
     }
     let after = match (is_new, is_rollback_safe, has_snapshot) {
         (true, ..) => "",
@@ -329,16 +375,16 @@ fn check_data(data: Option<&Folder>, bundle: &Bundle) -> Result<Option<String>> 
         }
     };
     let (count, names) = (pending.len(), pending.join("\n  "));
-    let text = format!("data folder. New migrations: {count}\n  {names}{after}");
+    let text = format!("data folder. New migrations: {count}\n  {names}{after}{ignored}");
     Ok(Some(text))
 }
 
 async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<()> {
-    let Settings {
+    let Environment {
         public,
         proxies,
         data,
-    } = Settings::read()?;
+    } = Environment::read()?;
     let data = data.map(Arc::new);
     // Before anything in the database changes, since this fails often.
     let socket = runtime::reserve(address)?;

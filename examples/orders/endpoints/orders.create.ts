@@ -13,9 +13,13 @@ export default defineEndpoint({
   output: schema.object({ id: schema.int(), total: schema.int().describe("In cents") }),
   errors: {
     unknown_sku: { status: 404, message: "There is no product with this code" },
+    above_limit: { status: 409, message: "One order cannot have that many" },
+    closed: { status: 409, message: "The shop takes no orders at the moment" },
   },
   mcp: { expose: true, scope: "orders:write" },
-  async handler({ input: { sku, quantity }, db, error }) {
+  async handler({ input: { sku, quantity }, db, error, features, settings }) {
+    if (features.closed) throw error("closed");
+    if (quantity > settings.mostPerOrder) throw error("above_limit");
     const order = await db.first<{ id: number; total: number }>(
       sql`INSERT INTO orders (sku, quantity, total)
           SELECT sku, ${quantity}, price * ${quantity} FROM products WHERE sku = ${sku}

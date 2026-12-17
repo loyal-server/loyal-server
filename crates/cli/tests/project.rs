@@ -80,7 +80,7 @@ fn the_example_is_in_order() {
         serde_json::json!({ "scope": "orders:read", "readOnly": true })
     );
     let (is_ok, text) = run("test", &project);
-    assert!(is_ok && text.contains("7 passed"), "{text}");
+    assert!(is_ok && text.contains("8 passed"), "{text}");
 }
 
 #[test]
@@ -800,5 +800,67 @@ export default defineEndpoint({{ name: 'greet', path: '/greet', access: 'public'
     ] {
         let (is_ok, text) = check(db, body);
         assert!(!is_ok && text.contains(expected), "{db} {body}: {text}");
+    }
+}
+
+#[test]
+fn settings_and_features_have_types_and_can_be_set() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    let config = "import { defineApp, schema } from 'script-server';
+export default defineApp({ name: 'shop', version: '1',
+  settings: { most: schema.int().default(3), size: schema.oneOf('s', 'l').nullable().default(null) },
+  features: { gate: 'Opens the gate' } });";
+    save(&project, "app.config.ts", config);
+    let endpoint = "import { defineEndpoint, schema } from 'script-server';
+export default defineEndpoint({ name: 'get', path: '/get', access: 'public', output: schema.string(),
+  handler: ({ settings, features }) => {
+    const most: number = settings.most;
+    const size: 's' | 'l' | null = settings.size;
+    const gate: boolean = features.gate;
+    return [most, size, gate].join();
+  } });";
+    save(&project, "endpoints/get.ts", endpoint);
+    let test = "import { expect, test } from 'script-server/test';
+test('sets', async ({ app }) => {
+  await app.set({ most: 4 });
+  await app.set({ gate: true, size: 'l' });
+  expect((await app.call('get')).output).toBe('4,l,true');
+});
+test('starts with the defaults', async ({ app }) => {
+  expect((await app.call('get')).output).toBe('3,,false');
+  // @ts-expect-error
+  await expect(app.set({ most: 'a' })).toThrow('most must be');
+  // @ts-expect-error
+  await expect(app.set({ other: 1 })).toThrow('no setting or feature \"other\"');
+  expect((await app.call('get')).output).toBe('3,,false');
+});";
+    save(&project, "tests/get.test.ts", test);
+    let (is_ok, text) = run("test", &project);
+    assert!(is_ok, "{text}");
+    let (is_ok, text) = run("check", &project);
+    assert!(is_ok, "{text}");
+
+    for (file, code, expected) in [
+        (
+            "endpoints/get.ts",
+            endpoint.replace("settings.most", "settings.least"),
+            "endpoints/get.ts:4:",
+        ),
+        (
+            "endpoints/get.ts",
+            endpoint.replace("features.gate", "features.door"),
+            "endpoints/get.ts:6:",
+        ),
+        (
+            "app.config.ts",
+            config.replace(".int().default(3)", ".int()"),
+            "settings.most: needs a default",
+        ),
+    ] {
+        save(&project, "endpoints/get.ts", endpoint);
+        save(&project, file, &code);
+        let (is_ok, text) = run("check", &project);
+        assert!(!is_ok && text.contains(expected), "{text}");
     }
 }

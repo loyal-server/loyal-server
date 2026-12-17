@@ -49,7 +49,7 @@ pub struct Runtime {
     logs: SharedLogs,
     limits: Limits,
     allow: Allow,
-    env: String,
+    values: String,
     isolate: v8::IsolateHandle,
     stop: Arc<StopReason>,
 }
@@ -87,7 +87,7 @@ impl Runtime {
             logs,
             limits,
             allow: Allow::default(),
-            env: "null".into(),
+            values: "null".into(),
             isolate,
             stop,
         })
@@ -99,9 +99,9 @@ impl Runtime {
         self
     }
 
-    /// A JSON object with the handler's `env`, or null.
-    pub fn with_env(mut self, env: &str) -> Self {
-        self.env = env.into();
+    /// A JSON object with the handler's `env`, `settings` and `features`, or null.
+    pub fn with_values(mut self, values: &str) -> Self {
+        self.values = values.into();
         self
     }
 
@@ -186,15 +186,15 @@ impl Runtime {
             let Allow { fetch, db, any } = self.allow;
             let allow = u32::from(fetch) | u32::from(db) << 1 | u32::from(any) << 2;
             let allow = v8::Integer::new_from_unsigned(scope, allow);
-            let env = v8::String::new(scope, &self.env);
-            let env = env.ok_or(AppError::from("the environment values are too large"));
-            let env = env.map_err(Failure::App)?;
+            let values = v8::String::new(scope, &self.values);
+            let values = values.ok_or(AppError::from("the settings are too large"));
+            let values = values.map_err(Failure::App)?;
             [
                 self.app.clone(),
                 v8::Global::new(scope, v8::Local::<v8::Value>::from(index)),
                 v8::Global::new(scope, v8::Local::<v8::Value>::from(input)),
                 v8::Global::new(scope, v8::Local::<v8::Value>::from(allow)),
-                v8::Global::new(scope, v8::Local::<v8::Value>::from(env)),
+                v8::Global::new(scope, v8::Local::<v8::Value>::from(values)),
             ]
         };
         let call = self.runtime.call_with_args(&self.invoke, &arguments);

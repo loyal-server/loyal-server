@@ -78,6 +78,59 @@ impl Schema {
         Parser { parts: 0 }.schema(json, name, 0)
     }
 
+    /// Every field can be left out.
+    pub fn object<'a>(fields: impl IntoIterator<Item = (&'a str, &'a Schema)>) -> Self {
+        let fields: Vec<_> = (fields.into_iter())
+            .map(|(name, schema)| Field {
+                name: name.into(),
+                required: false,
+                schema: schema.clone(),
+            })
+            .collect();
+        let properties =
+            (fields.iter()).map(|field| (field.name.clone(), field.schema.json.clone()));
+        let properties: Map<_, _> = properties.collect();
+        Self {
+            json: serde_json::json!({
+                "type": "object", "properties": properties, "additionalProperties": false
+            }),
+            kind: Kind::Object(fields),
+            nullable: false,
+            default: None,
+        }
+    }
+
+    /// Of an object, by name.
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &Schema)> {
+        let fields = match &self.kind {
+            Kind::Object(fields) => fields.as_slice(),
+            _ => &[],
+        };
+        fields
+            .iter()
+            .map(|field| (field.name.as_str(), &field.schema))
+    }
+
+    /// As JSON.
+    pub fn default(&self) -> Option<&str> {
+        self.default.as_deref()
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.json.get("description")?.as_str()
+    }
+
+    /// What somebody has typed. Only text needs no quotes. The result is not
+    /// checked.
+    pub fn read(&self, typed: &str) -> Value {
+        let is_text = matches!(self.kind, Kind::Text { .. } | Kind::OneOfTexts(_));
+        match is_text {
+            true if self.nullable && typed == "null" => Value::Null,
+            true => typed.into(),
+            false => serde_json::from_str(typed).unwrap_or_else(|_| typed.into()),
+        }
+    }
+
     pub fn is_object(&self) -> bool {
         matches!(self.kind, Kind::Object(_) | Kind::Record(_)) && !self.nullable
     }

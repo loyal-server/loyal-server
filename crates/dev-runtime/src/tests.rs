@@ -2,7 +2,7 @@
 //! own worker, and reach the app only through its HTTP routes. So the app runs
 //! with the limits and rules it has in production.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use axum::http::StatusCode;
 use axum::http::header::{CONTENT_TYPE, HOST};
 use runtime::{
     Address, Answer, Caller, DatabaseQuestion, Detail, Endpoints, Failure, Given, Options, Program,
-    Proxies, QUEUE_TIME, Queries, Requests, Result, Rules, Server, Terms,
+    Proxies, QUEUE_TIME, Queries, Requests, Result, Rules, Server, Settings, Terms,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
@@ -54,6 +54,7 @@ pub async fn run(
     let (options, outside) = (Options::small(), fetches.outside());
     let endpoints = Endpoints::start(&app, &options, outside, env, Some(&copy.data)).await?;
     let queries = endpoints.queries().clone();
+    let settings = endpoints.settings().clone();
     // The app's own bundle holds no front end.
     let server = Server::new(
         endpoints.into(),
@@ -61,9 +62,13 @@ pub async fn run(
         Address::Local.into(),
         Proxies::default(),
     );
-    let (answerer, owned) = (fetches.clone(), queries.clone());
-    let answer: Answer =
-        Arc::new(move |caller, text| answer(&server, &answerer, &owned, caller, &text));
+    let parts = Parts {
+        server,
+        fetches: fetches.clone(),
+        queries: queries.clone(),
+        settings: settings.clone(),
+    };
+    let answer: Answer = Arc::new(move |caller, text| answer(&parts, caller, &text));
     let rules = |_: &Tests| {
         Ok(Rules {
             answer: Some(answer),
@@ -84,6 +89,7 @@ pub async fn run(
             }
         }
         fetches.reset();
+        settings.reset();
         let start = Instant::now();
         let terms = Terms {
             time: TIME,
@@ -146,17 +152,31 @@ enum Message {
     NextFetch,
     AnswerFetch(Answered),
     Db(DatabaseQuestion),
+    /// Settings and features.
+    Set(BTreeMap<String, Value>),
+}
+
+/// What tests can use of the app.
+struct Parts {
+    server: Server,
+    fetches: Fetches,
+    queries: Arc<Queries>,
+    settings: Arc<Settings>,
 }
 
 /// For `call`, that is `output` or `error`, or `problem` if the test itself is
 /// wrong.
 fn answer(
-    server: &Server,
-    fetches: &Fetches,
-    queries: &Arc<Queries>,
+    parts: &Parts,
     caller: Caller,
     text: &str,
 ) -> Pin<Box<dyn Future<Output = Given> + Send>> {
+    let Parts {
+        server,
+        fetches,
+        queries,
+        settings,
+    } = parts;
     let given = |value: &Value| Given {
         json: to_raw_value(value).expect("is plain data"),
         room: None,
@@ -178,6 +198,13 @@ fn answer(
         Ok(Message::Db(question)) => {
             let (queries, size) = (queries.clone(), text.len());
             Box::pin(async move { queries.answer_owner(caller, question, size).await })
+        }
+        Ok(Message::Set(values)) => {
+            let result = match settings.set(&values) {
+                Ok(()) => json!({}),
+                Err(problem) => json!({ "problem": problem }),
+            };
+            Box::pin(async move { given(&result) })
         }
         Err(error) => {
             let problem = json!({ "problem": error.to_string() });

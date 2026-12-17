@@ -1,7 +1,7 @@
 //! The data folder. One server uses it at a time.
 
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -11,11 +11,19 @@ use rusqlite::{Connection, OpenFlags};
 use crate::database::{Database, Rights};
 use crate::migrations::{self, Applied, Migration, Refused};
 use crate::snapshots::{self, Snapshot};
+use crate::system::{Stored, System};
 use crate::{Result, set_up, text};
 
 pub const APP: &str = "app.db";
-/// A copy that becomes [`APP`] once it is complete.
-pub const UNFINISHED: &str = "app.db.new";
+/// The server's own.
+const SYSTEM: &str = "system.db";
+/// In the order in which they are copied. What the app stores can refer to
+/// something in the other, so that must be the later state.
+pub const FILES: [&str; 2] = [APP, SYSTEM];
+/// Follows the name of a copy that will take its place once it is complete.
+pub const NEW: &str = ".new";
+/// Is there while a restore puts all files in place, and names them.
+const RESTORING: &str = "restoring";
 const LOCK: &str = "lock";
 
 pub struct Folder {
@@ -40,6 +48,45 @@ pub struct Status {
     pub has_snapshot: bool,
     /// No app has used the folder yet.
     pub is_new: bool,
+}
+
+/// It may be gone already.
+pub fn remove(file: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+pub struct Changes {
+    folder: Folder,
+    /// Once the file is there, and its state at the last look.
+    system: Option<(System, i64)>,
+}
+
+impl Changes {
+    /// All that is stored, if something may have changed since the last time.
+    /// Otherwise this costs almost nothing. Makes no file.
+    pub fn look(&mut self) -> Result<Option<Vec<Stored>>> {
+        let Some((system, last)) = &mut self.system else {
+            if !self.folder.path.join(SYSTEM).exists() {
+                return Ok(None);
+            }
+            let system = self.folder.system()?;
+            // First, so that nothing after it is missed.
+            let state = system.state()?;
+            let stored = system.settings()?;
+            self.system = Some((system, state));
+            return Ok(Some(stored));
+        };
+        let state = system.state()?;
+        if state == *last {
+            return Ok(None);
+        }
+        let stored = system.settings()?;
+        *last = state;
+        Ok(Some(stored))
+    }
 }
 
 impl Folder {
@@ -92,6 +139,12 @@ impl Folder {
         format!("the data folder {}: {error}", self.path.display())
     }
 
+    /// The databases that are there.
+    pub(crate) fn files(&self) -> Vec<&'static str> {
+        let files = FILES.into_iter();
+        files.filter(|file| self.path.join(file).exists()).collect()
+    }
+
     fn create(&self) -> std::io::Result<()> {
         if self.path.is_dir() {
             return Ok(());
@@ -108,7 +161,8 @@ impl Folder {
         Ok(())
     }
 
-    /// Does nothing if this process has it already.
+    /// Does nothing if this process has it already. Also finishes what a restore
+    /// could not.
     pub(crate) fn lock(&self) -> Result<()> {
         let mut held = self.lock.lock().unwrap();
         if held.is_some() {
@@ -128,23 +182,112 @@ impl Folder {
                 return Err(self.problem(reason));
             }
         }
-        Ok(())
+        self.finish_restore()
     }
 
-    /// For writing. Must come after [`Self::lock`].
+    /// Puts the files in place that are named `.new`, and deletes databases that are
+    /// not in `names`. From here on, this is certain to happen.
+    pub(crate) fn begin_restore(&self, names: &[&str]) -> Result<()> {
+        let begin = || {
+            let path = self.path.join(RESTORING);
+            let unfinished = self.path.join(format!("{RESTORING}{NEW}"));
+            let mut file = File::create(&unfinished)?;
+            file.write_all(&serde_json::to_vec(names)?)?;
+            file.sync_all()?;
+            self.sync()?;
+            std::fs::rename(unfinished, path)?;
+            self.sync()
+        };
+        begin().map_err(|error| self.problem(error))?;
+        self.finish_restore()
+    }
+
+    /// Can be interrupted at any point and start again.
+    fn finish_restore(&self) -> Result<()> {
+        let path = self.path.join(RESTORING);
+        let names = match std::fs::read(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            names => names.map_err(|error| self.problem(error))?,
+        };
+        let finish = || {
+            let names: Vec<String> = serde_json::from_slice(&names)?;
+            for file in FILES {
+                let new = self.path.join(format!("{file}{NEW}"));
+                let is_wanted = names.iter().any(|name| name == file);
+                if is_wanted && !new.exists() {
+                    // It is in place already.
+                    continue;
+                }
+                // They belong to the old one.
+                remove(&self.path.join(format!("{file}-wal")))?;
+                remove(&self.path.join(format!("{file}-shm")))?;
+                match is_wanted {
+                    true => std::fs::rename(new, self.path.join(file))?,
+                    false => remove(&self.path.join(file))?,
+                }
+            }
+            self.sync()?;
+            std::fs::remove_file(&path)?;
+            self.sync()
+        };
+        finish().map_err(|error: std::io::Error| self.problem(error))
+    }
+
+    /// For what works without the lock.
+    pub(crate) fn check_is_whole(&self) -> Result<()> {
+        match self.path.join(RESTORING).exists() {
+            false => Ok(()),
+            true => Err(self.problem("a restore was interrupted. Start the app to finish it")),
+        }
+    }
+
+    pub(crate) fn sync(&self) -> std::io::Result<()> {
+        File::open(&self.path)?.sync_all()
+    }
+
+    /// The server's own database, which is made if it is not there. Does not need
+    /// the lock, since operators can change settings while the server runs.
+    pub fn system(&self) -> Result<System> {
+        self.create().map_err(|error| self.problem(error))?;
+        self.check_is_whole()?;
+        let problem = |problem| format!("{}: {problem}", self.path.join(SYSTEM).display());
+        System::new(self.connect_to(SYSTEM)?).map_err(problem)
+    }
+
+    /// What is stored for settings and features. Makes nothing.
+    pub fn settings(&self) -> Result<Vec<Stored>> {
+        match self.path.join(SYSTEM).exists() {
+            true => self.system()?.settings(),
+            false => Ok(Vec::new()),
+        }
+    }
+
+    /// Follows what is stored for settings and features, also by other processes.
+    pub fn changes(&self) -> Changes {
+        Changes {
+            folder: Self::new(&self.path),
+            system: None,
+        }
+    }
+
+    /// The app's database, for writing. Must come after [`Self::lock`].
     fn connect(&self) -> Result<Connection> {
+        self.connect_to(APP)
+    }
+
+    fn connect_to(&self, name: &str) -> Result<Connection> {
+        let path = self.path.join(name);
         // SQLite gives its other files the same permissions.
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
-        match options.open(self.app()) {
-            Ok(_) => (File::open(&self.path).and_then(|folder| folder.sync_all()))
-                .map_err(|error| self.problem(error))?,
+        match options.open(&path) {
+            Ok(_) => self.sync().map_err(|error| self.problem(error))?,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(self.problem(error)),
         }
         let connect = || {
             let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-            let connection = Connection::open_with_flags(self.app(), flags)?;
+            let connection = Connection::open_with_flags(&path, flags)?;
             set_up(&connection)?;
             let mode = "PRAGMA journal_mode = WAL";
             let mode: String = connection.query_row(mode, [], |row| row.get(0))?;
@@ -161,7 +304,7 @@ impl Folder {
             Ok(_) => {
                 Err(self.problem("SQLite cannot share memory there. Is it on a network drive?"))
             }
-            Err(error) => Err(self.database_problem(error)),
+            Err(error) => Err(format!("{}: {}", path.display(), text(error))),
         }
     }
 
@@ -199,21 +342,24 @@ impl Folder {
         if other.has_data() {
             return Err(other.problem("there is data in it already"));
         }
-        let unfinished = other.path.join(UNFINISHED);
-        match std::fs::remove_file(&unfinished) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(other.problem(error)),
-            _ => {}
-        }
-        snapshots::copy(&self.app(), &unfinished)?;
+        let unfinished = other.path.join(format!("{APP}{NEW}"));
+        remove(&unfinished).map_err(|error| other.problem(error))?;
+        snapshots::copy(&[(self.app(), unfinished.clone())])?;
         let finish = || {
             std::fs::rename(&unfinished, other.app())?;
-            File::open(&other.path)?.sync_all()
+            other.sync()
         };
         finish().map_err(|error| other.problem(error))
     }
 
     fn database_problem(&self, error: rusqlite::Error) -> String {
         format!("{}: {}", self.app().display(), text(error))
+    }
+
+    /// Keeps other servers out, and finishes what a restore could not.
+    pub fn claim(&self) -> Result<()> {
+        self.create().map_err(|error| self.problem(error))?;
+        self.lock()
     }
 
     /// Brings the database to the state that this version of the app needs, or
@@ -225,12 +371,14 @@ impl Folder {
         version: &str,
         mut say: impl FnMut(&str),
     ) -> Result<usize> {
+        if migrations.is_empty() && self.files().is_empty() && self.check_is_whole().is_ok() {
+            return Ok(0);
+        }
+        self.claim()?;
         // An older version without migrations must still look at what is there.
         if migrations.is_empty() && !self.app().exists() {
             return Ok(0);
         }
-        self.create().map_err(|error| self.problem(error))?;
-        self.lock()?;
         let connection = self.connect()?;
         let applied = migrations::applied(&connection).map_err(|e| self.database_problem(e))?;
         let pending = self.pending(migrations, &applied)?;
@@ -282,6 +430,7 @@ impl Folder {
         // This file has no name.
         tempfile::tempfile_in(folder)
             .map_err(|error| self.problem(format!("cannot write to it: {error}")))?;
+        self.check_is_whole()?;
         let is_new = !self.app().exists();
         let applied = match is_new {
             true => Vec::new(),
@@ -313,13 +462,10 @@ impl Folder {
         self.lock()?;
         // Nothing else, in case somebody keeps other files there. The log goes
         // first: without its database it would be of no use.
-        for end in ["-wal", "-shm", "", ".new"] {
-            let file = self.path.join(format!("{APP}{end}"));
-            match std::fs::remove_file(&file) {
-                Err(error) if error.kind() != ErrorKind::NotFound => {
-                    return Err(format!("{}: {error}", file.display()));
-                }
-                _ => {}
+        for file in FILES {
+            for end in ["-wal", "-shm", "", NEW] {
+                let path = self.path.join(format!("{file}{end}"));
+                remove(&path).map_err(|error| format!("{}: {error}", path.display()))?;
             }
         }
         Ok(())
@@ -440,7 +586,7 @@ mod tests {
         open.execute("INSERT INTO a VALUES ('y')", []).unwrap();
         let to = Folder::for_development(parent.path().join("to"));
         std::fs::create_dir(&to.path).unwrap();
-        std::fs::write(to.path.join(UNFINISHED), "half of an earlier copy").unwrap();
+        std::fs::write(to.path.join("app.db.new"), "half of an earlier copy").unwrap();
         from.copy_to(&to).unwrap();
         assert_eq!(rows(&to), ["x", "y"]);
         assert_eq!(migrate(&to, &[first()]), Ok(0));

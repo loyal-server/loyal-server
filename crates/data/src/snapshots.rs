@@ -11,9 +11,9 @@ use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
-use crate::folder::{APP, Folder, UNFINISHED};
+use crate::folder::{APP, FILES, Folder, NEW, remove};
 use crate::migrations::{self, Migration};
-use crate::{Result, text};
+use crate::{Result, system, text};
 
 const SNAPSHOTS: &str = "snapshots";
 const ABOUT: &str = "about.json";
@@ -75,29 +75,44 @@ fn create(path: &Path) -> std::io::Result<File> {
     options.write(true).create_new(true).mode(0o600).open(path)
 }
 
-/// Copies a database as it is at one moment, while others can use it. The new file
-/// needs no others. It must not exist yet.
-pub fn copy(from: &Path, to: &Path) -> Result<()> {
-    let problem = |error: &dyn std::fmt::Display| format!("{}: {error}", to.display());
-    let file = create(to).map_err(|error| problem(&error))?;
-    let copy = || {
+/// Copies databases while others can use them, each to a file that must not exist
+/// yet. All are as they were at the start, less than a millisecond apart. The new
+/// files need no others.
+pub fn copy(files: &[(PathBuf, PathBuf)]) -> Result<()> {
+    let in_file =
+        |file: &Path, error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
+    let open = |from: &Path| {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let from = Connection::open_with_flags(from, flags)?;
-        let mut to = Connection::open(to)?;
-        // All at once, at the end.
-        to.pragma_update(None, "synchronous", "OFF")?;
-        // One step sees one state. Writers can go on meanwhile.
-        let result = Backup::new(&from, &mut to)?.step(-1)?;
-        let mode = "PRAGMA journal_mode = DELETE";
-        to.query_row(mode, [], |_| Ok(()))?;
-        Ok(result)
+        from.execute_batch("BEGIN")?;
+        // Sees the same state from here on. Writers can go on meanwhile.
+        let sql = "SELECT count(*) FROM sqlite_schema";
+        from.query_row(sql, [], |row| row.get::<_, i64>(0))?;
+        Ok(from)
     };
-    match copy() {
-        Ok(StepResult::Done) => {}
-        Ok(_) => return Err(format!("{}: the database is in use", from.display())),
-        Err(error) => return Err(format!("{}: {}", from.display(), text(error))),
+    let mut sources = Vec::new();
+    for (from, _) in files {
+        sources.push(open(from).map_err(|error| in_file(from, &text(error)))?);
     }
-    file.sync_all().map_err(|error| problem(&error))
+    for (source, (from, to)) in sources.iter().zip(files) {
+        let file = create(to).map_err(|error| in_file(to, &error))?;
+        let copy = || {
+            let mut to = Connection::open(to)?;
+            // All at once, at the end.
+            to.pragma_update(None, "synchronous", "OFF")?;
+            let result = Backup::new(source, &mut to)?.step(-1)?;
+            let mode = "PRAGMA journal_mode = DELETE";
+            to.query_row(mode, [], |_| Ok(()))?;
+            Ok(result)
+        };
+        match copy() {
+            Ok(StepResult::Done) => {}
+            Ok(_) => return Err(in_file(from, &"the database is in use")),
+            Err(error) => return Err(in_file(from, &text(error))),
+        }
+        file.sync_all().map_err(|error| in_file(to, &error))?;
+    }
+    Ok(())
 }
 
 /// `is_thorough` takes several times as long, and also compares indexes with their
@@ -141,7 +156,7 @@ impl Folder {
                 found.push(Snapshot {
                     name: name.into(),
                     created,
-                    size: size(&path.join(APP)),
+                    size: FILES.iter().map(|file| size(&path.join(file))).sum(),
                 });
             }
         }
@@ -151,7 +166,12 @@ impl Folder {
 
     /// Whether the disk has space for another copy.
     pub(crate) fn check_space(&self) -> Result<()> {
-        let needed = size(&self.app()) + size(&self.path.join(format!("{APP}-wal"))) + SPACE;
+        let files = self.files().into_iter();
+        let with_log = files.flat_map(|file| [file.to_string(), format!("{file}-wal")]);
+        let needed = with_log
+            .map(|file| size(&self.path.join(file)))
+            .sum::<u64>()
+            + SPACE;
         let disk = rustix::fs::statvfs(&self.path).map_err(|error| self.problem(error))?;
         let free = disk.f_bavail.saturating_mul(disk.f_frsize);
         match free >= needed {
@@ -213,13 +233,20 @@ impl Folder {
     }
 
     fn snapshot_now(&self, name: &str) -> Result<()> {
-        if !self.has_data() {
+        let files = self.files();
+        if files.is_empty() {
             return Err(self.problem("there is no data in it yet"));
         }
+        self.check_is_whole()?;
         self.check_space()?;
         self.snapshot(name, |folder| {
-            copy(&self.app(), &folder.join(APP))?;
-            check(&folder.join(APP), false).map_err(|error| self.problem(error))
+            let files = files.iter();
+            let files: Vec<_> = files
+                .map(|file| (self.path.join(file), folder.join(file)))
+                .collect();
+            copy(&files)?;
+            let mut copies = files.iter().map(|(_, copy)| copy);
+            copies.try_for_each(|copy| check(copy, false).map_err(|error| self.problem(error)))
         })
     }
 
@@ -244,7 +271,10 @@ impl Folder {
     /// Returns its name if it is new.
     pub fn snapshot_daily(&self) -> Result<Option<String>> {
         let name = format!("{DAILY}{}", show(now(), "%Y-%m-%d")?);
-        if !self.makes_snapshots || !self.has_data() || self.snapshots_path().join(&name).exists() {
+        if !self.makes_snapshots
+            || self.files().is_empty()
+            || self.snapshots_path().join(&name).exists()
+        {
             return Ok(None);
         }
         self.snapshot_now(&name)?;
@@ -299,12 +329,21 @@ impl Folder {
     }
 
     fn check_version(&self, name: &str, migrations: &[Migration]) -> Result<()> {
-        let path = self.snapshots_path().join(name).join(APP);
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let applied = Connection::open_with_flags(path, flags)
-            .and_then(|connection| migrations::applied(&connection))
-            .map_err(text)?;
-        migrations::pending(migrations, &applied).map_err(|refused| refused.problem)?;
+        let path = self.snapshots_path().join(name);
+        for file in FILES.map(|file| path.join(file)) {
+            if !file.exists() {
+                continue;
+            }
+            if !file.ends_with(APP) {
+                system::check_version(&file)?;
+                continue;
+            }
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let applied = Connection::open_with_flags(file, flags)
+                .and_then(|connection| migrations::applied(&connection))
+                .map_err(text)?;
+            migrations::pending(migrations, &applied).map_err(|refused| refused.problem)?;
+        }
         Ok(())
     }
 
@@ -323,12 +362,20 @@ impl Folder {
             });
         };
         self.lock()?;
-        let path = self.snapshots_path().join(name).join(APP);
+        let path = self.snapshots_path().join(name);
         let problem = |problem| format!("the snapshot {name} cannot be used: {problem}");
-        check(&path, true).map_err(problem)?;
+        let mut files = FILES.to_vec();
+        files.retain(|file| path.join(file).exists());
+        if files.is_empty() {
+            return Err(problem("there is no database in it".into()));
+        }
+        for file in &files {
+            check(&path.join(file), true).map_err(problem)?;
+        }
         self.check_version(name, migrations).map_err(problem)?;
         Ok(Restore {
             folder: self,
+            files,
             snapshot: snapshot.clone(),
         })
     }
@@ -336,6 +383,7 @@ impl Folder {
 
 pub struct Restore<'a> {
     folder: &'a Folder,
+    files: Vec<&'static str>,
     pub snapshot: Snapshot,
 }
 
@@ -343,57 +391,48 @@ impl Restore<'_> {
     /// Replaces all data. Returns the name of the snapshot with what was there
     /// before, if there was something.
     pub fn run(self) -> Result<Option<String>> {
-        let Self { folder, snapshot } = self;
-        let unfinished = folder.path.join(UNFINISHED);
+        let Self {
+            folder,
+            files,
+            snapshot,
+        } = self;
         let failed = |error: std::io::Error| folder.problem(error);
         folder.check_space()?;
-        match std::fs::remove_file(&unfinished) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(failed(error)),
-            _ => {}
+        let from = folder.snapshots_path().join(&snapshot.name);
+        let mut copies = Vec::new();
+        for file in &files {
+            let new = folder.path.join(format!("{file}{NEW}"));
+            remove(&new).map_err(failed)?;
+            copies.push((from.join(file), new));
         }
-        let from = folder.snapshots_path().join(&snapshot.name).join(APP);
-        copy(&from, &unfinished)?;
+        copy(&copies)?;
 
-        let log = folder.path.join(format!("{APP}-wal"));
+        let current = folder.files();
         let mut kept = None;
-        if folder.has_data() {
+        if !current.is_empty() {
             let name = folder.new_name("replaced")?;
             if folder.snapshot_now(&name).is_err() {
                 // It can be damaged, and that can be the reason for this. So its
                 // files are kept as they are.
                 folder.snapshot(&name, |to| {
-                    let copy = |from: &Path, name: &str| -> std::io::Result<()> {
+                    let copy = |name: &str| -> std::io::Result<()> {
                         let mut to = create(&to.join(name))?;
-                        std::io::copy(&mut File::open(from)?, &mut to)?;
+                        std::io::copy(&mut File::open(folder.path.join(name))?, &mut to)?;
                         to.sync_all()
                     };
-                    copy(&folder.app(), APP).map_err(failed)?;
-                    if log.exists() {
-                        copy(&log, &format!("{APP}-wal")).map_err(failed)?;
+                    for file in current {
+                        copy(file).map_err(failed)?;
+                        let log = format!("{file}-wal");
+                        if folder.path.join(&log).exists() {
+                            copy(&log).map_err(failed)?;
+                        }
                     }
                     Ok(())
                 })?;
             }
             kept = Some(name);
-            // Moves what is in the log into the database. From here on, a crash
-            // leaves either the old data or the new, if the old is not damaged.
-            if let Ok(connection) = Connection::open(folder.app()) {
-                let sql = "PRAGMA wal_checkpoint(TRUNCATE)";
-                let _ = connection.query_row(sql, [], |_| Ok(()));
-            }
         }
-        let replace = || {
-            for end in ["-wal", "-shm"] {
-                match std::fs::remove_file(folder.path.join(format!("{APP}{end}"))) {
-                    Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-                    _ => {}
-                }
-            }
-            sync(&folder.path)?;
-            std::fs::rename(&unfinished, folder.app())?;
-            sync(&folder.path)
-        };
-        replace().map_err(failed)?;
+        folder.begin_restore(&files)?;
         Ok(kept)
     }
 }
@@ -602,5 +641,75 @@ mod tests {
         let problem = folder.prepare_restore(&name, &[first()]).err().unwrap();
         assert!(problem.contains("cannot be used"), "{problem}");
         assert_eq!(rows(&folder.app()), [long.as_str()]);
+    }
+    #[test]
+    fn both_databases_belong_together() {
+        let (_parent, folder) = start();
+        let set = |folder: &Folder, value: &str| {
+            let system = folder.system().unwrap();
+            system.set("a", Some(value)).unwrap();
+        };
+        let value = |folder: &Folder| {
+            let all = folder.settings().unwrap();
+            all.first().map(|one| one.value.clone())
+        };
+        let none = folder.create_snapshot().unwrap();
+        assert_eq!(value(&folder), None);
+        assert_eq!(folder.files(), [APP]);
+        drop(write(&folder, "x"));
+        set(&folder, "1");
+        let one = folder.create_snapshot().unwrap();
+        drop(write(&folder, "y"));
+        set(&folder, "2");
+        let restore = folder.prepare_restore(&one, &[first()]).unwrap();
+        let two = restore.run().unwrap().unwrap();
+        assert_eq!(value(&folder).as_deref(), Some("1"));
+        assert_eq!(rows(&folder.app()), ["x"]);
+        // What was not there then is gone.
+        let restore = folder.prepare_restore(&none, &[first()]).unwrap();
+        restore.run().unwrap();
+        assert_eq!(folder.files(), [APP]);
+        assert!(rows(&folder.app()).is_empty());
+
+        // Interrupted after any of its steps, the next server finishes it.
+        let path = folder.path.clone();
+        drop(folder);
+        for done in 0..=FILES.len() {
+            let folder = Folder::new(&path);
+            drop(write(&folder, "old"));
+            set(&folder, "0");
+            for (index, file) in FILES.into_iter().enumerate() {
+                let from = folder.snapshots_path().join(&two).join(file);
+                let to = match index < done {
+                    true => path.join(file),
+                    false => path.join(format!("{file}{NEW}")),
+                };
+                std::fs::copy(from, to).unwrap();
+            }
+            let marker = serde_json::to_vec(&FILES).unwrap();
+            std::fs::write(path.join("restoring"), marker).unwrap();
+            for problem in [folder.create_snapshot().err(), folder.system().err()] {
+                let problem = problem.unwrap();
+                assert!(problem.contains("a restore was interrupted"), "{problem}");
+            }
+            assert_eq!(migrate(&folder, &[first()], "1"), Ok(0));
+            assert_eq!(rows(&folder.app()), ["x", "y"], "{done}");
+            assert_eq!(value(&folder).as_deref(), Some("2"), "{done}");
+            assert!(folder.create_snapshot().is_ok());
+        }
+    }
+
+    #[test]
+    fn a_newer_system_database_is_refused() {
+        let (_parent, folder) = start();
+        drop(folder.system().unwrap());
+        let connection = Connection::open(folder.path.join("system.db")).unwrap();
+        connection.pragma_update(None, "user_version", 99).unwrap();
+        drop(connection);
+        let problem = folder.system().err().unwrap();
+        assert!(problem.contains("newer version of the server"), "{problem}");
+        let name = folder.create_snapshot().unwrap();
+        let problem = folder.prepare_restore(&name, &[first()]).err().unwrap();
+        assert!(problem.contains("newer version of the server"), "{problem}");
     }
 }

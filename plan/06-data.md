@@ -176,7 +176,16 @@ Each ends with something that runs:
    - In the VM, a snapshot of 367 MB takes 0.34 s. Meanwhile writes were 16% slower, and the slowest took 124 ms.
    - Tried by hand with a full disk: writes fail, reads go on, and writes work again once there is space.
    - A test kills a restore at 16 moments. Each time, either the old data or the new is there.
-6. **Settings and feature gates.** Snapshots must then copy `system.db` as of the same moment.
+6. **Settings and feature gates.** *Built 2026-12-16. Tested on macOS and Linux arm64.*
+   - `my-app settings` lists them with their defaults. `settings set <name> <value>` and `settings reset <name>` change them, and features are `on` or `off`. A running server uses the change within about half a second, for calls that start after that.
+   - `script-server settings` does the same for the data of `dev`.
+   - A setting and a feature cannot have the same name. One value can have at most 16 KB, since all of them go to the worker with each call.
+   - A value of a setting that this version does not know is kept, in case an older or newer version is started again. `my-app check` lists those that it knows but would not use.
+   - Tests change them with `app.set({ closed: true })`, until the end of that test.
+   - Settings are not for secrets, and front ends get them only through endpoints.
+   - `system.db` is made when something is first changed. An app that declares settings needs `DATA_DIR` even without migrations.
+   - Snapshots and restores cover both databases. A restore that is interrupted after it has begun to put files in place is finished at the next start, so the two always belong together. The test that kills a restore checks this.
+   - `dev --reset` also deletes settings.
 
 ## Done when
 

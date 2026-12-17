@@ -1,4 +1,4 @@
-import { defineApp } from "script-server";
+import { defineApp, schema } from "script-server";
 
 export default defineApp({
   name: "orders",
@@ -6,5 +6,11 @@ export default defineApp({
   scopes: {
     "orders:read": { access: "read", description: "See products and prices" },
     "orders:write": { access: "write", description: "Place orders for you" },
+  },
+  settings: {
+    mostPerOrder: schema.int().min(1).max(100).default(100).describe("How many of a product one order can have"),
+  },
+  features: {
+    closed: "Take no new orders, such as during a stocktaking",
   },
 });

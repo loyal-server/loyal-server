@@ -384,6 +384,42 @@ fn environment_values_can_change() {
 }
 
 #[test]
+fn settings_change_without_a_new_build() {
+    let dev = Dev::start(&[
+        (
+            "app.config.ts",
+            "import { schema } from 'script-server';
+             export default { name: 'a', version: '1', settings: { text: schema.string().default('one') }, features: { gate: 'Opens it' } }",
+        ),
+        (
+            "endpoints/a.ts",
+            "export default { name: 'a', path: '/a', access: 'public', output: { type: 'string' }, handler: ({ settings, features }) => settings.text + features.gate }",
+        ),
+    ]);
+    dev.expect("started: ready in");
+    assert_eq!(dev.call(), "onefalse");
+    let settings = |arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_script-server"));
+        command.arg("settings").args(arguments).arg("--project");
+        let output = command.arg(dev.project.path()).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(settings(&["set", "text", "two"]), "text is now \"two\"\n");
+    settings(&["set", "gate", "on"]);
+    let start = Instant::now();
+    while dev.call() != "twotrue" {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let text = settings(&[]);
+    assert!(
+        text.contains("text = \"two\"  (default: \"one\")"),
+        "{text}"
+    );
+}
+
+#[test]
 fn type_errors_do_not_hold_up_the_app() {
     let dev = Dev::start(&[
         (

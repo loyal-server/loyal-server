@@ -53,6 +53,14 @@ enum Command {
         #[arg(default_value = ".")]
         project: PathBuf,
     },
+    /// Show the settings and features of the app that `dev` runs, or change them
+    Settings {
+        /// The project's folder
+        #[arg(long, default_value = ".", global = true)]
+        project: PathBuf,
+        #[command(subcommand)]
+        change: Option<Change>,
+    },
     /// Look for mistakes: types, config, endpoints and packages
     Check {
         /// The project's folder
@@ -78,6 +86,20 @@ enum Command {
         #[arg(long)]
         target: Vec<Target>,
     },
+}
+
+#[derive(Subcommand)]
+enum Change {
+    /// Give a setting another value, or turn a feature on or off
+    Set {
+        name: String,
+        /// Text without quotes, a number, true or false, or JSON. For features, on
+        /// or off
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Go back to the default
+    Reset { name: String },
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -109,6 +131,15 @@ async fn run(command: Command) -> Result<ExitCode> {
         } => dev::run(&project, port, reset).await?,
         Command::Migration { title, project } => {
             println!("{}", project::add_migration(&project, &title)?.display());
+        }
+        Command::Settings { project, change } => {
+            let files = app_build::server(&project, Mode::Development).await?;
+            let change = match &change {
+                None => vec![],
+                Some(Change::Set { name, value }) => vec!["set", name, value],
+                Some(Change::Reset { name }) => vec!["reset", name],
+            };
+            return runtime::settings(&files, &project.join(dev::DATA), &change);
         }
         Command::Check { project, json } => {
             let Checked { app, declared, .. } = check(&project).await?;

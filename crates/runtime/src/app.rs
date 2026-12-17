@@ -14,7 +14,7 @@ use crate::pool::Terms;
 use crate::schema::Schema;
 use crate::text::printable;
 use crate::wire::Requests;
-use crate::{DATA_DIR, Result, query};
+use crate::{DATA_DIR, Result, SNAPSHOTS, query};
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
 /// Paths that the server answers itself.
@@ -32,6 +32,11 @@ pub struct App {
     /// Values from the environment, by name.
     pub env: BTreeMap<String, Variable>,
     pub browser: Browser,
+    /// An object, in which every field has a default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Schema>,
+    /// Descriptions, by name. All of them are off at first.
+    pub features: BTreeMap<String, String>,
     pub endpoints: Vec<Endpoint>,
     /// What may be wrong, but is allowed.
     pub warnings: Vec<String>,
@@ -250,6 +255,7 @@ const OWN_ENV: &[&str] = &[
     DATA_DIR,
     "ENVIRONMENT_NAME",
     "PUBLIC_URL",
+    SNAPSHOTS,
     "TRUSTED_PROXIES",
 ];
 
@@ -261,6 +267,15 @@ fn is_sentence(text: &str) -> bool {
 fn is_code(text: &str) -> bool {
     let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
     let starts_well = text.starts_with(|c: char| c.is_ascii_lowercase());
+    starts_well && text.len() <= 64 && text.chars().all(allowed)
+}
+
+const SETTING_RULE: &str = "the name must be letters, digits and \"_\", such as \"newCheckout\"";
+
+/// Of a setting or a feature. Handlers can then write it after a dot.
+fn is_setting(text: &str) -> bool {
+    let starts_well = text.starts_with(|c: char| c.is_ascii_alphabetic());
+    let allowed = |c: char| c.is_ascii_alphanumeric() || c == '_';
     starts_well && text.len() <= 64 && text.chars().all(allowed)
 }
 
@@ -360,6 +375,55 @@ impl Problems {
             }
         }
         env
+    }
+
+    fn settings(&mut self, file: &str, value: Option<&Value>) -> Option<Schema> {
+        let rule = "made with \"schema\" from script-server";
+        let declared: BTreeMap<String, Value> = self.map(file, "settings", value, rule);
+        let mut settings = Vec::new();
+        for (name, json) in &declared {
+            let place = format!("settings.{name}");
+            if !is_setting(name) {
+                self.add(file, format!("{place}: {SETTING_RULE}"));
+            }
+            match Schema::parse(&place, json) {
+                // Without one, the app would not work until somebody sets it.
+                Ok(schema) if schema.default().is_none() => {
+                    self.add(
+                        file,
+                        format!("{place}: needs a default, such as schema.string().default(\"\")"),
+                    );
+                }
+                Ok(schema) => settings.push((name.as_str(), schema)),
+                Err(problem) => self.add(file, problem),
+            }
+        }
+        let fields = settings.iter().map(|(name, schema)| (*name, schema));
+        (!settings.is_empty()).then(|| Schema::object(fields))
+    }
+
+    fn features(
+        &mut self,
+        file: &str,
+        value: Option<&Value>,
+        settings: Option<&Schema>,
+    ) -> BTreeMap<String, String> {
+        let rule = "a description, such as \"Use the new checkout page\"";
+        let features: BTreeMap<_, String> = self.map(file, "features", value, rule);
+        for (name, description) in &features {
+            let mut add = |problem: &str| self.add(file, format!("features.{name}: {problem}"));
+            if !is_setting(name) {
+                add(SETTING_RULE);
+            }
+            if !is_sentence(description) {
+                add("the description must be 1 to 500 characters");
+            }
+            // The same command changes both.
+            if settings.is_some_and(|settings| settings.field(name).is_some()) {
+                add("there is also a setting with this name");
+            }
+        }
+        features
     }
 
     fn browser(&mut self, file: &str, value: Option<&Value>) -> Browser {
@@ -547,7 +611,15 @@ impl App {
         for field in fields.keys() {
             if !matches!(
                 field.as_str(),
-                "name" | "version" | "client" | "scopes" | "fetch" | "env" | "browser"
+                "name"
+                    | "version"
+                    | "client"
+                    | "scopes"
+                    | "fetch"
+                    | "env"
+                    | "browser"
+                    | "settings"
+                    | "features"
             ) {
                 problems.add(config, format!("\"{field}\" is not supported yet"));
             }
@@ -564,6 +636,8 @@ impl App {
         let fetch = problems.fetch(config, fields.get("fetch"));
         let env = problems.env(config, fields.get("env"));
         let browser = problems.browser(config, fields.get("browser"));
+        let settings = problems.settings(config, fields.get("settings"));
+        let features = problems.features(config, fields.get("features"), settings.as_ref());
 
         let (mut endpoints, mut warnings) = (Vec::new(), Vec::new());
         let (mut names, mut routes) = (HashMap::new(), HashMap::new());
@@ -682,6 +756,8 @@ impl App {
                 fetch,
                 env,
                 browser,
+                settings,
+                features,
                 endpoints,
                 warnings,
             })
@@ -1025,5 +1101,65 @@ mod tests {
             error.contains("\"POST /api/a\" is also used in endpoints/a.ts"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn settings_need_defaults_and_names_of_their_own() {
+        let config = |settings: Value, features: Value| {
+            let config =
+                json!({ "name": "a", "version": "1", "settings": settings, "features": features });
+            App::parse(&json!({ "config": config, "endpoints": [] }).to_string())
+        };
+        let text = json!({ "type": "string", "default": "" });
+        let app = config(json!({ "banner": text }), json!({ "new_one": "Does it" })).unwrap();
+        assert!(app.settings.unwrap().field("banner").is_some());
+        assert_eq!(app.features["new_one"], "Does it");
+        assert!(config(json!({}), json!({})).unwrap().settings.is_none());
+        for (settings, features, expected) in [
+            (json!([]), json!({}), "\"settings\" must be an object"),
+            (
+                json!({ "a": { "type": "string" } }),
+                json!({}),
+                "settings.a: needs a default",
+            ),
+            (
+                json!({ "a": 1 }),
+                json!({}),
+                "settings.a: must be made with",
+            ),
+            (
+                json!({ "a-b": text }),
+                json!({}),
+                "settings.a-b: the name must be",
+            ),
+            (
+                json!({ "__proto__": text }),
+                json!({}),
+                "settings.__proto__: the name must be",
+            ),
+            (
+                json!({}),
+                json!({ "a": true }),
+                "features.a: must be a description",
+            ),
+            (
+                json!({}),
+                json!({ "a": "" }),
+                "features.a: the description must be",
+            ),
+            (
+                json!({}),
+                json!({ "1a": "b" }),
+                "features.1a: the name must be",
+            ),
+            (
+                json!({ "a": text }),
+                json!({ "a": "b" }),
+                "features.a: there is also a setting",
+            ),
+        ] {
+            let problem = config(settings, features).unwrap_err();
+            assert!(problem.contains(expected), "{problem}");
+        }
     }
 }

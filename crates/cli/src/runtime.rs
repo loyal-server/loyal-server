@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use app_build::Files;
@@ -93,6 +93,22 @@ pub fn attach(bundle: Vec<u8>, target: Target) -> Result<Vec<u8>> {
     let mut program = Vec::new();
     app_executable::attach(runtime, bundle, target, &mut program).map_err(problem)?;
     Ok(program)
+}
+
+/// Has the runtime show or change settings in `data`.
+pub fn settings(files: &Files, data: &Path, change: &[&str]) -> Result<ExitCode> {
+    let mut bundle = tempfile::NamedTempFile::new()?;
+    bundle.write_all(&app_bundle::pack(files)?)?;
+    let status = Command::new(path(PRODUCTION, None)?)
+        .args(["settings", "--bundle"])
+        .arg(bundle.path())
+        .args(change)
+        .env("DATA_DIR", data)
+        .status()?;
+    Ok(match status.success() {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    })
 }
 
 /// Loads the app, which checks its config and endpoints. Also returns everything

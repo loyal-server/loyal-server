@@ -19,6 +19,7 @@ use crate::env::Env;
 use crate::load::{last_words, pair, spawn};
 use crate::log::log;
 use crate::queue::{Permit, Queue};
+use crate::settings::Values;
 use crate::wire::{Call, Connection, FromWorker, Reply, Requests, ToWorker};
 
 /// How long past its time limit a call may take before its worker is killed.
@@ -106,6 +107,7 @@ pub struct Rules {
     /// Only used by calls that may ask for something.
     pub answer: Option<Answer>,
     pub env: Env,
+    pub values: Values,
 }
 
 /// What one call may use.
@@ -312,7 +314,7 @@ impl Pool {
             memory: terms.memory,
             reuse: terms.reuse,
             requests: terms.requests,
-            env: self.rules.env.json.clone(),
+            values: self.rules.values.get(),
         };
         let job = Job {
             call,
@@ -536,7 +538,7 @@ mod tests {
             memory: 64 << 20,
             reuse: false,
             requests: Requests::default(),
-            env: Box::default(),
+            values: Box::default(),
         };
         let job = Job {
             call,
@@ -631,7 +633,7 @@ mod tests {
                 memory: 64 << 20,
                 reuse: false,
                 requests: Requests::default(),
-                env: Box::default(),
+                values: Box::default(),
             };
             let permit = None;
             let job = Job {
