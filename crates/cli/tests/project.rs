@@ -870,7 +870,7 @@ fn users_have_types_and_tests_can_be_anyone() {
     let folder = shop();
     let project = folder.path().join("shop");
     let config = "import { defineApp } from 'script-server';
-export default defineApp({ name: 'shop', version: '1', roles: ['customer', 'staff'] });";
+export default defineApp({ name: 'shop', version: '1', roles: ['customer', 'staff'], signIn: { signUp: 'invited', password: true } });";
     save(&project, "app.config.ts", config);
     let endpoint = |name: &str, access: &str, body: &str| {
         let text = format!(

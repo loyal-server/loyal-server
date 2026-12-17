@@ -21,6 +21,20 @@ declare module "script-server" {
      * new ones get the first. Without this, the app has no users.
      */
     roles?: Roles;
+    /**
+     * How people get and use accounts. Needed with `roles`. The server has the pages
+     * for it, such as /auth/sign-in and /auth/account. The file auth.css in the
+     * project's folder changes how they look.
+     */
+    signIn?: {
+      /**
+       * "open" lets everyone with an email address make an account, which needs a mail
+       * server in production. With "invited", whoever runs the app invites them.
+       */
+      signUp: "open" | "invited";
+      /** With an email address and a password. */
+      password: true;
+    };
     /** What users can allow agents to do, by a name such as "orders:read". */
     scopes?: Record<`${string}:${string}`, Scope>;
     /** What endpoints can reach with `fetch`. Nothing if left out. */

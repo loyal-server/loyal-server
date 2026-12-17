@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use app_bundle::Bundle;
+use app_bundle::{AUTH_STYLE, Bundle};
 use app_data::{Folder, Migration};
 use axum::body::Body;
 use axum::extract::Request;
@@ -28,10 +28,11 @@ use crate::database::{self, Queries};
 use crate::env::Env;
 use crate::fetch::{Fetcher, Outside};
 use crate::log::log;
+use crate::mail::Mail;
 use crate::pool::{Answer, Options, QUEUE_TIME, Rules};
 use crate::program::{Failure, Passed, Program};
 use crate::queue::Gate;
-use crate::rate::Rates;
+use crate::rate::{Rates, network};
 use crate::room::Room;
 use crate::schema::{Invalid, Schema};
 use crate::settings::{Declared, Settings};
@@ -45,6 +46,7 @@ const CALL: &str = "/_app/call/";
 /// Whether this process answers, and whether it can run endpoints.
 const HEALTH: &str = "/_app/health";
 const READY: &str = "/_app/ready";
+const MINUTE: Duration = Duration::from_secs(60);
 const BODY_TIME: Duration = Duration::from_secs(10);
 /// Bytes of input that all calls together can hold.
 const MAX_BODIES: usize = 256 * 1024 * 1024;
@@ -67,7 +69,7 @@ pub struct Endpoints {
     rates: Rates,
     /// When the log last said that clients of an endpoint went over its limit.
     warned: Vec<Mutex<Option<Instant>>>,
-    bodies: Arc<Semaphore>,
+    pub(crate) bodies: Arc<Semaphore>,
     queries: Arc<Queries>,
     settings: Arc<Settings>,
     pub(crate) auth: Auth,
@@ -83,17 +85,23 @@ impl Endpoints {
         outside: Outside,
         env: &HashMap<String, String>,
         data: Option<&Folder>,
+        mail: Mail,
     ) -> Result<Self> {
         let migrations = crate::migrations(bundle)?;
+        let style = bundle.get(AUTH_STYLE).map_err(|error| error.to_string())?;
+        let style = String::from_utf8_lossy(&style.unwrap_or_default()).into_owned();
         let (mut own_queries, mut own_settings, mut own_auth) = (None, None, None);
         let rules = |app: &App| {
             let env = Env::read(&app.env, env, |name| std::env::var_os(name))?;
+            if let Some(problem) = mail.check(app)? {
+                log!("{problem}");
+            }
             migrate(data, &migrations, &app.version)?;
             let declared = Declared::of(app);
             if let Some(data) = data.filter(|_| !declared.is_empty() || !app.roles.is_empty()) {
                 data.claim()?;
             }
-            own_auth = Some(Auth::start(&app.roles, data)?);
+            own_auth = Some(Auth::start(app, &style, data, mail)?);
             let settings = Settings::start(declared, &env.json, data)?;
             let values = settings.values().clone();
             own_settings = Some(settings);
@@ -353,7 +361,8 @@ fn refuse(address: &Address, foreign: Foreign) -> Response<Body> {
 async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Response<Body> {
     let path = request.uri().path();
     if path.starts_with("/auth/") {
-        return server.auth_page(&request.into_parts().0).await;
+        let (request, body) = request.into_parts();
+        return server.auth_page(&request, body, client).await;
     }
     if let Some(name) = path.strip_prefix(CALL) {
         let endpoints = &server.endpoints;
@@ -407,7 +416,7 @@ pub fn wrong_method(allowed: &str) -> Response<Body> {
     response
 }
 
-fn busy() -> Response<Body> {
+pub fn busy() -> Response<Body> {
     let message = "The server is busy. Try again soon";
     let mut response = error(StatusCode::SERVICE_UNAVAILABLE, "busy", message);
     let retry = HeaderValue::from_static("1");
@@ -429,12 +438,28 @@ async fn body(
     room: &mut Room,
 ) -> std::result::Result<Vec<u8>, Response<Body>> {
     let is_json = is_json(request.headers());
+    let body = read(request.into_body(), most_kb, room).await?;
+    // Other sites can make a browser send a form or plain text here without
+    // asking, but not this type.
+    if !is_json && (way == Way::Name || !body.is_empty()) {
+        let status = StatusCode::UNSUPPORTED_MEDIA_TYPE;
+        let message = "Send JSON, with the content type application/json";
+        return Err(error(status, "not_json", message));
+    }
+    Ok(body)
+}
+
+/// Not all bodies come to an end, or soon.
+pub async fn read(
+    mut rest: Body,
+    most_kb: usize,
+    room: &mut Room,
+) -> std::result::Result<Vec<u8>, Response<Body>> {
     let too_large = || {
         let message = format!("The request is larger than {most_kb} kB");
         error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", &message)
     };
     let most = most_kb * 1024;
-    let mut rest = request.into_body();
     if rest.size_hint().lower() > most as u64 {
         return Err(too_large());
     }
@@ -466,21 +491,11 @@ async fn body(
         }
         Ok(body)
     };
-    let body = match tokio::time::timeout(BODY_TIME, reading).await {
-        Ok(body) => body?,
-        Err(_) => {
-            let message = "The request took too long to arrive";
-            return Err(error(StatusCode::REQUEST_TIMEOUT, "too_slow", message));
-        }
-    };
-    // Other sites can make a browser send a form or plain text here without
-    // asking, but not this type.
-    if !is_json && (way == Way::Name || !body.is_empty()) {
-        let status = StatusCode::UNSUPPORTED_MEDIA_TYPE;
-        let message = "Send JSON, with the content type application/json";
-        return Err(error(status, "not_json", message));
-    }
-    Ok(body)
+    let body = tokio::time::timeout(BODY_TIME, reading).await;
+    body.unwrap_or_else(|_| {
+        let message = "The request took too long to arrive";
+        Err(error(StatusCode::REQUEST_TIMEOUT, "too_slow", message))
+    })
 }
 
 /// What the handler gets. Only data that the schema allows reaches a worker.
@@ -548,9 +563,10 @@ fn output(schema: Option<&Schema>, output: &str) -> std::result::Result<String, 
 fn too_many(endpoints: &Endpoints, index: usize, client: IpAddr) -> Option<Response<Body>> {
     let endpoint = &endpoints.app.endpoints[index];
     let most = endpoint.limits.per_minute;
-    let wait = endpoints.rates.count(client, index, most).err()?;
+    let key = (network(client), index);
+    let wait = endpoints.rates.count(key, most, MINUTE).err()?;
     let mut warned = endpoints.warned[index].lock().expect("nothing panics");
-    if warned.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
+    if warned.is_none_or(|at| at.elapsed() > MINUTE) {
         *warned = Some(Instant::now());
         let name = &endpoint.name;
         log!("{name} refused a client that called more than {most} times a minute");

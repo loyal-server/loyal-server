@@ -13,8 +13,8 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_TYPE, COOKIE, HOST, HeaderMap, HeaderValue, ORIGIN};
 use runtime::{
-    Address, Answer, Caller, DatabaseQuestion, Detail, Endpoints, Failure, Given, Options, Program,
-    Proxies, QUEUE_TIME, Queries, Requests, Result, Rules, Server, Settings, Terms,
+    Address, Answer, Caller, DatabaseQuestion, Detail, Endpoints, Failure, Given, Mail, Options,
+    Program, Proxies, QUEUE_TIME, Queries, Requests, Result, Rules, Server, Settings, Terms,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
@@ -54,7 +54,12 @@ pub async fn run(
     let first = fresh.copy()?;
     let mut _current;
     let (options, outside) = (Options::small(), fetches.outside());
-    let endpoints = Endpoints::start(&app, &options, outside, env, Some(&first.data)).await?;
+    // Nobody reads them.
+    let mail = Mail {
+        post: Some(Arc::new(|_| Box::pin(async { Ok(()) }))),
+        is_needed: false,
+    };
+    let endpoints = Endpoints::start(&app, &options, outside, env, Some(&first.data), mail).await?;
     let queries = endpoints.queries().clone();
     let settings = endpoints.settings().clone();
     // The app's own bundle holds no front end.

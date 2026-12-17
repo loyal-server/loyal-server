@@ -20,7 +20,7 @@ use std::sync::Arc;
 use app_bundle::Bundle;
 use app_data::Folder;
 use fresh::Fresh;
-use runtime::{Address, Endpoints, Options, Outside, Proxies, Result, Server};
+use runtime::{Address, Endpoints, Letter, Mail, Options, Outside, Proxies, Result, Server};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
@@ -181,6 +181,20 @@ fn open(file: &Path) -> Result<Bundle> {
     Bundle::open(bytes).map_err(|error| error.to_string())
 }
 
+/// Letters go to the terminal, whoever they are for.
+fn mail() -> Mail {
+    let print = |letter: Letter| {
+        let Letter { to, subject, text } = letter;
+        let text = text.trim_end().replace('\n', "\n    ");
+        eprintln!("an email to {to}: {subject}\n    {text}");
+        Box::pin(async { Ok(()) }) as _
+    };
+    Mail {
+        post: Some(Arc::new(print)),
+        is_needed: false,
+    }
+}
+
 /// `last_seed` identifies the content of `seed.ts` that was there before.
 async fn load(
     file: &Path,
@@ -201,7 +215,14 @@ async fn load(
             "seed.ts only fills new databases. To start over with one: script-server dev --reset"
         );
     }
-    let endpoints =
-        Endpoints::start(&bundle, &options, Outside::network(), env, Some(data)).await?;
+    let endpoints = Endpoints::start(
+        &bundle,
+        &options,
+        Outside::network(),
+        env,
+        Some(data),
+        mail(),
+    )
+    .await?;
     Ok((bundle.id().into(), endpoints))
 }

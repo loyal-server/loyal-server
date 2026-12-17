@@ -19,6 +19,7 @@ path = "src/main.rs"
 app-bundle.workspace = true
 app-data.workspace = true
 app-executable.workspace = true
+argon2 = "0.6"
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.22"
@@ -27,6 +28,7 @@ engine.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+lettre = { version = "0.11", default-features = false, features = ["aws-lc-rs", "builder", "smtp-transport", "tokio1", "tokio1-rustls", "webpki-roots"] }
 lol_html = "3"
 mime_guess = { version = "2", default-features = false }
 oxc_sourcemap = "11"

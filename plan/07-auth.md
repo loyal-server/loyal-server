@@ -78,11 +78,13 @@ Code in the server never passes on only a user. It passes on the user together w
 
 - `SMTP_URL` and `MAIL_FROM` set up email. An app with open sign-up does not start without them, except in `dev`, where mail is printed to the terminal.
 - An app with `signUp: "invited"` works without email: `my-app users invite` prints the link, and the operator passes it on.
-- Links work once, for 1 hour, and invitations for 7 days. Opening one only shows a page with a button, because mail filters open links too.
+- Links work once, for 1 hour, and invitations for 7 days. Opening one only shows a form, because mail filters open links too.
 - Signing up with an address that has an account gives the same answer as any other. The email then says that there is an account.
 - A password has at least 12 characters, with no rules about which ones. Common ones, and those that contain the address or the app's name, are refused. NIST asks for 15 if there is no second factor, which we think would lead to more forgotten passwords.
 - Hashing runs on its own threads, at most one for every two processors, so that a flood of sign-ins cannot stop the app.
-- After 5 wrong passwords in 15 minutes, that client has to wait for that account. After 100 in an hour from all clients, passwords stop working for that account for an hour. The owner can still use a link by email, so nobody can lock them out.
+- After 5 wrong passwords in 15 minutes, that client has to wait for that account, and gets one more try every 3 minutes. One client has 100 an hour for all accounts together.
+- After 100 an hour from all clients, passwords mostly stop working for that account while the guessing goes on. The owner can still use a link by email, so nobody can lock them out. Without email, they need a link from the operator.
+- These counts are in memory, and start again with the server.
 
 ### API tokens
 
@@ -147,12 +149,20 @@ $ my-app users delete sam@a.example
 Each ends with something that runs:
 
 1. **Users, roles and sessions.** `access`, `user`, `my-app users` with links to sign in, users in `dev`, and `app.as` in tests. *Built 2026-12-16. Tested on macOS and Linux arm64.*
-   - `my-app users invite` prints a link for 7 days, and `users link` one for 1 hour. Until step 2 adds passwords, these are the only ways in.
+   - `my-app users invite` prints a link for 7 days, and `users link` one for 1 hour. Until step 2 adds passwords, these were the only ways in.
    - `check` and `dev` show who may call each endpoint.
    - A user whose role this version of the app does not have gets no rights, and counts as a visitor for public endpoints. `my-app users` points them out.
    - A new format of `system.db` is made at startup, after a snapshot. `my-app check` announces it. Commands of the new version refuse to work with users before that.
    - The use of a session is noted at most once an hour, since every write costs something.
-2. **Email and passwords**, with sign-up, reset, limits, and the sign-in and account pages.
+2. **Email and passwords**, with sign-up, reset, limits, and the sign-in and account pages. *Built 2026-12-16. Tested on macOS and Linux arm64, with a small mail server of our own. Not tried with a real mail provider.*
+   - An app with `roles` must also have `signIn`. `password: true` is its only way to sign in so far.
+   - The same link and page serve for signing up, invitations and forgotten passwords. Using one ends all other links and sessions of that user. `my-app users link` prints one too.
+   - Asking for a link never ends another, or strangers could cancel invitations. Each address gets at most 3 an hour, and each client can ask for 10.
+   - `smtps://` uses TLS from the start. `smtp://` must switch to it, except on the same computer. There is no way to turn encryption off, so a mail relay without it on another machine cannot be used.
+   - `my-app check` connects to the mail server and signs in, but sends nothing.
+   - Letters wait only in memory, with 3 tries in about half a minute. Those on their way when the server stops are lost, and people have to ask again.
+   - `auth.css` in the project's folder changes how the server's pages look, such as `:root { --accent: #0f766e; }`. It becomes part of each page, and can have 100 kB.
+   - The list of common passwords is a short one of our own, made of words, names, years and rows of keys. A check against lists of stolen passwords would need a large file or another service.
 3. **Feature gates** by role or share of users.
 4. **API tokens** with scopes.
 5. **Other providers.**

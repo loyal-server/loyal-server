@@ -98,7 +98,8 @@ impl Server {
             .unwrap();
         let link = String::from_utf8(invited.stdout).unwrap();
         let link = link.trim().strip_prefix("http://localhost:3000").unwrap();
-        let answer = server.post(link, "");
+        let password = "new=kettle-lamp-orbit&again=kettle-lamp-orbit";
+        let answer = server.send(link, "x-www-form-urlencoded", password);
         let cookie = answer.split("set-cookie: ").nth(1).expect("a cookie");
         server.cookie = cookie.split(';').next().unwrap().into();
         server
@@ -109,12 +110,16 @@ impl Server {
     }
 
     fn post(&self, path: &str, body: &str) -> String {
+        self.send(path, "json", body)
+    }
+
+    fn send(&self, path: &str, kind: &str, body: &str) -> String {
         let mut stream = TcpStream::connect(&self.address).unwrap();
         write!(
             stream,
             "POST {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\
              origin: http://localhost\r\ncookie: {}\r\n\
-             content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+             content-type: application/{kind}\r\ncontent-length: {}\r\n\r\n{body}",
             self.cookie,
             body.len()
         )

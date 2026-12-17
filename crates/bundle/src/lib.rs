@@ -27,6 +27,8 @@ pub const ABOUT: &str = "app.json";
 pub const SERVER: &str = "server/app.js";
 /// Its source map.
 pub const SERVER_MAP: &str = "server/app.js.map";
+/// CSS for the server's own pages, such as the one for signing in.
+pub const AUTH_STYLE: &str = "server/auth.css";
 /// SQL files that change the app's database when the server starts.
 pub const MIGRATIONS: &str = "migrations/";
 /// Files under this are public: `client/a/b.png` is served at `/a/b.png`.

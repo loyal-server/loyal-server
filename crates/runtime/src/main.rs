@@ -13,8 +13,8 @@ use app_bundle::{ABOUT, About, Bundle};
 use app_data::{Folder, Status};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use runtime::{
-    Address, App, DATA_DIR, Declared, Endpoints, Options, Outside, PUBLIC_URL, Proxies, Result,
-    SNAPSHOTS, Server, TRUSTED_PROXIES,
+    Address, App, DATA_DIR, Declared, Endpoints, MAIL_FROM, Mail, Options, Outside, PUBLIC_URL,
+    Proxies, Result, SMTP_URL, SNAPSHOTS, Server, Smtp, TRUSTED_PROXIES,
 };
 
 /// Lets the CLI read our version and system from the file.
@@ -226,6 +226,7 @@ struct Environment {
     public: Address,
     proxies: Proxies,
     data: Option<Folder>,
+    mail: Option<Smtp>,
 }
 
 impl Environment {
@@ -245,7 +246,16 @@ impl Environment {
             public: Address::parse(value(PUBLIC_URL)?.as_deref())?,
             proxies: Proxies::parse(value(TRUSTED_PROXIES)?.as_deref())?,
             data,
+            mail: Smtp::parse(value(SMTP_URL)?.as_deref(), value(MAIL_FROM)?.as_deref())?,
         })
+    }
+
+    /// An app that others use must do what it says.
+    fn mail(&self) -> Mail {
+        Mail {
+            post: self.mail.clone().map(Smtp::post),
+            is_needed: self.public != Address::Local,
+        }
     }
 }
 
@@ -333,10 +343,15 @@ async fn check(bundle: Bundle) -> Result<()> {
         Err(_) => None,
     };
     let data = check_data(data, &bundle, &app);
+    let mail = match &environment {
+        Ok(environment) => check_mail(environment, &app).await,
+        Err(_) => Ok(None),
+    };
     let environment = environment.and_then(|_| app.check_environment(&HashMap::new()));
     let results = [
         environment.map(|()| Some("environment values".to_string())),
         data,
+        mail,
     ];
     println!("{} {}", app.name, app.version);
     let mut is_ready = true;
@@ -353,6 +368,16 @@ async fn check(bundle: Bundle) -> Result<()> {
     match is_ready {
         true => Ok(()),
         false => Err("\nthe app would not start".into()),
+    }
+}
+
+async fn check_mail(environment: &Environment, app: &App) -> Result<Option<String>> {
+    if app.roles.is_empty() {
+        return Ok(None);
+    }
+    match &environment.mail {
+        Some(smtp) => smtp.test().await.map(|()| Some("mail server".into())),
+        None => environment.mail().check(app),
     }
 }
 
@@ -398,11 +423,14 @@ fn check_data(data: Option<&Folder>, bundle: &Bundle, app: &App) -> Result<Optio
 }
 
 async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<()> {
+    let environment = Environment::read()?;
+    let mail = environment.mail();
     let Environment {
         public,
         proxies,
         data,
-    } = Environment::read()?;
+        ..
+    } = environment;
     let data = data.map(Arc::new);
     // Before anything in the database changes, since this fails often.
     let socket = runtime::reserve(address)?;
@@ -412,6 +440,7 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         Outside::network(),
         &HashMap::new(),
         data.as_deref(),
+        mail,
     )
     .await?;
     let title = format!("{} {}", endpoints.app().name, endpoints.app().version);

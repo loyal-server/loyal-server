@@ -25,3 +25,10 @@ unsafe_code = "deny"
 debug = false
 # Must happen before an app is attached: on Linux, stripping would remove it.
 strip = true
+
+# Made to be slow, and many times slower without this.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

@@ -424,7 +424,7 @@ fn signing_in_takes_one_click() {
     let dev = Dev::start(&[
         (
             "app.config.ts",
-            "export default { name: 'a', version: '1', roles: ['customer', 'staff'] }",
+            "export default { name: 'a', version: '1', roles: ['customer', 'staff'], signIn: { signUp: 'open', password: true } }",
         ),
         (
             "endpoints/a.ts",
@@ -454,6 +454,38 @@ fn signing_in_takes_one_click() {
     reader.read_to_string(&mut answer).unwrap();
     assert!(answer.ends_with("\"dev-staff\""), "{answer}");
     assert!(dev.send("POST /auth/sign-in?role=boss").contains("400"));
+
+    // The form of finished apps works too, with letters in the terminal.
+    assert!(page.contains("name=\"password\""), "{page}");
+    assert!(page.contains("name=\"next\" value=\"/b?c=1\""), "{page}");
+    let form = |path: &str, body: &str| {
+        let headers = format!(
+            "localhost:{}\r\norigin: {origin}\r\nconnection: close\r\ncontent-type: application/x-www-form-urlencoded\r\ncontent-length: {}\r\n\r\n{body}",
+            dev.port,
+            body.len()
+        );
+        let mut answer = String::new();
+        let mut reader = dev.connect(&format!("POST {path}"), &headers);
+        reader.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    assert!(form("/auth/email", "email=sam@a.example").contains("Look at your email"));
+    dev.expect("an email to sam@a.example: Create your account for a");
+    dev.expect(&format!("http://localhost:{}/auth/link/", dev.port));
+    let start = Instant::now();
+    let secret = loop {
+        let output = dev.output.lock().unwrap().clone();
+        if let Some((secret, _)) = output.split_once('\n') {
+            break secret.to_string();
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let new = "new=kettle-lamp-orbit&again=kettle-lamp-orbit";
+    let answer = form(&format!("/auth/link/{secret}"), new);
+    assert!(answer.contains("set-cookie: session-a="), "{answer}");
+    let right = "email=sam@a.example&password=kettle-lamp-orbit&next=/b";
+    assert!(form("/auth/sign-in", right).contains("location: /b\r\n"));
     let mut answer = String::new();
     let other = "localhost\r\norigin: https://evil.example";
     let mut reader = dev.connect("POST /auth/sign-in?role=staff", other);

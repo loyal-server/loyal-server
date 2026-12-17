@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2236,6 +2237,28 @@ fn settings_change_while_the_app_runs() {
     assert_eq!(text(&server, "gettrue"), last);
 }
 
+/// Of a form on one of the server's own pages.
+const FORM: &str = "host: a.example\r\norigin: https://a.example\r\nuser-agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0\r\ncontent-type: application/x-www-form-urlencoded\r\n";
+
+/// Adds no host of its own.
+fn raw(server: &Server, request: &str, headers: &str, body: &str) -> Answer {
+    let mut stream = TcpStream::connect(&server.address).unwrap();
+    let length = body.len();
+    write!(
+        stream,
+        "{request} HTTP/1.1\r\nconnection: close\r\ncontent-length: {length}\r\n{headers}\r\n{body}"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").expect("an answer");
+    Answer {
+        status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+        head: head.into(),
+        body: body.into(),
+    }
+}
+
 /// Runs `users` with these arguments.
 fn users(files: &Files, data: &Path, arguments: &[&str]) -> (bool, String) {
     let output = Command::new(RUNTIME)
@@ -2266,7 +2289,7 @@ fn only_the_right_users_get_in() {
             endpoint("read", "access: 'user', method: 'GET'"),
         ];
         module(&format!(
-            "export default {{ config: {{ name: 'test', version: '1', roles: {roles} }}, endpoints: [{}] }};",
+            "export default {{ config: {{ name: 'test', version: '1', roles: {roles}, signIn: {{ signUp: 'invited', password: true }} }}, endpoints: [{}] }};",
             endpoints.concat()
         ))
     };
@@ -2286,22 +2309,10 @@ fn only_the_right_users_get_in() {
     };
     let server = start(&files);
     let site = "host: a.example\r\norigin: https://a.example\r\ncontent-type: application/json\r\n";
-    // Without our own `host`, there would be two.
-    let send = |server: &Server, request: &str, headers: &str| {
-        let mut stream = TcpStream::connect(&server.address).unwrap();
-        write!(
-            stream,
-            "{request} HTTP/1.1\r\nconnection: close\r\ncontent-length: 0\r\n{headers}\r\n"
-        )
-        .unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        let (head, body) = answer.split_once("\r\n\r\n").expect("an answer");
-        Answer {
-            status: head.split(' ').nth(1).unwrap().parse().unwrap(),
-            head: head.into(),
-            body: body.into(),
-        }
+    let send = |server: &Server, request: &str, headers: &str| raw(server, request, headers, "");
+    let choose = |server: &Server, link: &str| {
+        let password = "new=kettle-lamp-orbit&again=kettle-lamp-orbit";
+        raw(server, &format!("POST {link}"), FORM, password)
     };
     let call = |name: &str, cookie: &str| {
         let headers = format!("{site}cookie: a=b; {cookie}\r\n");
@@ -2318,6 +2329,7 @@ fn only_the_right_users_get_in() {
         link.to_string()
     };
     let cookie_of = |answer: &Answer| {
+        assert_eq!(answer.status, 303, "{}", answer.body);
         let line = answer
             .head
             .lines()
@@ -2360,12 +2372,11 @@ fn only_the_right_users_get_in() {
     }
     let other = "host: a.example\r\norigin: https://b.example\r\n";
     assert_eq!(send(&server, &format!("POST {link}"), other).status, 403);
-    let answer = send(&server, &format!("POST {link}"), site);
+    let answer = choose(&server, &link);
     assert_eq!(answer.status, 303);
     let sam = cookie_of(&answer);
-    for method in ["GET", "POST"] {
-        assert_eq!(send(&server, &format!("{method} {link}"), site).status, 410);
-    }
+    assert_eq!(choose(&server, &link).status, 410);
+    assert_eq!(send(&server, &format!("GET {link}"), site).status, 410);
     let expected = (200, r#""[\"sam@a.example\",\"staff\",true]""#.to_string());
     for name in ["public", "user", "staff"] {
         assert_eq!(call(name, &sam), expected, "{name}");
@@ -2394,11 +2405,7 @@ fn only_the_right_users_get_in() {
     assert_eq!(send(&server, "GET /api/read", &silent).status, 200);
 
     // Everything that the operator does applies to the next request.
-    let alex = cookie_of(&send(
-        &server,
-        &format!("POST {}", invite("alex@a.example", &[])),
-        site,
-    ));
+    let alex = cookie_of(&choose(&server, &invite("alex@a.example", &[])));
     assert_eq!(call("user", &alex).0, 200);
     let (status, body) = call("staff", &alex);
     assert!(status == 403 && body.contains("not_allowed"), "{body}");
@@ -2413,7 +2420,7 @@ fn only_the_right_users_get_in() {
     assert_eq!(call("staff", &alex).0, 401);
     let link = change(&["link", "alex@a.example"]);
     let link = link.trim().strip_prefix("https://a.example").unwrap();
-    let alex = cookie_of(&send(&server, &format!("POST {link}"), site));
+    let alex = cookie_of(&choose(&server, link));
     assert_eq!(call("staff", &alex).0, 200);
     change(&["disable", "alex@a.example"]);
     assert_eq!(call("staff", &alex).0, 401);
@@ -2458,7 +2465,7 @@ fn only_the_right_users_get_in() {
     };
     let server = start(&older);
     let link = link.trim().strip_prefix("https://a.example").unwrap();
-    let sam = cookie_of(&send(&server, &format!("POST {link}"), site));
+    let sam = cookie_of(&choose(&server, link));
     let signed = format!("{site}cookie: {sam}\r\n");
     assert_eq!(send(&server, "POST /api/user", &signed).status, 403);
     assert_eq!(send(&server, "POST /api/public", &signed).body, "\"null\"");
@@ -2476,5 +2483,281 @@ fn only_the_right_users_get_in() {
     );
     for page in ["/auth/user", "/auth/sign-in", "/auth/link/x"] {
         assert_eq!(plain.get(page).status, 404);
+    }
+}
+
+/// Takes letters like a real mail server. Returns its address.
+fn mail_server() -> (String, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("smtp://me:pa%40ss@{}", listener.local_addr().unwrap());
+    let (send, letters) = channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            let mut answer = stream.try_clone().unwrap();
+            let mut say = |text: &str| write!(answer, "{text}\r\n").unwrap();
+            let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
+            say("220 test");
+            while let Some(line) = lines.next() {
+                match line.split([' ', ':']).next().unwrap() {
+                    "EHLO" => say("250-test\r\n250 AUTH PLAIN"),
+                    // me, and pa@ss
+                    "AUTH" if line.ends_with(" AG1lAHBhQHNz") => say("235 ok"),
+                    "AUTH" => say("535 no"),
+                    "RCPT" if line.contains("<refused@") => say("550 no refused@a.example"),
+                    "DATA" => {
+                        say("354 go on");
+                        let letter = lines.by_ref().take_while(|line| line != ".");
+                        let _ = send.send(letter.collect::<Vec<_>>().join("\n"));
+                        say("250 ok");
+                    }
+                    "QUIT" => say("221 bye"),
+                    _ => say("250 ok"),
+                }
+            }
+        }
+    });
+    (address, letters)
+}
+
+#[test]
+fn people_sign_up_and_sign_in_with_passwords() {
+    let mut files = module(
+        "export default { config: { name: 'test', version: '1', roles: ['customer', 'staff'], signIn: { signUp: 'open', password: true } }, endpoints: [] };",
+    );
+    files.insert("server/auth.css".into(), "a{}</style><b>".into());
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().to_str().unwrap();
+    let (smtp, letters) = mail_server();
+    let run = |command: &str, smtp: &str| {
+        let output = Command::new(RUNTIME)
+            .arg(command)
+            // Somebody else may use the usual port.
+            .args((command == "serve").then_some("--port=0"))
+            .arg(save(&files).path())
+            .env("DATA_DIR", data)
+            .env("PUBLIC_URL", "https://a.example")
+            .env("SMTP_URL", smtp)
+            .env(
+                "MAIL_FROM",
+                if smtp.is_empty() {
+                    ""
+                } else {
+                    "shop@a.example"
+                },
+            )
+            .output()
+            .unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        (output.status.success(), String::from_utf8(text).unwrap())
+    };
+    for command in ["check", "serve"] {
+        let (is_ok, said) = run(command, "");
+        assert!(!is_ok && said.contains("set SMTP_URL"), "{said}");
+    }
+    let (is_ok, said) = run("check", &smtp);
+    assert!(is_ok && said.contains("ok    mail server"), "{said}");
+    let (is_ok, said) = run("check", &smtp.replace("pa%40ss", "other"));
+    assert!(!is_ok && said.contains("cannot be used"), "{said}");
+    assert!(!said.contains("other"), "{said}");
+
+    let server = Server::start_with(
+        &files,
+        &[],
+        &[
+            ("DATA_DIR", data),
+            ("PUBLIC_URL", "https://a.example"),
+            ("SMTP_URL", &smtp),
+            ("MAIL_FROM", "Shop <shop@a.example>"),
+        ],
+    );
+    // Each client has its own limits.
+    let post = |path: &str, client: &str, more: &str, body: &str| {
+        let headers = format!("{FORM}x-forwarded-for: {client}\r\n{more}");
+        raw(&server, &format!("POST {path}"), &headers, body)
+    };
+    let get = |path: &str, cookie: &str| {
+        let headers = format!("host: a.example\r\ncookie: {cookie}\r\n");
+        raw(&server, &format!("GET {path}"), &headers, "")
+    };
+    let cookie_of = |answer: &Answer| {
+        assert_eq!(answer.status, 303, "{}", answer.body);
+        let cookie = answer.header("set-cookie").expect("a cookie");
+        cookie.split(';').next().unwrap().to_string()
+    };
+    let who = |cookie: &str| get("/auth/user", cookie).body;
+    let wait = Duration::from_secs(20);
+
+    let page = get("/auth/sign-in?next=/%22%3E%3Cb%3E", "");
+    assert!(
+        page.status == 200 && page.body.contains("a{}<\\/style>"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("value=\"/%22%3E%3Cb%3E\""),
+        "{}",
+        page.body
+    );
+    let wrong = post("/auth/email", "1.1.1.1", "", "email=%22%3E%3Cb%3E");
+    assert!(wrong.status == 422 && wrong.body.contains("value=\"&quot;&gt;&lt;b&gt;\""));
+
+    // Nobody learns who has an account.
+    let ask = |email: &str, client: &str| {
+        let answer = post("/auth/email", client, "", &format!("email={email}"));
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.body.replace(&email.to_lowercase(), "")
+    };
+    let first = ask("Sam@a.example", "1.1.1.1");
+    let letter = letters.recv_timeout(wait).unwrap();
+    assert!(letter.contains("To: sam@a.example"), "{letter}");
+    assert!(
+        letter.contains("Subject: Create your account for test"),
+        "{letter}"
+    );
+    let link_in = |letter: &str| {
+        let link = letter.split("https://a.example").nth(1).expect("a link");
+        link.split_whitespace().next().unwrap().to_string()
+    };
+    let link = link_in(&letter);
+    for (body, expected) in [
+        ("new=kettle-lamp-orbit&again=kettle-lamp", "not the same"),
+        ("new=kettle&again=kettle", "at least 12"),
+        (
+            "new=sam%40a.example1&again=sam%40a.example1",
+            "easy to guess",
+        ),
+    ] {
+        let answer = post(&link, "1.1.1.1", "", body);
+        assert!(
+            answer.status == 422 && answer.body.contains(expected),
+            "{}",
+            answer.body
+        );
+        assert!(!answer.body.contains("kettle"));
+    }
+    let good = "new=kettle-lamp-orbit&again=kettle-lamp-orbit";
+    let sam = cookie_of(&post(&link, "1.1.1.1", "", good));
+    assert!(who(&sam).contains("\"role\":\"customer\""), "{}", who(&sam));
+    assert_eq!(ask("sam@a.example", "1.1.1.2"), first);
+    let letter = letters.recv_timeout(wait).unwrap();
+    assert!(
+        letter.contains("Subject: Choose a new password"),
+        "{letter}"
+    );
+    let reset = link_in(&letter);
+
+    let sign_in = |client: &str, email: &str, password: &str, more: &str| {
+        let body = format!("email={email}&password={password}&{more}");
+        post("/auth/sign-in", client, "", &body)
+    };
+    let right = "kettle-lamp-orbit";
+    let wrong = sign_in("2.0.0.1", "sam@a.example", "x", "");
+    let unknown = sign_in("2.0.0.1", "nobody@a.example", right, "");
+    assert_eq!((wrong.status, unknown.status), (401, 401));
+    let same = unknown.body.replace("nobody@", "sam@");
+    assert_eq!(wrong.body, same);
+    let answer = sign_in("2.0.0.1", "SAM@a.example", right, "next=%2Forders%3Fa");
+    assert_eq!(answer.header("location"), Some("/orders?a"));
+    let second = cookie_of(&answer);
+    let answer = sign_in("2.0.0.1", "sam@a.example", right, "next=%2F%2Fevil.example");
+    assert_eq!(answer.header("location"), Some("/"));
+    let third = cookie_of(&answer);
+    // Signing in again leaves nothing of the old session.
+    let more = format!("cookie: {third}\r\n");
+    let body = format!("email=sam@a.example&password={right}");
+    let fourth = cookie_of(&post("/auth/sign-in", "2.0.0.1", &more, &body));
+    assert_eq!(who(&third), "null");
+    assert_ne!(who(&fourth), "null");
+    let other = FORM.replace("https://a", "https://b");
+    assert_eq!(
+        raw(&server, "POST /auth/sign-in", &other, &body).status,
+        403
+    );
+    let json = FORM.replace("x-www-form-urlencoded", "json");
+    assert_eq!(raw(&server, "POST /auth/sign-in", &json, &body).status, 415);
+    let long = "x".repeat(9000);
+    assert_eq!(sign_in("2.0.0.1", "a@a.example", &long, "").status, 413);
+
+    // Guessing ends soon, but only for who does it.
+    for _ in 0..5 {
+        assert_eq!(sign_in("3.0.0.1", "sam@a.example", "x", "").status, 401);
+    }
+    let refused = sign_in("3.0.0.1", "sam@a.example", right, "");
+    assert!(
+        refused.status == 429 && refused.body.contains("3 minutes"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(sign_in("3.0.0.2", "sam@a.example", right, "").status, 303);
+
+    // The account page.
+    let answer = get("/auth/account", "");
+    assert_eq!(
+        answer.header("location"),
+        Some("/auth/sign-in?next=/auth/account")
+    );
+    let page = get("/auth/account", &sam).body;
+    assert_eq!(page.matches("Firefox on Linux").count(), 4, "{page}");
+    let change = |cookie: &str, body: &str| {
+        let more = format!("cookie: {cookie}\r\n");
+        post("/auth/account", "4.0.0.1", &more, body)
+    };
+    let hash = page.split("name=\"session\" value=\"").nth(2).unwrap();
+    let hash = hash.split('"').next().unwrap();
+    assert_eq!(
+        change(&sam, &format!("action=end&session={hash}")).status,
+        303
+    );
+    let page = get("/auth/account", &sam).body;
+    assert_eq!(page.matches("Firefox on Linux").count(), 3, "{page}");
+    let new = "new=seven+green+teapots&again=seven+green+teapots";
+    let answer = change(&sam, &format!("action=password&password=x&{new}"));
+    assert_eq!(answer.status, 401);
+    let answer = change(&sam, &format!("action=password&password={right}&{new}"));
+    assert_eq!(answer.header("location"), Some("/auth/account?changed"));
+    assert_ne!(who(&sam), "null");
+    for ended in [&second, &fourth] {
+        assert_eq!(who(ended), "null");
+    }
+    assert_eq!(
+        post(&reset, "1.1.1.1", "", good).status,
+        410,
+        "links end too"
+    );
+    assert_eq!(sign_in("5.0.0.1", "sam@a.example", right, "").status, 401);
+    let fifth = cookie_of(&sign_in(
+        "5.0.0.1",
+        "sam@a.example",
+        "seven+green+teapots",
+        "",
+    ));
+    assert_eq!(change(&sam, "action=end-others").status, 303);
+    assert_eq!(who(&fifth), "null");
+    let answer = change(&sam, "action=sign-out");
+    assert!(answer.header("set-cookie").unwrap().contains("Max-Age=0"));
+    assert_eq!(who(&sam), "null");
+
+    // Disabled users get no letters, and others only a few.
+    assert!(users(&files, folder.path(), &["disable", "sam@a.example"]).0);
+    assert_eq!(
+        sign_in("6.0.0.1", "sam@a.example", "seven+green+teapots", "").status,
+        401
+    );
+    ask("sam@a.example", "6.0.0.1");
+    let again = post("/auth/email", "6.0.0.2", "", "email=sam@a.example");
+    assert_eq!(again.status, 429);
+    ask("refused@a.example", "6.0.0.2");
+    server.expect_log("an email could not be sent: ");
+    assert!(letters.try_recv().is_err());
+    let log = server.log.lock().unwrap().clone();
+    for secret in [
+        "@a.example",
+        "teapots",
+        "kettle",
+        "pa%40ss",
+        "pa@ss",
+        "/auth/link",
+    ] {
+        assert!(!log.contains(secret), "{log}");
     }
 }

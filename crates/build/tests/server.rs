@@ -1,6 +1,6 @@
 mod common;
 
-use app_bundle::{SERVER, SERVER_MAP};
+use app_bundle::{AUTH_STYLE, SERVER, SERVER_MAP};
 use common::{Project, find};
 
 const USES_A: &str = "import { a } from 'a'; export default { name: 'x', handler: () => a() };";
@@ -40,6 +40,18 @@ async fn config_and_endpoints_become_one_module() {
     assert!(
         code.find("admin/a.js\"") < code.find("endpoints/b.ts\""),
         "{code}"
+    );
+}
+
+#[tokio::test]
+async fn the_look_of_sign_in_pages_is_included() {
+    let files = Project::new(&[("auth.css", "a {}")]).files().await;
+    assert_eq!(files[AUTH_STYLE], b"a {}");
+    let large = "/**/".repeat(30_000);
+    let problems = Project::new(&[("auth.css", &large)]).problems().await;
+    assert!(
+        problems.contains("auth.css: must be text of at most 100 kB"),
+        "{problems}"
     );
 }
 

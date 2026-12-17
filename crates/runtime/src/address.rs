@@ -57,13 +57,21 @@ pub fn names_its_page(headers: &HeaderMap) -> bool {
 }
 
 impl Address {
-    /// What somebody opens to sign in.
-    pub fn link(&self, secret: &str) -> String {
+    /// What somebody opens to choose a password. `port` is only for an app without a
+    /// public address.
+    pub fn link(&self, secret: &str, port: u16) -> String {
         match self {
             Self::Public(url) => format!("{}{LINK}{secret}", url.origin().ascii_serialization()),
-            // Where the app is if nobody has chosen another port.
-            Self::Local => format!("http://localhost:3000{LINK}{secret}"),
+            Self::Local => format!("http://localhost:{port}{LINK}{secret}"),
         }
+    }
+
+    /// The one that a request names. Nothing else of what it says about the host may
+    /// become part of a link, since whoever sends it can write anything.
+    pub fn port(&self, headers: &HeaderMap) -> u16 {
+        let host = only(headers, &header::HOST);
+        let port = host.and_then(|host| host.rsplit_once(':')?.1.parse().ok());
+        port.unwrap_or(80)
     }
 
     /// `value` is that of [`PUBLIC_URL`].

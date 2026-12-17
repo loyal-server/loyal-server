@@ -3,9 +3,11 @@
 use app_bundle::Bundle;
 use app_data::{Folder, Listed, State};
 use clap::Subcommand;
-use runtime::{Address, Result};
+use runtime::{Address, LINK_TIME, Result};
 
-const HOUR: i64 = 60 * 60;
+const DAY: i64 = 24 * 60 * 60;
+/// Where the app is if nobody has chosen another.
+const PORT: u16 = 3000;
 
 #[derive(Subcommand)]
 pub enum Change {
@@ -16,7 +18,7 @@ pub enum Change {
         #[arg(long)]
         role: Option<String>,
     },
-    /// Print a link that signs in a user, for 1 hour
+    /// Print a link with which a user can choose a new password, for 1 hour
     Link { email: String },
     /// Give a user another role
     Role { email: String, role: String },
@@ -60,9 +62,9 @@ pub async fn run(
     let link = |email: &str, role: Option<&str>, time| {
         let secret = runtime::secret();
         users.add_link(&runtime::hash(&secret), email, role, now + time)?;
-        println!("{}", address.link(&secret));
+        println!("{}", address.link(&secret, PORT));
         if *address == Address::Local {
-            eprintln!("PUBLIC_URL is not set, so this is for port 3000 of this computer");
+            eprintln!("PUBLIC_URL is not set, so this is for port {PORT} of this computer");
         }
         Ok(())
     };
@@ -104,16 +106,16 @@ pub async fn run(
             }
             if users.find(&email)?.is_some() {
                 return Err(format!(
-                    "{email} has an account already. For a link to sign in, use: users link {email}"
+                    "{email} has an account already. For a link to choose a new password, use: users link {email}"
                 ));
             }
-            link(&email, Some(role), 7 * 24 * HOUR)
+            link(&email, Some(role), 7 * DAY)
         }
         Some(Change::Link { email }) => match users.find(&email)? {
             Some(user) if users.is_disabled(&user.id)? => Err(format!(
                 "{email} is disabled. To change that, use: users enable {email}"
             )),
-            Some(_) => link(&email, None, HOUR),
+            Some(_) => link(&email, None, LINK_TIME),
             None => Err(format!("there is no user {email}")),
         },
         Some(Change::Role { email, role }) => {

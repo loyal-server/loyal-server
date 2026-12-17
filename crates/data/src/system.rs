@@ -10,7 +10,7 @@ use crate::{Result, text};
 
 /// Each brings the tables to the next version. What is here must never change,
 /// since databases exist that have it.
-const STEPS: [&str; 2] = [
+const STEPS: [&str; 3] = [
     "CREATE TABLE settings (
         name TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -38,6 +38,11 @@ const STEPS: [&str; 2] = [
         role TEXT,
         ends INTEGER NOT NULL
     ) STRICT, WITHOUT ROWID;",
+    // Others are links that people have asked for themselves.
+    "ALTER TABLE users ADD COLUMN password TEXT;
+    ALTER TABLE sessions ADD COLUMN browser TEXT NOT NULL DEFAULT '';
+    ALTER TABLE links ADD COLUMN is_invitation INTEGER NOT NULL DEFAULT 1;
+    CREATE INDEX links_by_email ON links (email);",
 ];
 const VERSION: i64 = STEPS.len() as i64;
 
@@ -169,7 +174,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::Folder;
+    use crate::{Folder, NewSession};
 
     #[test]
     fn an_older_database_is_updated_after_a_snapshot() {
@@ -214,6 +219,13 @@ mod tests {
         assert!(problem.contains("snapshot restore before-2"), "{problem}");
     }
 
+    fn session(byte: u8) -> NewSession {
+        NewSession {
+            hash: [byte; 32],
+            browser: String::new(),
+        }
+    }
+
     #[test]
     fn a_restore_lets_nobody_in() {
         let parent = TempDir::new().unwrap();
@@ -222,7 +234,7 @@ mod tests {
         users
             .add_link(&[1; 32], "a@a.example", Some("staff"), 10)
             .unwrap();
-        assert!(users.use_link(&[1; 32], "a", &[2; 32], 1).unwrap());
+        assert!(users.use_link(&[1; 32], "a", "", &session(2), 1).unwrap());
         users
             .add_link(&[3; 32], "b@a.example", Some("staff"), 10)
             .unwrap();

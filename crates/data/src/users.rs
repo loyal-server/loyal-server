@@ -27,6 +27,28 @@ pub struct User {
     pub role: String,
 }
 
+pub struct NewSession {
+    pub hash: Hash,
+    /// Such as "Firefox on Windows".
+    pub browser: String,
+}
+
+/// As its user sees it. Nobody can use the hash to get in.
+#[derive(Debug, PartialEq)]
+pub struct Session {
+    pub hash: Hash,
+    pub browser: String,
+    /// The last use, to the hour.
+    pub used: String,
+}
+
+/// What somebody needs who asks for a link.
+#[derive(Debug, PartialEq)]
+pub enum Wanted {
+    Account,
+    Password,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Listed {
     pub email: String,
@@ -62,14 +84,20 @@ pub fn normalize(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
-fn add_session(write: &Transaction, session: &Hash, id: &str, now: i64) -> rusqlite::Result<()> {
+fn add_session(
+    write: &Transaction,
+    session: &NewSession,
+    id: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
     write.execute(
         "DELETE FROM sessions WHERE used <= ? OR created <= ?",
         [now - IDLE, now - LONGEST],
     )?;
     write.execute("DELETE FROM links WHERE ends <= ?", [now])?;
-    let sql = "INSERT INTO sessions (hash, user, created, used) VALUES (?, ?, ?3, ?3)";
-    write.execute(sql, params![session, id, now]).map(drop)
+    let sql = "INSERT INTO sessions (hash, user, created, used, browser) VALUES (?, ?, ?3, ?3, ?)";
+    let values = params![session.hash, id, now, session.browser];
+    write.execute(sql, values).map(drop)
 }
 
 impl Users {
@@ -116,7 +144,7 @@ impl Users {
     }
 
     /// Returns whether there is such a user, who is not disabled.
-    pub fn add_session(&self, session: &Hash, id: &str, now: i64) -> Result<bool> {
+    pub fn add_session(&self, session: &NewSession, id: &str, now: i64) -> Result<bool> {
         self.write(|write| {
             let sql = "SELECT 1 FROM users WHERE id = ? AND NOT is_disabled";
             let is_there = write.query_row(sql, [id], |_| Ok(())).optional()?.is_some();
@@ -132,16 +160,53 @@ impl Users {
         self.write(|write| write.execute(sql, [session]).map(drop))
     }
 
-    /// Replaces other links for the same address. If there is no user with it, using
-    /// the link makes one with this role.
+    /// For an operator. Replaces other links for the same address. If there is no
+    /// user with it, using the link makes one with this role.
     pub fn add_link(&self, link: &Hash, email: &str, role: Option<&str>, ends: i64) -> Result<()> {
         self.write(|write| {
             let email = normalize(email);
             write.execute("DELETE FROM links WHERE email = ?", [&email])?;
-            let sql = "INSERT INTO links (hash, email, role, ends) VALUES (?, ?, ?, ?)";
+            let sql =
+                "INSERT INTO links (hash, email, role, ends, is_invitation) VALUES (?, ?, ?, ?, ?)";
             write
-                .execute(sql, params![link, email, role, ends])
+                .execute(sql, params![link, email, role, ends, role.is_some()])
                 .map(drop)
+        })
+    }
+
+    /// For somebody who only says what their address is. Leaves other links as they
+    /// are, or strangers could end them. New users get `role`, or that of their
+    /// invitation. Returns nothing if this person must not get a link.
+    pub fn ask_for_link(
+        &self,
+        link: &Hash,
+        email: &str,
+        role: Option<&str>,
+        now: i64,
+        ends: i64,
+    ) -> Result<Option<Wanted>> {
+        self.write(|write| {
+            let email = normalize(email);
+            let sql = "SELECT is_disabled FROM users WHERE email = ?";
+            let found = write.query_row(sql, [&email], |row| row.get::<_, bool>(0));
+            let (wanted, role) = match found.optional()? {
+                Some(true) => return Ok(None),
+                Some(false) => (Wanted::Password, None),
+                None => {
+                    let sql =
+                        "SELECT role FROM links WHERE email = ? AND ends > ? AND is_invitation";
+                    let invited = write.query_row(sql, params![email, now], |row| row.get(0));
+                    let role = invited.optional()?.or(role.map(String::from));
+                    if role.is_none() {
+                        return Ok(None);
+                    }
+                    (Wanted::Account, role)
+                }
+            };
+            let sql =
+                "INSERT INTO links (hash, email, role, ends, is_invitation) VALUES (?, ?, ?, ?, 0)";
+            write.execute(sql, params![link, email, role, ends])?;
+            Ok(Some(wanted))
         })
     }
 
@@ -154,33 +219,115 @@ impl Users {
         })
     }
 
-    /// Works once for each link. `id` is for a new user. Returns whether `session`
-    /// now belongs to somebody.
-    pub fn use_link(&self, link: &Hash, id: &str, session: &Hash, now: i64) -> Result<bool> {
+    /// Works once, and then ends other links for the same address, and all other
+    /// sessions. `id` is for a new user. Returns whether `session` now belongs to
+    /// somebody.
+    pub fn use_link(
+        &self,
+        link: &Hash,
+        id: &str,
+        password: &str,
+        session: &NewSession,
+        now: i64,
+    ) -> Result<bool> {
         self.write(|write| {
-            let sql = "DELETE FROM links WHERE hash = ? AND ends > ? RETURNING email, role";
+            let sql = "SELECT email, role FROM links WHERE hash = ? AND ends > ?";
             let found = write.query_row(sql, params![link, now], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
             });
             let Some((email, role)) = found.optional()? else {
                 return Ok(false);
             };
-            let sql = "SELECT id, is_disabled FROM users WHERE email = ?";
-            let found = write.query_row(sql, [&email], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
-            });
-            let id = match (found.optional()?, role) {
-                (Some((id, false)), _) => id,
+            let sql = "SELECT is_disabled FROM users WHERE email = ?";
+            let found = write.query_row(sql, [&email], |row| row.get::<_, bool>(0));
+            match (found.optional()?, role) {
+                (Some(false), _) => drop(sign_out(write, &email)?),
                 (None, Some(role)) => {
+                    write.execute("DELETE FROM links WHERE email = ?", [&email])?;
                     let sql = "INSERT INTO users (id, email, role, created) VALUES (?, ?, ?, ?)";
                     write.execute(sql, params![id, email, role, now])?;
-                    id.into()
                 }
-                (Some((_, true)), _) | (None, None) => return Ok(false),
-            };
+                (Some(true), _) | (None, None) => return Ok(false),
+            }
+            let sql = "UPDATE users SET password = ? WHERE email = ? RETURNING id";
+            let id: String = write.query_row(sql, [password, &email], |row| row.get(0))?;
             add_session(write, session, &id, now)?;
             Ok(true)
         })
+    }
+
+    /// The id of a user who may sign in, and the hash of the password.
+    pub fn find_password(&self, email: &str) -> Result<Option<(String, Option<String>)>> {
+        let sql = "SELECT id, password FROM users WHERE email = ? AND NOT is_disabled";
+        self.read(|read| {
+            let found = read.query_row(sql, [normalize(email)], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            });
+            found.optional()
+        })
+    }
+
+    /// Returns whether it did, which takes the password that was just checked. It can
+    /// have changed in the meantime, or the account.
+    pub fn sign_in(
+        &self,
+        session: &NewSession,
+        id: &str,
+        password: &str,
+        now: i64,
+    ) -> Result<bool> {
+        self.write(|write| {
+            let sql = "SELECT 1 FROM users WHERE id = ? AND password = ? AND NOT is_disabled";
+            let is_same = write
+                .query_row(sql, [id, password], |_| Ok(()))
+                .optional()?;
+            if is_same.is_some() {
+                add_session(write, session, id, now)?;
+            }
+            Ok(is_same.is_some())
+        })
+    }
+
+    /// All sessions of this user but one.
+    pub fn end_others(&self, id: &str, kept: &Hash) -> Result<()> {
+        let sql = "DELETE FROM sessions WHERE user = ? AND hash <> ?";
+        self.write(|write| write.execute(sql, params![id, kept]).map(drop))
+    }
+
+    /// Ends all links, and all sessions but this one.
+    pub fn set_password(&self, id: &str, password: &str, kept: &Hash) -> Result<()> {
+        self.write(|write| {
+            let sql = "UPDATE users SET password = ? WHERE id = ?";
+            write.execute(sql, [password, id])?;
+            let sql = "DELETE FROM sessions WHERE user = ? AND hash <> ?";
+            write.execute(sql, params![id, kept])?;
+            let sql = "DELETE FROM links WHERE email = (SELECT email FROM users WHERE id = ?)";
+            write.execute(sql, [id]).map(drop)
+        })
+    }
+
+    /// The last used first.
+    pub fn sessions(&self, id: &str, now: i64) -> Result<Vec<Session>> {
+        self.read(|read| {
+            let mut query = read.prepare(
+                "SELECT hash, browser, strftime('%Y-%m-%d %H:00 UTC', used, 'unixepoch') FROM sessions
+                 WHERE user = ? AND used > ? AND created > ? ORDER BY used DESC, hash",
+            )?;
+            let rows = query.query_map(params![id, now - IDLE, now - LONGEST], |row| {
+                Ok(Session {
+                    hash: row.get(0)?,
+                    browser: row.get(1)?,
+                    used: row.get(2)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Of this user only, whatever the hash is.
+    pub fn end_session_of(&self, id: &str, session: &Hash) -> Result<()> {
+        let sql = "DELETE FROM sessions WHERE user = ? AND hash = ?";
+        self.write(|write| write.execute(sql, params![id, session]).map(drop))
     }
 
     pub fn find(&self, email: &str) -> Result<Option<User>> {
@@ -211,7 +358,7 @@ impl Users {
                  ) FROM users
                  UNION ALL
                  SELECT email, role, 0, strftime('%Y-%m-%d %H:%M UTC', ends, 'unixepoch'), 0
-                 FROM links WHERE role IS NOT NULL AND ends > ?3 AND email NOT IN (SELECT email FROM users)
+                 FROM links WHERE is_invitation AND ends > ?3 AND email NOT IN (SELECT email FROM users)
                  ORDER BY 1",
             )?;
             let rows = query.query_map([now - IDLE, now - LONGEST, now], |row| {
@@ -294,24 +441,27 @@ mod tests {
         found.map(|(user, _)| user.id)
     }
 
+    fn new(session: u8) -> NewSession {
+        NewSession {
+            hash: [session; 32],
+            browser: "Firefox on Linux".into(),
+        }
+    }
+
     #[test]
     fn a_link_works_once_and_makes_the_user() {
         let (_parent, users) = start();
         let link = |link: u8, role, ends| {
-            users
-                .add_link(&[link; 32], " Sam@A.example", role, ends)
-                .unwrap();
+            let add = users.add_link(&[link; 32], " Sam@A.example", role, ends);
+            add.unwrap();
         };
         let use_link = |link: u8, id: &str, session: u8| {
-            users
-                .use_link(&[link; 32], id, &[session; 32], NOW)
-                .unwrap()
+            let used = users.use_link(&[link; 32], id, &format!("hash{link}"), &new(session), NOW);
+            used.unwrap()
         };
         link(1, Some("staff"), NOW + 1);
-        assert_eq!(
-            users.find_link(&[1; 32], NOW).unwrap().as_deref(),
-            Some("sam@a.example")
-        );
+        let email = users.find_link(&[1; 32], NOW).unwrap();
+        assert_eq!(email.as_deref(), Some("sam@a.example"));
         assert!(users.find_link(&[1; 32], NOW + 1).unwrap().is_none());
         let invited = &users.list(NOW).unwrap()[0];
         assert!(matches!(&invited.state, State::Invited(ends) if ends == "2027-01-15 08:00 UTC"));
@@ -323,11 +473,14 @@ mod tests {
         assert_eq!(who(&users, 1, NOW).as_deref(), Some("sam"));
         assert_eq!(who(&users, 2, NOW), None);
 
-        // The user stays the same from now on.
+        // The user stays the same from now on, with a new password.
         link(3, Some("customer"), NOW + 1);
         assert!(use_link(3, "z", 3));
         assert_eq!(who(&users, 3, NOW).as_deref(), Some("sam"));
+        assert_eq!(who(&users, 1, NOW), None, "other sessions end");
         assert_eq!(users.find("SAM@a.example").unwrap().unwrap().role, "staff");
+        let password = users.find_password("Sam@a.example").unwrap();
+        assert_eq!(password, Some(("sam".into(), Some("hash3".into()))));
         link(4, None, NOW);
         assert!(!use_link(4, "z", 4), "it is too late");
         assert!(users.delete("sam@a.example").unwrap());
@@ -337,6 +490,57 @@ mod tests {
         link(5, None, NOW + 1);
         assert!(!use_link(5, "z", 5));
         assert!(users.list(NOW).unwrap().is_empty());
+    }
+
+    #[test]
+    fn people_can_ask_for_links() {
+        let (_parent, users) = start();
+        let ask = |link: u8, email: &str, role| {
+            let asked = users.ask_for_link(&[link; 32], email, role, NOW, NOW + HOUR);
+            asked.unwrap()
+        };
+        let use_link = |link: u8, id: &str| {
+            let used = users.use_link(&[link; 32], id, "hash", &new(link), NOW);
+            used.unwrap()
+        };
+        assert_eq!(ask(1, "a@a.example", None), None);
+        assert!(!use_link(1, "a"));
+        assert_eq!(
+            ask(2, "a@a.example", Some("customer")),
+            Some(Wanted::Account)
+        );
+        assert!(
+            users.list(NOW).unwrap().is_empty(),
+            "nobody has invited them"
+        );
+        // Whoever else asks does not end the first link.
+        assert_eq!(
+            ask(3, "A@a.example", Some("customer")),
+            Some(Wanted::Account)
+        );
+        assert!(use_link(2, "a"));
+        assert!(!use_link(3, "a"), "both were for the same");
+        assert_eq!(
+            ask(4, "a@a.example", Some("customer")),
+            Some(Wanted::Password)
+        );
+        users.set_disabled("a@a.example", true).unwrap();
+        assert_eq!(ask(5, "a@a.example", Some("customer")), None);
+
+        // An invitation stays as it is, and also counts for other links.
+        let invited = [6; 32];
+        users
+            .add_link(&invited, "b@a.example", Some("staff"), NOW + DAY)
+            .unwrap();
+        assert_eq!(
+            ask(7, "b@a.example", Some("customer")),
+            Some(Wanted::Account)
+        );
+        assert!(users.find_link(&invited, NOW).unwrap().is_some());
+        assert_eq!(users.list(NOW).unwrap().len(), 2);
+        assert!(use_link(7, "b"));
+        assert_eq!(users.find("b@a.example").unwrap().unwrap().role, "staff");
+        assert!(users.find_link(&invited, NOW).unwrap().is_none());
     }
 
     #[test]
@@ -350,7 +554,7 @@ mod tests {
             };
             users.put(&user, NOW).unwrap();
         }
-        let add = |session: u8, id: &str, now| users.add_session(&[session; 32], id, now).unwrap();
+        let add = |session: u8, id: &str, now| users.add_session(&new(session), id, now).unwrap();
         assert!(add(1, "a", NOW) && add(2, "b", NOW) && !add(3, "c", NOW));
         let is_stale = |now| {
             users
@@ -391,6 +595,26 @@ mod tests {
         assert_eq!(states, [State::Disabled, State::SignedIn]);
         assert!(users.set_disabled("a@a.example", false).unwrap());
         assert!(add(1, "a", NOW));
+        assert!(add(4, "a", NOW + HOUR) && add(5, "a", NOW + 2 * HOUR));
+        let sessions = || {
+            let all = users.sessions("a", NOW + 2 * HOUR).unwrap();
+            all.iter().map(|one| one.hash[0]).collect::<Vec<_>>()
+        };
+        assert_eq!(sessions(), [5, 4, 1]);
+        users.end_session_of("b", &[4; 32]).unwrap();
+        assert_eq!(sessions().len(), 3, "it is not theirs");
+        users.end_session_of("a", &[4; 32]).unwrap();
+        assert_eq!(sessions(), [5, 1]);
+        users.set_password("a", "hash", &[1; 32]).unwrap();
+        assert_eq!(sessions(), [1]);
+        for (password, expected) in [("old", false), ("hash", true)] {
+            let signed_in = users.sign_in(&new(6), "a", password, NOW + 2 * HOUR);
+            assert_eq!(signed_in.unwrap(), expected);
+        }
+        assert_eq!(sessions(), [6, 1]);
+        users.end_others("a", &[1; 32]).unwrap();
+        assert_eq!(sessions(), [1]);
+        assert_eq!(who(&users, 2, NOW).as_deref(), Some("b"));
         assert!(users.sign_out("b@a.example").unwrap());
         assert_eq!(who(&users, 2, NOW), None);
         for found in [

@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use app_bundle::MIGRATIONS;
+use app_bundle::{AUTH_STYLE, MIGRATIONS};
 
 /// What app code imports for `defineApp` and `defineEndpoint`.
 const LIBRARY: &str = "script-server";
@@ -32,6 +32,10 @@ pub const CLIENT_LIBRARY_CODE: &str = include_str!("client_library.js");
 const CONFIG: &str = "app.config.ts";
 const ENDPOINTS: &str = "endpoints";
 const SEED: &str = "seed.ts";
+/// Changes how the server's own pages look.
+const STYLE: &str = "auth.css";
+/// Each of those pages contains it.
+const MOST_STYLE: usize = 100 * 1024;
 
 /// Every problem found, each as text ready to show to the developer.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,10 +74,21 @@ fn absolute(project: &Path) -> Result<PathBuf, Problems> {
     Ok(project)
 }
 
-/// The config, endpoints and migrations.
+/// The config, endpoints and migrations, and the look of the server's own pages.
 pub async fn server(project: &Path, mode: Mode) -> Result<Files, Problems> {
     let mut files = migrations(project)?;
     files.extend(server::build(&absolute(project)?, mode).await?);
+    let style = project.join(STYLE);
+    if style.is_file() {
+        let css = std::fs::read(&style);
+        let css = css.map_err(|error| Problems::one(format!("{STYLE}: {error}")))?;
+        if css.len() > MOST_STYLE || std::str::from_utf8(&css).is_err() {
+            return Err(Problems::one(format!(
+                "{STYLE}: must be text of at most 100 kB. Larger things, such as fonts, belong in client/public"
+            )));
+        }
+        files.insert(AUTH_STYLE.into(), css);
+    }
     Ok(files)
 }
 

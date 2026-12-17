@@ -14,7 +14,7 @@ use crate::pool::Terms;
 use crate::schema::Schema;
 use crate::text::printable;
 use crate::wire::Requests;
-use crate::{DATA_DIR, Result, SNAPSHOTS, query};
+use crate::{DATA_DIR, MAIL_FROM, Result, SMTP_URL, SNAPSHOTS, query};
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
 /// Paths that the server answers itself.
@@ -28,6 +28,9 @@ pub struct App {
     pub client: Option<Client>,
     /// Of users. New ones get the first. Without any, the app has no users.
     pub roles: Vec<String>,
+    /// Present whenever there are roles.
+    #[serde(rename = "signIn", skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignIn>,
     /// By name.
     pub scopes: BTreeMap<String, Scope>,
     pub fetch: Fetch,
@@ -42,6 +45,24 @@ pub struct App {
     pub endpoints: Vec<Endpoint>,
     /// What may be wrong, but is allowed.
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignIn {
+    pub sign_up: SignUp,
+    #[serde(default)]
+    pub password: bool,
+}
+
+/// Who can make an account.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignUp {
+    /// Everyone with an email address.
+    Open,
+    /// Only people whom the operator invites.
+    Invited,
 }
 
 /// What endpoints can reach.
@@ -268,7 +289,9 @@ const OWN_ERRORS: &[&str] = &[
 const OWN_ENV: &[&str] = &[
     DATA_DIR,
     "ENVIRONMENT_NAME",
+    MAIL_FROM,
     "PUBLIC_URL",
+    SMTP_URL,
     SNAPSHOTS,
     "TRUSTED_PROXIES",
 ];
@@ -422,6 +445,38 @@ impl Problems {
             }
         }
         roles
+    }
+
+    /// Has no default, since guessing wrong about who can sign up is bad either way.
+    fn sign_in(&mut self, file: &str, value: Option<&Value>, has_roles: bool) -> Option<SignIn> {
+        let rule = "{ signUp: \"open\" or \"invited\", password: true }";
+        match (value, has_roles) {
+            (None, false) => None,
+            (Some(_), false) => {
+                self.add(
+                    file,
+                    "\"signIn\" needs \"roles\", such as [\"customer\", \"staff\"]",
+                );
+                None
+            }
+            (None, true) => {
+                self.add(
+                    file,
+                    format!("an app with \"roles\" also needs \"signIn\", such as {rule}"),
+                );
+                None
+            }
+            (Some(value), true) => {
+                let Ok(rules) = SignIn::deserialize(value) else {
+                    self.add(file, format!("\"signIn\" must be {rule}"));
+                    return None;
+                };
+                if !rules.password {
+                    self.add(file, "signIn: nobody could sign in. Add password: true");
+                }
+                Some(rules)
+            }
+        }
     }
 
     /// Required, so that nothing becomes public by accident.
@@ -691,6 +746,7 @@ impl App {
                     | "settings"
                     | "features"
                     | "roles"
+                    | "signIn"
             ) {
                 problems.add(config, format!("\"{field}\" is not supported yet"));
             }
@@ -703,6 +759,8 @@ impl App {
         });
 
         let roles = problems.roles(config, fields.get("roles"));
+        let has_roles = fields.contains_key("roles");
+        let sign_in = problems.sign_in(config, fields.get("signIn"), has_roles);
         let scopes = problems.scopes(config, fields.get("scopes"));
 
         let fetch = problems.fetch(config, fields.get("fetch"));
@@ -818,6 +876,7 @@ impl App {
                 version,
                 client,
                 roles,
+                sign_in,
                 scopes,
                 fetch,
                 env,
@@ -1240,7 +1299,9 @@ mod tests {
 
     #[test]
     fn roles_are_declared_once() {
-        let config = |roles: Value| json!({ "name": "a", "version": "1", "roles": roles });
+        let rules = json!({ "signUp": "open", "password": true });
+        let config =
+            |roles: Value| json!({ "name": "a", "version": "1", "roles": roles, "signIn": rules });
         let one = endpoint(json!({ "access": ["staff"] }));
         let app = parse(config(json!(["customer", "staff"])), &[one]).unwrap();
         let access = serde_json::to_value(&app.endpoints[0].access).unwrap();
@@ -1262,5 +1323,34 @@ mod tests {
             let problem = parse(config(roles), &[]).unwrap_err();
             assert!(problem.contains(expected), "{problem}");
         }
+        for (rules, expected) in [
+            (json!(null), "\"signIn\" must be {"),
+            (json!({ "password": true }), "\"signIn\" must be {"),
+            (
+                json!({ "signUp": "all", "password": true }),
+                "\"signIn\" must be {",
+            ),
+            (
+                json!({ "signUp": "open", "passkeys": true }),
+                "\"signIn\" must be {",
+            ),
+            (json!({ "signUp": "open" }), "signIn: nobody could sign in"),
+        ] {
+            let config = json!({ "name": "a", "version": "1", "roles": ["a"], "signIn": rules });
+            let problem = parse(config, &[]).unwrap_err();
+            assert!(problem.contains(expected), "{problem}");
+        }
+        let without = json!({ "name": "a", "version": "1", "roles": ["a"] });
+        assert!(
+            parse(without, &[])
+                .unwrap_err()
+                .contains("also needs \"signIn\"")
+        );
+        let without = json!({ "name": "a", "version": "1", "signIn": rules });
+        assert!(
+            parse(without, &[])
+                .unwrap_err()
+                .contains("\"signIn\" needs \"roles\"")
+        );
     }
 }

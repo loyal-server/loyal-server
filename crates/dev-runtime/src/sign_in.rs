@@ -16,7 +16,7 @@ pub fn user(name: &str, role: &str) -> User {
     }
 }
 
-/// Instead of the page of a finished app. The caller has checked where the request
+/// Adds to the page of a finished app. The caller has checked where the request
 /// comes from.
 pub fn answer(server: &Server, request: &Request) -> Option<Response<Body>> {
     let roles = &server.app().roles;
@@ -26,21 +26,25 @@ pub fn answer(server: &Server, request: &Request) -> Option<Response<Body>> {
     let query = request.uri().query();
     let next = next_page(query);
     if *request.method() != Method::POST {
-        let next: String = url::form_urlencoded::byte_serialize(next.as_bytes()).collect();
+        let encoded: String = url::form_urlencoded::byte_serialize(next.as_bytes()).collect();
         let buttons = roles.iter().map(|role| {
             let email = escape(&user(role, role).email);
             format!(
-                "<form method=\"post\" action=\"{SIGN_IN}?role={role}&amp;next={next}\"><p><button>{email}</button></p></form>\n"
+                "<form method=\"post\" action=\"{SIGN_IN}?role={role}&amp;next={encoded}\"><p><button>{email}</button></p></form>\n"
             )
         });
         let buttons: String = buttons.collect();
-        let note = "<p>Only <code>dev</code> has this page.</p>";
-        return Some(server.page(StatusCode::OK, "Sign in as", &(buttons + note)));
+        let form = server.sign_in_form(&next, "", None);
+        let body = format!(
+            "<p>Only <code>dev</code> has these buttons.</p>\n{buttons}<h2>As in the finished app</h2>\n{form}"
+        );
+        return Some(server.page(StatusCode::OK, "Sign in", &body));
     }
     let pairs = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes());
     let given = pairs.into_iter().find(|(name, _)| name == "role");
-    let role = given.and_then(|(_, given)| roles.iter().find(|role| **role == given));
-    let Some(role) = role else {
+    // The form sends no role, and goes on to the app.
+    let (_, given) = given?;
+    let Some(role) = roles.iter().find(|role| **role == given) else {
         let message = "The app has no such role";
         return Some(error(StatusCode::BAD_REQUEST, "invalid_input", message));
     };

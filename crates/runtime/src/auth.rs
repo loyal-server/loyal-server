@@ -1,8 +1,15 @@
 //! Who is signed in, and the server's own pages below `/auth/`.
 
-use std::sync::Arc;
+mod account;
+mod pages;
+mod password;
+mod tries;
 
-use app_data::{Folder, Hash, LONGEST_SESSION, User, Users};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use app_data::{Folder, Hash, LONGEST_SESSION, NewSession, User, Users, Wanted, normalize_email};
 use aws_lc_rs::{digest, rand};
 use axum::body::Body;
 use axum::http::header::{self, HeaderMap, HeaderValue};
@@ -10,19 +17,42 @@ use axum::http::request::Parts;
 use axum::http::{Method, Response, StatusCode};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use tokio::sync::Semaphore;
 use url::{Position, Url};
 
 use crate::address::{Address, names_its_page};
-use crate::app::Audience;
-use crate::http::{Server, error, json_response, not_found, wrong_method, wrong_origin};
+use crate::app::{App, Audience, SignUp};
+use crate::http::{
+    Server, busy, error, json_response, not_found, read, wrong_method, wrong_origin,
+};
 use crate::log::log;
-use crate::{Result, needs_data};
+use crate::mail::{Letter, Mail};
+use crate::room::Room;
+use crate::{Result, is_email, needs_data};
+
+pub use pages::escape;
+use pages::{Form, browser, choose_password_form};
+use password::Passwords;
+use tries::{TooMany, Tries};
 
 /// Followed by the secret.
 pub const LINK: &str = "/auth/link/";
 pub const SIGN_IN: &str = "/auth/sign-in";
+/// Where people say which address gets a link.
+const EMAIL: &str = "/auth/email";
+const ACCOUNT: &str = "/auth/account";
 const SIGN_OUT: &str = "/auth/sign-out";
 const USER: &str = "/auth/user";
+
+const HOUR: i64 = 60 * 60;
+/// For those that people ask for themselves.
+pub const LINK_TIME: i64 = HOUR;
+const FORM_KB: usize = 8;
+/// Letters that can be on their way at the same time.
+const MOST_LETTERS: usize = 1000;
+
+/// `None` if we cannot know.
+type Client = Option<IpAddr>;
 
 pub fn now() -> i64 {
     app_data::now() / 1000
@@ -45,17 +75,38 @@ pub struct Auth {
     /// `None` if the app declares no roles, and so has no users.
     users: Option<Arc<Users>>,
     roles: Vec<String>,
+    sign_up: SignUp,
+    /// CSS of the app, for our pages.
+    style: String,
+    mail: Mail,
+    letters: Arc<Semaphore>,
+    passwords: Passwords,
+    tries: Tries,
+    /// When the log last said that somebody guesses passwords.
+    warned: Mutex<Option<Instant>>,
 }
 
 impl Auth {
-    pub fn start(roles: &[String], data: Option<&Folder>) -> Result<Self> {
-        let users = match roles {
+    /// `style` is what the app has in its `auth.css`.
+    pub fn start(app: &App, style: &str, data: Option<&Folder>, mail: Mail) -> Result<Self> {
+        let users = match &app.roles[..] {
             [] => None,
             _ => Some(data.ok_or_else(needs_data)?.users()?.into()),
         };
         Ok(Self {
             users,
-            roles: roles.to_vec(),
+            roles: app.roles.clone(),
+            sign_up: app
+                .sign_in
+                .as_ref()
+                .map_or(SignUp::Invited, |rules| rules.sign_up),
+            // This means the same in CSS, and cannot end the part of the page.
+            style: style.replace("</", "<\\/"),
+            mail,
+            letters: Arc::new(Semaphore::new(MOST_LETTERS)),
+            passwords: Passwords::new(),
+            tries: Tries::new(),
+            warned: Mutex::default(),
         })
     }
 }
@@ -154,7 +205,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 impl Server {
-    fn auth(&self) -> &Auth {
+    pub(crate) fn auth(&self) -> &Auth {
         &self.endpoints.auth
     }
 
@@ -203,7 +254,11 @@ impl Server {
         let users = users.ok_or("the app has no users, because app.config.ts declares no roles")?;
         let (secret, now) = (secret(), now());
         users.put(user, now)?;
-        users.add_session(&hash(&secret), &user.id, now)?;
+        let session = NewSession {
+            hash: hash(&secret),
+            browser: String::new(),
+        };
+        users.add_session(&session, &user.id, now)?;
         Ok(self.session_cookie(&secret))
     }
 
@@ -211,24 +266,28 @@ impl Server {
         cookie(&self.address, &self.app().name, secret, LONGEST_SESSION)
     }
 
+    fn no_cookie(&self) -> HeaderValue {
+        cookie(&self.address, &self.app().name, "", 0)
+    }
+
     /// Everything below `/auth/`.
-    pub(crate) async fn auth_page(&self, request: &Parts) -> Response<Body> {
+    pub(crate) async fn auth_page(
+        &self,
+        request: &Parts,
+        body: Body,
+        client: Client,
+    ) -> Response<Body> {
         let Some(users) = &self.auth().users else {
             return not_found();
         };
         let answer = match request.uri.path() {
             USER => self.who(request),
             SIGN_OUT => self.sign_out(users, request).await,
-            SIGN_IN => match request.method {
-                Method::GET | Method::HEAD => Ok(self.page(
-                    StatusCode::OK,
-                    "Sign in",
-                    "<p>Open the link that you were given.</p>",
-                )),
-                _ => Err(wrong_method("GET, HEAD")),
-            },
+            SIGN_IN => self.sign_in(users, request, body, client).await,
+            EMAIL => self.email(users, request, body, client).await,
+            ACCOUNT => self.account(users, request, body, client).await,
             path => match path.strip_prefix(LINK) {
-                Some(secret) => self.link(users, &request.method, secret).await,
+                Some(secret) => self.link(users, request, body, secret).await,
                 None => Err(not_found()),
             },
         };
@@ -238,6 +297,221 @@ impl Server {
             .headers_mut()
             .insert(header::CACHE_CONTROL, no_store);
         response
+    }
+
+    async fn form(&self, request: &Parts, body: Body) -> std::result::Result<Form, Response<Body>> {
+        let kind = request.headers.get(header::CONTENT_TYPE);
+        let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
+        let kind = kind.split(';').next().unwrap_or_default().trim();
+        if !kind.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+            let status = StatusCode::UNSUPPORTED_MEDIA_TYPE;
+            return Err(error(status, "not_a_form", "Send a form"));
+        }
+        let mut room = Room::new(&self.endpoints.bodies);
+        Ok(Form::parse(&read(body, FORM_KB, &mut room).await?))
+    }
+
+    /// Returns the id of the user and the hash of the password. The inner error is for
+    /// the user, and is the same whether or not there is an account.
+    async fn check_password(
+        &self,
+        users: &Users,
+        email: &str,
+        password: &str,
+        client: Client,
+    ) -> std::result::Result<
+        std::result::Result<(String, String), (StatusCode, String)>,
+        Response<Body>,
+    > {
+        let auth = self.auth();
+        let counted = match auth.tries.password(client, &normalize_email(email)) {
+            Ok(counted) => counted,
+            Err(too_many) => {
+                let problem = match too_many {
+                    TooMany::Client(wait) => {
+                        format!("Too many wrong passwords. Try again in {}", minutes(wait))
+                    }
+                    TooMany::Account => {
+                        let mut warned = auth.warned.lock().expect("nothing panics with it");
+                        if warned.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
+                            *warned = Some(Instant::now());
+                            log!(
+                                "an account gets too many wrong passwords. Until that ends, its owner may need a link to sign in"
+                            );
+                        }
+                        "Too many wrong passwords for this account. Use a link to choose a new one"
+                            .into()
+                    }
+                };
+                return Ok(Err((StatusCode::TOO_MANY_REQUESTS, problem)));
+            }
+        };
+        let found = users.find_password(email).map_err(|e| failed(&e))?;
+        let (id, stored) = found.unwrap_or_default();
+        let matches = auth
+            .passwords
+            .matches(password.into(), stored.clone())
+            .await;
+        match (matches, stored) {
+            (Ok(true), Some(stored)) => {
+                auth.tries.give_back(counted);
+                Ok(Ok((id, stored)))
+            }
+            (Ok(_), _) => {
+                let problem = "The address or the password is wrong".into();
+                Ok(Err((StatusCode::UNAUTHORIZED, problem)))
+            }
+            (Err(_), _) => {
+                auth.tries.give_back(counted);
+                Err(busy())
+            }
+        }
+    }
+
+    /// Of one that somebody chooses, in the fields `new` and `again`.
+    fn password_problem(&self, form: &Form, email: &str) -> Option<String> {
+        let new = form.get("new");
+        if new != form.get("again") {
+            return Some("The two passwords are not the same".into());
+        }
+        password::problem(new, email, &self.app().name).map(String::from)
+    }
+
+    async fn hash_password(&self, password: &str) -> std::result::Result<String, Response<Body>> {
+        let hash = self.auth().passwords.hash(password.into()).await;
+        hash.map_err(|_| busy())
+    }
+
+    async fn sign_in(
+        &self,
+        users: &Arc<Users>,
+        request: &Parts,
+        body: Body,
+        client: Client,
+    ) -> Answer {
+        let title = "Sign in";
+        match request.method {
+            Method::GET | Method::HEAD => {
+                let next = next_page(request.uri.query());
+                Ok(self.page(StatusCode::OK, title, &self.sign_in_form(&next, "", None)))
+            }
+            Method::POST => {
+                let form = self.form(request, body).await?;
+                let (next, email) = (local_page(form.get("next")), form.get("email"));
+                let checked = self.check_password(users, email, form.get("password"), client);
+                let (id, password) = match checked.await? {
+                    Ok(user) => user,
+                    Err((status, problem)) => {
+                        let form = self.sign_in_form(&next, email, Some(&problem));
+                        return Err(self.page(status, title, &form));
+                    }
+                };
+                let (secret, new) = new_session(&request.headers);
+                // Somebody may have been signed in before.
+                let old = session(&request.headers, &self.cookie_name());
+                let sign_in = move |users: &Users| {
+                    if let Some(old) = old {
+                        users.end_session(&old)?;
+                    }
+                    users.sign_in(&new, &id, &password, now())
+                };
+                if !blocking(users, sign_in).await? {
+                    let problem = "Your account has just changed. Try again";
+                    let form = self.sign_in_form(&next, email, Some(problem));
+                    return Err(self.page(StatusCode::UNAUTHORIZED, title, &form));
+                }
+                Ok(self.signed_in(&next, &secret))
+            }
+            _ => Err(wrong_method("GET, HEAD, POST")),
+        }
+    }
+
+    fn signed_in(&self, next: &str, secret: &str) -> Response<Body> {
+        let mut response = go_to(next);
+        let cookie = self.session_cookie(secret);
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+        response
+    }
+
+    /// Says the same for every address, at the same speed.
+    async fn email(
+        &self,
+        users: &Arc<Users>,
+        request: &Parts,
+        body: Body,
+        client: Client,
+    ) -> Answer {
+        if self.auth().mail.post.is_none() {
+            return Err(not_found());
+        }
+        let title = match self.auth().sign_up {
+            SignUp::Open => "Create an account or choose a new password",
+            SignUp::Invited => "Choose a new password",
+        };
+        match request.method {
+            Method::GET | Method::HEAD => {
+                Ok(self.page(StatusCode::OK, title, &self.email_form("", None)))
+            }
+            Method::POST => {
+                let form = self.form(request, body).await?;
+                let email = normalize_email(form.get("email"));
+                let refuse = |status, problem: &str| {
+                    let form = self.email_form(form.get("email"), Some(problem));
+                    Err(self.page(status, title, &form))
+                };
+                if !is_email(&email) {
+                    let problem = "This is not an email address";
+                    return refuse(StatusCode::UNPROCESSABLE_ENTITY, problem);
+                }
+                if let Err(wait) = self.auth().tries.link(client, &email) {
+                    let problem = format!("Too many links. Try again in {}", minutes(wait));
+                    return refuse(StatusCode::TOO_MANY_REQUESTS, &problem);
+                }
+                self.send_link(users, &request.headers, &email);
+                let text = format!(
+                    "<p>If <strong>{}</strong> can have an account here, an email with a link is on its way. The link works once, for 1 hour.</p>
+<p>If nothing arrives in a few minutes, look in your spam folder.</p>",
+                    escape(&email)
+                );
+                Ok(self.page(StatusCode::OK, "Look at your email", &text))
+            }
+            _ => Err(wrong_method("GET, HEAD, POST")),
+        }
+    }
+
+    /// Does everything later, since how long it takes would tell who has an account.
+    fn send_link(&self, users: &Arc<Users>, headers: &HeaderMap, email: &str) {
+        let auth = self.auth();
+        let Some(post) = auth.mail.post.clone() else {
+            return;
+        };
+        let Ok(permit) = auth.letters.clone().try_acquire_owned() else {
+            log!("too many emails wait for the mail server, so one was not sent");
+            return;
+        };
+        let role = match auth.sign_up {
+            SignUp::Open => auth.roles.first().cloned(),
+            SignUp::Invited => None,
+        };
+        let secret = secret();
+        let link = self.address.link(&secret, self.address.port(headers));
+        let (users, to, app) = (users.clone(), email.to_string(), self.app().name.clone());
+        tokio::spawn(async move {
+            let _permit = permit;
+            let email = to.clone();
+            let ask = move |users: &Users| {
+                let now = now();
+                let ends = now + LINK_TIME;
+                users.ask_for_link(&hash(&secret), &email, role.as_deref(), now, ends)
+            };
+            // What went wrong is in the log already.
+            let Ok(Some(wanted)) = blocking(&users, ask).await else {
+                return;
+            };
+            if let Err(problem) = post(letter(wanted, to, &app, &link)).await {
+                log!("an email could not be sent: {problem}");
+            }
+        });
     }
 
     /// For the front end.
@@ -262,15 +536,16 @@ impl Server {
             blocking(users, move |users| users.end_session(&session)).await?;
         }
         let mut response = json_response(StatusCode::OK, "null".into());
-        let cookie = cookie(&self.address, &self.app().name, "", 0);
-        response.headers_mut().insert(header::SET_COOKIE, cookie);
+        let headers = response.headers_mut();
+        headers.insert(header::SET_COOKIE, self.no_cookie());
         Ok(response)
     }
 
     /// Opening a link changes nothing, because mail filters and previews do that
     /// too.
-    async fn link(&self, users: &Arc<Users>, method: &Method, link: &str) -> Answer {
+    async fn link(&self, users: &Arc<Users>, request: &Parts, body: Body, link: &str) -> Answer {
         let link = hash(link);
+        let title = "Choose a password";
         let gone = || {
             self.page(
                 StatusCode::GONE,
@@ -278,62 +553,69 @@ impl Server {
                 "<p>Links work once, and only for some time. Ask for a new one.</p>",
             )
         };
-        match *method {
-            Method::GET | Method::HEAD => {
-                let email = users.find_link(&link, now()).map_err(|e| failed(&e))?;
-                let email = email.ok_or_else(gone)?;
-                let email = escape(&email);
-                let form = format!(
-                    "<p>You will be signed in as <strong>{email}</strong>.</p>
-<form method=\"post\"><button>Sign in</button></form>"
-                );
-                Ok(self.page(StatusCode::OK, "Sign in", &form))
-            }
-            Method::POST => {
-                let (id, secret) = (new_id(), secret());
-                let session = hash(&secret);
-                let use_link = move |users: &Users| users.use_link(&link, &id, &session, now());
-                if !blocking(users, use_link).await? {
-                    return Err(gone());
-                }
-                let mut response = go_to("/");
-                let cookie = self.session_cookie(&secret);
-                response.headers_mut().insert(header::SET_COOKIE, cookie);
-                Ok(response)
-            }
-            _ => Err(wrong_method("GET, HEAD, POST")),
+        let is_post = match request.method {
+            Method::GET | Method::HEAD => false,
+            Method::POST => true,
+            _ => return Err(wrong_method("GET, HEAD, POST")),
+        };
+        let email = users.find_link(&link, now()).map_err(|e| failed(&e))?;
+        let email = email.ok_or_else(gone)?;
+        if !is_post {
+            return Ok(self.page(StatusCode::OK, title, &choose_password_form(&email, None)));
+        }
+        let form = self.form(request, body).await?;
+        if let Some(problem) = self.password_problem(&form, &email) {
+            let form = choose_password_form(&email, Some(&problem));
+            return Err(self.page(StatusCode::UNPROCESSABLE_ENTITY, title, &form));
+        }
+        let password = self.hash_password(form.get("new")).await?;
+        let (secret, session) = new_session(&request.headers);
+        let id = new_id();
+        let use_link = move |users: &Users| users.use_link(&link, &id, &password, &session, now());
+        match blocking(users, use_link).await? {
+            true => Ok(self.signed_in("/", &secret)),
+            false => Err(gone()),
         }
     }
+}
 
-    /// `body` is HTML.
-    pub fn page(&self, status: StatusCode, title: &str, body: &str) -> Response<Body> {
-        let app = escape(&self.app().name);
-        let html = format!(
-            "<!doctype html>
-<html lang=\"en\">
-<head>
-<meta charset=\"utf-8\">
-<meta name=\"viewport\" content=\"width=device-width\">
-<title>{title} - {app}</title>
-<style>{}</style>
-</head>
-<body>
-<main>
-<p class=\"app\">{app}</p>
-<h1>{title}</h1>
-{body}
-</main>
-</body>
-</html>
-",
-            include_str!("auth/page.css")
-        );
-        let mut response = Response::new(Body::from(html));
-        *response.status_mut() = status;
-        let html = HeaderValue::from_static("text/html; charset=utf-8");
-        response.headers_mut().insert(header::CONTENT_TYPE, html);
-        response
+/// And the secret for its cookie.
+fn new_session(headers: &HeaderMap) -> (String, NewSession) {
+    let secret = secret();
+    let session = NewSession {
+        hash: hash(&secret),
+        browser: browser(headers),
+    };
+    (secret, session)
+}
+
+fn minutes(time: Duration) -> String {
+    match time.as_secs().div_ceil(60).max(1) {
+        1 => "1 minute".into(),
+        minutes => format!("{minutes} minutes"),
     }
+}
+
+fn letter(wanted: Wanted, to: String, app: &str, link: &str) -> Letter {
+    let (subject, purpose) = match wanted {
+        Wanted::Account => (
+            format!("Create your account for {app}"),
+            "choose a password and create your account",
+        ),
+        Wanted::Password => (
+            format!("Choose a new password for {app}"),
+            "choose a new password. You have an account already",
+        ),
+    };
+    let text = format!(
+        "Open this link to {purpose}:
+
+{link}
+
+It works once, for 1 hour. If you did not ask for this, ignore this email. Do not pass the link on: whoever has it can use your account.
+"
+    );
+    Letter { to, subject, text }
 }
 
 /// With `GET`, also after a form.
@@ -351,30 +633,18 @@ pub fn new_id() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// For text between tags, and in quotes.
-pub fn escape(text: &str) -> String {
-    let mut safe = String::new();
-    for c in text.chars() {
-        match c {
-            '&' => safe += "&amp;",
-            '<' => safe += "&lt;",
-            '>' => safe += "&gt;",
-            '"' => safe += "&quot;",
-            '\'' => safe += "&#39;",
-            c => safe.push(c),
-        }
-    }
-    safe
-}
-
-/// Where to go after signing in, from the `next` in a query. Only to a place in the
-/// app, since anyone can make such a link.
+/// Where to go after signing in, from the `next` in a query.
 pub fn next_page(query: Option<&str>) -> String {
-    let base = Url::parse("http://app.invalid").expect("is an address");
     let pairs = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes());
     let next = pairs.into_iter().find(|(name, _)| name == "next");
-    let next = next.and_then(|(_, next)| base.join(&next).ok());
+    local_page(next.as_ref().map_or("", |(_, next)| next))
+}
+
+/// Only a place in the app, since anyone can make a link to another.
+fn local_page(next: &str) -> String {
+    let base = Url::parse("http://app.invalid").expect("is an address");
     // As the parser understood it, so that browsers cannot read it in another way.
+    let next = base.join(next).ok();
     let next = next.filter(|next| next.origin() == base.origin());
     match next.as_ref().map(|next| &next[Position::BeforePath..]) {
         // Browsers take what follows two slashes for another host.
