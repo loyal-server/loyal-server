@@ -199,12 +199,19 @@ fn gone<T>(_: T) -> Problem {
 }
 
 impl Database {
-    /// The first connection is for writing.
+    /// The first connection is for writing. With `has_owner`, there is one more
+    /// user after all others, who may use every table.
     pub(crate) fn start(
         connections: Vec<rusqlite::Connection>,
         users: &[(&str, Option<&Rights>)],
+        has_owner: bool,
     ) -> Result<Self> {
         let schema = Schema::read(&connections[0]).map_err(text)?;
+        let all = schema.all();
+        let mut users = users.to_vec();
+        if has_owner {
+            users.push(("", Some(&all)));
+        }
         let problems = users.iter().flat_map(|(name, rights)| {
             let missing = rights.map(|rights| schema.missing(rights));
             (missing.unwrap_or_default().into_iter())

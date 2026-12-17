@@ -41,7 +41,7 @@ enum Command {
         project: PathBuf,
         #[arg(long, default_value_t = 3000)]
         port: u16,
-        /// Start with an empty database. Deletes what is in the current one
+        /// Start with a new database. Deletes what is in the current one
         #[arg(long)]
         reset: bool,
     },
@@ -227,7 +227,8 @@ async fn test(project: &Path) -> Result<ExitCode> {
     let app = app_build::server(project, Mode::Development).await?;
     let tests = app_build::tests(project).await?;
     let tests = tests.ok_or("there are no tests. Add one, such as tests/orders.test.ts")?;
-    runtime::test(&app, &tests, &env::read(project)?)
+    let seed = app_build::seed(project).await?;
+    runtime::test(&app, &tests, seed.as_ref(), &env::read(project)?)
 }
 
 async fn build(project: &Path, mut targets: Vec<Target>) -> Result<()> {

@@ -10,7 +10,7 @@ export const test = (name, run) => {
   if (typeof name !== "string" || typeof run !== "function") {
     throw new TypeError("use test(name, function)");
   }
-  const handler = async ({ request }) => {
+  const handler = async ({ request, db }) => {
     const call = async (endpoint, input) => {
       if (typeof endpoint !== "string") throw new TypeError("use app.call(name, input)");
       const { problem, ...result } = await request({ call: { name: endpoint, input } });
@@ -20,7 +20,7 @@ export const test = (name, run) => {
     const fetches = answerFetches(request);
     let failure;
     try {
-      await run({ app: { call, onFetch: fetches.on } });
+      await run({ app: { call, onFetch: fetches.on }, db });
     } catch (error) {
       failure = { error };
     }

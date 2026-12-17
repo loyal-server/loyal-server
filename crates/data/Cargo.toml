@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 app-bundle.workspace = true
 base64 = "0.22"
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "hooks", "limits"] }
+rusqlite = { version = "0.44", default-features = false, features = ["backup", "bundled", "cache", "hooks", "limits"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"

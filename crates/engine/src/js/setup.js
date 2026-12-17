@@ -487,6 +487,7 @@
     // As in `Allow`.
     const isTest = (allow & 4) !== 0;
     const add = (name, value) => defineProperty(context, name, { __proto__: null, value, enumerable: true });
+    add("db", (allow & 2) !== 0 ? database : noDatabase);
     if (isTest) {
       add("request", request);
     } else {
@@ -494,7 +495,6 @@
       setPrototypeOf(env, null);
       add("env", freeze(env));
       add("fetch", (allow & 1) !== 0 ? fetch : noFetch);
-      add("db", (allow & 2) !== 0 ? database : noDatabase);
       add("crypto", crypto);
     }
     let output;

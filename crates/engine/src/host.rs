@@ -87,7 +87,7 @@ pub struct Request {
 pub struct Allow {
     pub fetch: bool,
     pub db: bool,
-    /// `request`, which sends any JSON, and nothing else.
+    /// `request`, which sends any JSON, instead of `fetch`, `env` and `crypto`.
     pub any: bool,
 }
 

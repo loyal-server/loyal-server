@@ -13,7 +13,7 @@ use rolldown_plugin::{
 };
 
 use crate::bundler::{self, Importers};
-use crate::{CONFIG, ENDPOINTS, Files, LIBRARY, Mode, Problems, short};
+use crate::{CONFIG, ENDPOINTS, Files, LIBRARY, Mode, Problems, SEED, short};
 
 /// Modules we make up. The zero byte keeps other plugins and the disk out.
 const LIBRARY_TEST: &str = "script-server/test";
@@ -232,6 +232,18 @@ pub async fn build_tests(project: &Path) -> Result<Option<Files>, Problems> {
         entry += &format!("import {marker:?};\nimport {file:?};\n");
     }
     entry += "export default { config: {}, endpoints: tests };\n";
+    bundle(project, Mode::Development, entry).await.map(Some)
+}
+
+pub async fn build_seed(project: &Path) -> Result<Option<Files>, Problems> {
+    let file = project.join(SEED);
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let entry = format!(
+        "import * as seed from {file:?};
+export default {{ config: {{}}, endpoints: [[{SEED:?}, {{ name: {SEED:?}, handler: seed.default }}]] }};\n"
+    );
     bundle(project, Mode::Development, entry).await.map(Some)
 }
 

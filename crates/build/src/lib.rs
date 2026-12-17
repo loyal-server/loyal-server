@@ -31,6 +31,7 @@ const CLIENT_LIBRARY: &str = "script-server/client";
 pub const CLIENT_LIBRARY_CODE: &str = include_str!("client_library.js");
 const CONFIG: &str = "app.config.ts";
 const ENDPOINTS: &str = "endpoints";
+const SEED: &str = "seed.ts";
 
 /// Every problem found, each as text ready to show to the developer.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +109,12 @@ pub fn endpoint_files(project: &Path) -> Result<Vec<String>, Problems> {
 /// `None` if it has none.
 pub async fn tests(project: &Path) -> Result<Option<Files>, Problems> {
     server::build_tests(&absolute(project)?).await
+}
+
+/// The function in [`SEED`], which fills new databases during development, shaped
+/// like an app whose only endpoint it is. `None` if there is none.
+pub async fn seed(project: &Path) -> Result<Option<Files>, Problems> {
+    server::build_seed(&absolute(project)?).await
 }
 
 /// The front end in `client/`, if there is one.

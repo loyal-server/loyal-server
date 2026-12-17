@@ -1,7 +1,7 @@
 import { expect, test } from "script-server/test";
 
 test("lists everything, or only what is cheap enough", async ({ app }) => {
-  expect((await app.call("prices.list")).output).toEqual({ A1: 250, B2: 1200 });
+  expect((await app.call("prices.list")).output).toEqual({ A1: 250, B2: 1200, C3: 4000 });
   expect((await app.call("prices.list", { most: 500 })).output).toEqual({ A1: 250 });
 });
 

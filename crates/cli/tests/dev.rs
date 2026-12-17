@@ -244,12 +244,13 @@ fn migrations_run_when_they_are_saved() {
     dev.save(file, "-- TODO");
     dev.expect("there is no SQL in it yet");
     dev.save(file, "CREATE TABLE a (b TEXT) STRICT");
-    dev.expect("running the migration 20260101000000_a.sql");
+    dev.expect("made a new database. Migrations: 1\n");
     dev.expect("ready in");
     assert!(data.join("app.db").exists());
     dev.save("migrations/20260102000000_b.sql", "DROP TABLE c;");
     dev.expect("20260102000000_b.sql:1:1: no such table: c");
     dev.save("migrations/20260102000000_b.sql", "DROP TABLE a;");
+    dev.expect("running the migration 20260102000000_b.sql");
     dev.expect("ready in");
     dev.save(file, "CREATE TABLE a (c TEXT) STRICT");
     dev.expect("has changed since it ran");
@@ -268,9 +269,66 @@ fn migrations_run_when_they_are_saved() {
     assert!(error.contains("another server is using it"), "{error}");
     drop(dev);
     let dev = Dev::start_in(project, &["--reset"]);
-    dev.expect("is empty again");
-    dev.expect("New migrations: 2");
+    dev.expect("Deleted the old database");
+    dev.expect("made a new database. Migrations: 2\n");
     dev.expect("ready in");
+}
+
+#[test]
+fn a_seed_fills_only_new_databases() {
+    let endpoint = "import { sql } from 'script-server';
+    export default { name: 'a', path: '/a', access: 'public', db: { read: ['a'] }, output: { type: 'array', items: { type: 'number' } },
+      handler: async ({ db }) => (await db.all(sql`SELECT n FROM a ORDER BY n`)).map((row) => row.n) };";
+    let seed = |body: &str| {
+        format!(
+            "import {{ defineSeed, sql }} from 'script-server';
+export default defineSeed(async ({{ db }}) => {{
+  await db.run(sql`INSERT INTO a VALUES (1)`);
+  {body}
+}});"
+        )
+    };
+    let mut dev = Dev::start(&[
+        (
+            "app.config.ts",
+            "export default { name: 'shop', version: '1' };",
+        ),
+        ("endpoints/a.ts", endpoint),
+        (
+            "migrations/20260101000000_a.sql",
+            "CREATE TABLE a (n INTEGER) STRICT",
+        ),
+        ("seed.ts", &seed("throw new Error('why');")),
+    ]);
+    // Nothing is kept, or the next attempt would add its rows to those of this one.
+    dev.expect("seed.ts failed: Error: why\n        at Object.handler (seed.ts:4:9)");
+    assert!(!dev.project.path().join(".data/app.db").exists());
+    let problem = "seed.ts must have a function as its default export";
+    dev.save("seed.ts", "export const a = 1;");
+    dev.expect(problem);
+    dev.save("seed.ts", &seed(""));
+    dev.expect("made a new database. Migrations: 1, and seed.ts");
+    dev.expect("ready in");
+    assert_eq!(dev.call(), serde_json::json!([1]));
+    dev.save(
+        "seed.ts",
+        &seed("await db.run(sql`INSERT INTO a VALUES (2)`);"),
+    );
+    dev.expect("seed.ts only fills new databases");
+    dev.expect("ready in");
+    assert_eq!(dev.call(), serde_json::json!([1]));
+
+    let project = std::mem::replace(&mut dev.project, TempDir::new().unwrap());
+    drop(dev);
+    let dev = Dev::start_in(project, &[]);
+    dev.expect("ready in");
+    assert_eq!(dev.call(), serde_json::json!([1]));
+    let mut dev = dev;
+    let project = std::mem::replace(&mut dev.project, TempDir::new().unwrap());
+    drop(dev);
+    let dev = Dev::start_in(project, &["--reset"]);
+    dev.expect("ready in");
+    assert_eq!(dev.call(), serde_json::json!([1, 2]));
 }
 
 #[test]

@@ -159,7 +159,13 @@ Each ends with something that runs:
      | Read a row | 56,000 | 45,000 |
      | Write a row (before: 220 and 6,900) | 7,200 | 40,000 |
      | Transaction with a read and a write | 195 | 2,800 |
-4. **Seed data and tests** with fresh databases.
+4. **Seed data and tests** with fresh databases. *Built 2026-12-16. Tested on macOS and Linux arm64.*
+   - `seed.ts` has `export default defineSeed(async ({ db }) => { ... })` and runs after the migrations, for at most 30 seconds. It is never part of a finished app, so what every installation needs belongs in a migration.
+   - A new database appears complete or not at all, so a seed that fails can be corrected and saved again.
+   - Once a database has data, `dev` does not run `seed.ts` again. If the file changes, it says how to start over.
+   - Migrations and seed data run once for `test`. Each test file then gets a copy. Tests in the same file share one.
+   - `db` in seeds and tests is the same as in endpoints, with all tables. Tests and the app use the same database at the same time.
+   - In tests, writes do not wait for the disk.
 5. **Snapshots**, restoring them, and the rules for going back to an older version.
 6. **Settings and feature gates.**
 

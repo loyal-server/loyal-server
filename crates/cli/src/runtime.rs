@@ -118,17 +118,19 @@ pub fn describe(files: &Files) -> Result<(App, String)> {
 }
 
 /// Runs the tests, which print their own results.
-pub fn test(app: &Files, tests: &Files, env: &Values) -> Result<ExitCode> {
+pub fn test(app: &Files, tests: &Files, seed: Option<&Files>, env: &Values) -> Result<ExitCode> {
     let folder = tempfile::tempdir()?;
     let save = |name: &str, files: &Files| -> Result<PathBuf> {
         let path = folder.path().join(name);
         std::fs::write(&path, app_bundle::pack(files)?)?;
         Ok(path)
     };
+    let seed = seed.map(|seed| save("seed", seed)).transpose()?;
     let mut tests = Command::new(path(DEVELOPMENT, None)?)
         .arg("test")
         .arg(save("app", app)?)
         .arg(save("tests", tests)?)
+        .args(seed)
         .stdin(Stdio::piped())
         .spawn()?;
     let mut input = tests.stdin.take().expect("is a pipe");

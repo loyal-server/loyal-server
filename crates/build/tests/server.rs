@@ -19,6 +19,7 @@ async fn config_and_endpoints_become_one_module() {
         ("endpoints/a.test.ts", "export default 'TEST';"),
         ("endpoints/types.d.ts", "declare const x: 'TYPES';"),
         ("endpoints/notes.md", "NOTES"),
+        ("seed.ts", "export default 'SEED';"),
         ("lib/s.ts", "export const shared: string = 'SHARED';"),
     ]);
     let files = project.files().await;
@@ -33,7 +34,7 @@ async fn config_and_endpoints_become_one_module() {
     ] {
         assert!(code.contains(part), "{part}\n{code}");
     }
-    for part in ["TEST", "TYPES", "NOTES", "import "] {
+    for part in ["TEST", "TYPES", "NOTES", "SEED", "import "] {
         assert!(!code.contains(part), "{part}\n{code}");
     }
     assert!(

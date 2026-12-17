@@ -177,7 +177,7 @@ async fn check(bundle: Bundle) -> Result<()> {
         Err(_) => None,
     };
     let data = check_data(data, &bundle);
-    let environment = settings.and_then(|_| app.check_environment());
+    let environment = settings.and_then(|_| app.check_environment(&HashMap::new()));
     let results = [
         environment.map(|()| Some("environment values".to_string())),
         data,

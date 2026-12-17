@@ -8,20 +8,20 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use app_data::Folder;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_TYPE, HOST};
 use runtime::{
-    Address, Answer, Detail, Endpoints, Failure, Given, Options, Program, Proxies, QUEUE_TIME,
-    Requests, Result, Rules, Server, Terms,
+    Address, Answer, Caller, DatabaseQuestion, Detail, Endpoints, Failure, Given, Options, Program,
+    Proxies, QUEUE_TIME, Queries, Requests, Result, Rules, Server, Terms,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 
 use crate::fetches::{Answered, Fetches};
+use crate::fresh::Fresh;
 use crate::open;
 
 /// One test can make several calls that each reach their own limit.
@@ -40,13 +40,20 @@ struct Test {
 }
 
 /// Prints each result. Returns whether all have passed.
-pub async fn run(app: &Path, tests: &Path, env: &HashMap<String, String>) -> Result<bool> {
+pub async fn run(
+    app: &Path,
+    tests: &Path,
+    seed: Option<&Path>,
+    env: &HashMap<String, String>,
+) -> Result<bool> {
     let app = open(app)?;
     let fetches = Fetches::default();
-    let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let data = Folder::new(folder.path());
+    let seed = seed.map(open).transpose()?;
+    let fresh = Fresh::new(&app, "test", seed.as_ref()).await?;
+    let mut copy = fresh.copy()?;
     let (options, outside) = (Options::small(), fetches.outside());
-    let endpoints = Endpoints::start(&app, &options, outside, env, Some(&data)).await?;
+    let endpoints = Endpoints::start(&app, &options, outside, env, Some(&copy.data)).await?;
+    let queries = endpoints.queries().clone();
     // The app's own bundle holds no front end.
     let server = Server::new(
         endpoints.into(),
@@ -54,8 +61,9 @@ pub async fn run(app: &Path, tests: &Path, env: &HashMap<String, String>) -> Res
         Address::Local.into(),
         Proxies::default(),
     );
-    let answerer = fetches.clone();
-    let answer: Answer = Arc::new(move |_, text| answer(&server, &answerer, &text));
+    let (answerer, owned) = (fetches.clone(), queries.clone());
+    let answer: Answer =
+        Arc::new(move |caller, text| answer(&server, &answerer, &owned, caller, &text));
     let rules = |_: &Tests| {
         Ok(Rules {
             answer: Some(answer),
@@ -70,6 +78,10 @@ pub async fn run(app: &Path, tests: &Path, env: &HashMap<String, String>) -> Res
         if test.file != file {
             file = &test.file;
             println!("\n{file}");
+            if fresh.data.has_data() {
+                copy = fresh.copy()?;
+                queries.switch_to(&copy.data)?;
+            }
         }
         fetches.reset();
         let start = Instant::now();
@@ -77,6 +89,7 @@ pub async fn run(app: &Path, tests: &Path, env: &HashMap<String, String>) -> Res
             time: TIME,
             requests: Requests {
                 any: true,
+                db: true,
                 ..Requests::default()
             },
             ..Terms::default()
@@ -132,6 +145,7 @@ enum Message {
     Call(Call),
     NextFetch,
     AnswerFetch(Answered),
+    Db(DatabaseQuestion),
 }
 
 /// For `call`, that is `output` or `error`, or `problem` if the test itself is
@@ -139,6 +153,8 @@ enum Message {
 fn answer(
     server: &Server,
     fetches: &Fetches,
+    queries: &Arc<Queries>,
+    caller: Caller,
     text: &str,
 ) -> Pin<Box<dyn Future<Output = Given> + Send>> {
     let given = |value: &Value| Given {
@@ -158,6 +174,10 @@ fn answer(
         Ok(Message::AnswerFetch(answered)) => {
             fetches.answer(answered);
             Box::pin(async move { given(&Value::Null) })
+        }
+        Ok(Message::Db(question)) => {
+            let (queries, size) = (queries.clone(), text.len());
+            Box::pin(async move { queries.answer_owner(caller, question, size).await })
         }
         Err(error) => {
             let problem = json!({ "problem": error.to_string() });

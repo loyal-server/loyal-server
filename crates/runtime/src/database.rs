@@ -1,8 +1,8 @@
 //! Queries of endpoints, as workers send them.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
-use app_data::{Database, Folder, Problem, Query};
+use app_data::{Database, Folder, Problem, Query, Rights};
 use serde::Deserialize;
 use serde_json::json;
 use serde_json::value::{RawValue, to_raw_value};
@@ -22,8 +22,10 @@ const MAX_HELD: usize = 128 * 1024 * 1024;
 const MAX_QUERIES: usize = 1000;
 
 pub struct Queries {
-    /// `None` if no endpoint uses it.
-    database: Option<Database>,
+    /// `None` if no endpoint uses it. Only development ever replaces it.
+    database: RwLock<Option<Arc<Database>>>,
+    /// The file of each endpoint, with what it may use.
+    users: Vec<(String, Option<Rights>)>,
     room: Arc<Semaphore>,
 }
 
@@ -58,16 +60,40 @@ impl Queries {
     pub fn start(data: Option<&Folder>, endpoints: &[Endpoint]) -> Result<Self> {
         let users = endpoints
             .iter()
-            .map(|one| (one.file.as_str(), one.db.as_ref()));
-        let users: Vec<_> = users.collect();
-        let database = match users.iter().any(|(_, rights)| rights.is_some()) {
-            true => Some(data.ok_or_else(needs_data)?.open(&users)?),
-            false => None,
-        };
-        Ok(Self {
-            database,
+            .map(|one| (one.file.clone(), one.db.clone()));
+        let queries = Self {
+            database: RwLock::default(),
+            users: users.collect(),
             room: Arc::new(Semaphore::new(MAX_HELD)),
-        })
+        };
+        if queries.users.iter().any(|(_, rights)| rights.is_some()) {
+            let database = data.ok_or_else(needs_data)?.open(&queries.users())?;
+            *queries.database.write().unwrap() = Some(database.into());
+        }
+        Ok(queries)
+    }
+
+    fn users(&self) -> Vec<(&str, Option<&Rights>)> {
+        let users = self.users.iter();
+        users
+            .map(|(name, rights)| (name.as_str(), rights.as_ref()))
+            .collect()
+    }
+
+    /// For development: continues with other data, and makes
+    /// [`Self::answer_owner`] work.
+    pub fn switch_to(&self, data: &Folder) -> Result<()> {
+        let database = data.open_with_owner(&self.users())?;
+        *self.database.write().unwrap() = Some(database.into());
+        Ok(())
+    }
+
+    /// Like [`Self::answer`], but with all tables. Refuses everything unless
+    /// [`Self::switch_to`] was used.
+    pub async fn answer_owner(&self, caller: Caller, question: Question, size: usize) -> Given {
+        let handler = self.users.len();
+        self.answer(Caller { handler, ..caller }, question, size)
+            .await
     }
 
     /// Gives `{ results: [...] }` or `{ error: { code, message } }`. `size` is that
@@ -113,7 +139,8 @@ impl Queries {
             let problem = format!("a batch can have at most {MAX_QUERIES} queries");
             return Err(Problem::new(problem));
         }
-        let Some(database) = &self.database else {
+        let database = self.database.read().unwrap().clone();
+        let Some(database) = database else {
             return Err(Problem::new("this app has no database"));
         };
         if let Question::Run(queries) = question {

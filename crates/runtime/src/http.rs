@@ -66,6 +66,7 @@ pub struct Endpoints {
     /// When the log last said that clients of an endpoint went over its limit.
     warned: Vec<Mutex<Option<Instant>>>,
     bodies: Arc<Semaphore>,
+    queries: Arc<Queries>,
 }
 
 impl Endpoints {
@@ -80,12 +81,14 @@ impl Endpoints {
         data: Option<&Folder>,
     ) -> Result<Self> {
         let migrations = crate::migrations(bundle)?;
+        let mut own_queries = None;
         let rules = |app: &App| {
             let env = Env::read(&app.env, env, |name| std::env::var_os(name))?;
             migrate(data, &migrations, &app.version)?;
             let agent = format!("{}/{}", app.name, app.version);
             let fetcher = Arc::new(Fetcher::new(app.fetch.allow.clone(), agent, outside));
             let queries = Arc::new(Queries::start(data, &app.endpoints)?);
+            own_queries = Some(queries.clone());
             let answer: Answer = Arc::new(move |caller, question| {
                 let (fetcher, queries) = (fetcher.clone(), queries.clone());
                 Box::pin(async move {
@@ -114,7 +117,12 @@ impl Endpoints {
             rates: Rates::new(),
             warned,
             bodies: Arc::new(Semaphore::new(MAX_BODIES)),
+            queries: own_queries.expect("the rules have made them"),
         })
+    }
+
+    pub fn queries(&self) -> &Arc<Queries> {
+        &self.queries
     }
 
     pub fn app(&self) -> &App {

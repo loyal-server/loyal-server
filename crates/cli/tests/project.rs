@@ -589,6 +589,81 @@ export default defineApp({ name: 'shop', version: '1', browser: { scripts: ['htt
 }
 
 #[test]
+fn each_test_file_has_its_own_database() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    std::fs::remove_file(project.join("tests/greet.test.ts")).unwrap();
+    std::fs::remove_dir_all(project.join("client")).unwrap();
+    let sql = "CREATE TABLE a (n INTEGER UNIQUE) STRICT; CREATE TABLE hidden (n INTEGER) STRICT;";
+    save(&project, "migrations/20260101000000_a.sql", sql);
+    save(
+        &project,
+        "endpoints/greet.ts",
+        "import { defineEndpoint, schema, sql } from 'script-server';
+export default defineEndpoint({ name: 'add', path: '/add', access: 'public', db: { write: ['a'] }, input: schema.int(), output: schema.int(),
+  handler: async ({ db, input }) => {
+    if (input < 0) await db.run(sql`DELETE FROM hidden`);
+    await db.run(sql`INSERT INTO a VALUES (${input})`);
+    return (await db.first<{ c: number }>(sql`SELECT count(*) AS c FROM a`))!.c;
+  } });",
+    );
+    let seed = "import { defineSeed, sql } from 'script-server';
+export default defineSeed(async ({ db, log, crypto }) => {
+  log('SEEDED', crypto.randomBytes(2).length);
+  await db.transaction(async (tx) => {
+    for (let n = 1; n <= 10; n++) await tx.run(sql`INSERT INTO a VALUES (${n})`);
+  });
+  await db.run(sql`INSERT INTO hidden VALUES (7)`);
+});";
+    save(&project, "seed.ts", seed);
+    let file = "import { sql } from 'script-server';
+import { expect, test } from 'script-server/test';
+test('the app and the test share a database', async ({ app, db }) => {
+  expect((await app.call('add', 11)).output).toBe(11);
+  await db.run(sql`INSERT INTO a VALUES (12)`);
+  expect((await app.call('add', 13)).output).toBe(13);
+  expect((await db.first(sql`SELECT n FROM hidden`))).toEqual({ n: 7 });
+});
+test('tests in a file see what others did', async ({ app, db }) => {
+  expect((await app.call('add', 14)).output).toBe(14);
+  expect((await app.call('add', -1)).error?.detail).toContain('cannot write to \"hidden\"');
+  await expect(() => db.run(sql`INSERT INTO a VALUES (14)`)).toThrow('UNIQUE');
+  await expect(() => db.run(sql`DROP TABLE a`)).toThrow('can only read and write rows');
+  await expect(() => db.all(sql`SELECT * FROM _migrations`)).toThrow('cannot read');
+  await db.transaction(async (tx) => { await tx.run(sql`DELETE FROM a`); });
+  expect((await app.call('add', 1)).output).toBe(1);
+});";
+    save(&project, "tests/a.test.ts", file);
+    save(&project, "tests/b.test.ts", file);
+    let (is_ok, text) = run("test", &project);
+    assert!(is_ok && text.contains("4 passed"), "{text}");
+    assert_eq!(text.matches("SEEDED 2").count(), 1, "{text}");
+    assert!(!text.contains("migration"), "{text}");
+    let (is_ok, text) = run("check", &project);
+    assert!(is_ok, "{text}");
+
+    save(
+        &project,
+        "seed.ts",
+        &seed.replace("INTO hidden", "INTO gone"),
+    );
+    let (is_ok, text) = run("test", &project);
+    let expected = "seed.ts failed: DatabaseError: no such table: gone";
+    assert!(!is_ok && text.contains(expected), "{text}");
+    assert!(text.contains("seed.ts:7:"), "{text}");
+    save(
+        &project,
+        "seed.ts",
+        "export default async ({ db }) => { db.nope; };",
+    );
+    let (is_ok, text) = run("check", &project);
+    assert!(!is_ok && text.contains("seed.ts:1:"), "{text}");
+    std::fs::remove_dir_all(project.join("migrations")).unwrap();
+    let (is_ok, text) = run("test", &project);
+    assert!(!is_ok && text.contains("there are no migrations"), "{text}");
+}
+
+#[test]
 fn a_project_without_tests_says_so() {
     let folder = shop();
     let project = folder.path().join("shop");

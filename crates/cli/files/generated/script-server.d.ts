@@ -190,6 +190,19 @@ declare module "script-server" {
     sleep(milliseconds: number): Promise<void>;
   }
 
+  /** What the function in seed.ts can use. */
+  export interface SeedContext {
+    /** All tables. A finished app never runs this. */
+    db: Database;
+    crypto: Crypto;
+    log(...values: unknown[]): void;
+  }
+  /**
+   * Fills new databases of `dev` and `test`, after all migrations. Must be the
+   * default export of seed.ts. If it fails, the new database is not used.
+   */
+  export function defineSeed<Seed extends (context: SeedContext) => Promise<void>>(seed: Seed): Seed;
+
   /** A query. Make it with `sql`. */
   export interface Sql {
     readonly [query]: true;
@@ -420,7 +433,7 @@ declare module "script-server/client" {
 }
 
 declare module "script-server/test" {
-  import type { Endpoints, InputOf } from "script-server";
+  import type { Database, Endpoints, InputOf } from "script-server";
 
   export interface Failure {
     code: string;
@@ -466,6 +479,11 @@ declare module "script-server/test" {
        */
       onFetch(answer: (request: FetchRequest) => Answer | undefined | Promise<Answer | undefined>): void;
     };
+    /**
+     * The app's database, with all tables. Each test file starts with a fresh one,
+     * which the tests in it share.
+     */
+    db: Database;
   }
 
   export function test(name: string, run: (context: TestContext) => void | Promise<void>): void;

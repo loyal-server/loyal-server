@@ -1,6 +1,7 @@
 // What endpoints import from "script-server".
 
 export const defineApp = (app) => app;
+export const defineSeed = (seed) => seed;
 export const defineEndpoint = (endpoint) => {
   // A schema with these only makes sense as a field. Found here, the error names
   // the developer's file.

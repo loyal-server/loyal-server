@@ -6,6 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::database::{Database, Rights};
@@ -13,12 +14,16 @@ use crate::migrations::{self, Applied, Migration};
 use crate::{Result, set_up, text};
 
 const APP: &str = "app.db";
+/// A copy that becomes [`APP`] once it is complete.
+const UNFINISHED: &str = "app.db.new";
 const LOCK: &str = "lock";
 
 pub struct Folder {
     path: PathBuf,
     /// For a project on the developer's computer, whose data can be deleted.
     is_development: bool,
+    /// Nobody needs what is in it after a power cut.
+    is_temporary: bool,
     /// Keeps other servers out for as long as it is open.
     lock: Mutex<Option<File>>,
 }
@@ -39,6 +44,7 @@ impl Folder {
         Self {
             path: path.into(),
             is_development: false,
+            is_temporary: false,
             lock: Mutex::default(),
         }
     }
@@ -48,6 +54,19 @@ impl Folder {
             is_development: true,
             ..Self::new(path)
         }
+    }
+
+    /// Faster, because writes do not wait for the disk.
+    pub fn temporary(path: impl Into<PathBuf>) -> Self {
+        Self {
+            is_temporary: true,
+            ..Self::new(path)
+        }
+    }
+
+    /// Whether an app has stored something here.
+    pub fn has_data(&self) -> bool {
+        self.app().exists()
     }
 
     fn app(&self) -> PathBuf {
@@ -116,9 +135,10 @@ impl Folder {
             let mode: String = connection.query_row(mode, [], |row| row.get(0))?;
             // Every finished write must survive a power cut. macOS needs to be
             // told twice.
-            connection.pragma_update(None, "synchronous", "FULL")?;
-            connection.pragma_update(None, "fullfsync", true)?;
-            connection.pragma_update(None, "checkpoint_fullfsync", true)?;
+            let synchronous = if self.is_temporary { "OFF" } else { "FULL" };
+            connection.pragma_update(None, "synchronous", synchronous)?;
+            connection.pragma_update(None, "fullfsync", !self.is_temporary)?;
+            connection.pragma_update(None, "checkpoint_fullfsync", !self.is_temporary)?;
             Ok((connection, mode))
         };
         match connect() {
@@ -133,6 +153,16 @@ impl Folder {
     /// For the queries of endpoints, each with its name and what it may use. Must
     /// come after [`Self::migrate`].
     pub fn open(&self, users: &[(&str, Option<&Rights>)]) -> Result<Database> {
+        self.open_with(users, false)
+    }
+
+    /// Like [`Self::open`], with one more user after all others, who may use every
+    /// table. For seed data and tests, never for a finished app.
+    pub fn open_with_owner(&self, users: &[(&str, Option<&Rights>)]) -> Result<Database> {
+        self.open_with(users, true)
+    }
+
+    fn open_with(&self, users: &[(&str, Option<&Rights>)], has_owner: bool) -> Result<Database> {
         self.create().map_err(|error| self.problem(error))?;
         self.lock()?;
         let mut connections = vec![self.connect()?];
@@ -143,7 +173,49 @@ impl Folder {
                 .and_then(|connection| set_up(&connection).map(|()| connection));
             connections.push(connection.map_err(|error| self.database_problem(error))?);
         }
-        Database::start(connections, users)
+        Database::start(connections, users, has_owner)
+    }
+
+    /// Gives a folder without data a copy of what is in this one: all of it, or
+    /// nothing if this fails or is interrupted.
+    pub fn copy_to(&self, other: &Self) -> Result<()> {
+        other.create().map_err(|error| other.problem(error))?;
+        other.lock()?;
+        if other.has_data() {
+            return Err(other.problem("there is data in it already"));
+        }
+        let unfinished = other.path.join(UNFINISHED);
+        let copy = || {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let from = Connection::open_with_flags(self.app(), flags)?;
+            let mut to = Connection::open(&unfinished)?;
+            // All pages in one step.
+            Backup::new(&from, &mut to)?.step(-1)
+        };
+        let create = || {
+            match std::fs::remove_file(&unfinished) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true).mode(0o600);
+            options.open(&unfinished)
+        };
+        let file = create().map_err(|error| other.problem(error))?;
+        match copy() {
+            Ok(StepResult::Done) => {}
+            Ok(_) => return Err(self.problem("the database is in use")),
+            Err(error) => return Err(other.problem(text(error))),
+        }
+        let finish = || {
+            if other.is_temporary {
+                return std::fs::rename(&unfinished, other.app());
+            }
+            file.sync_all()?;
+            std::fs::rename(&unfinished, other.app())?;
+            File::open(&other.path)?.sync_all()
+        };
+        finish().map_err(|error| other.problem(error))
     }
 
     fn database_problem(&self, error: rusqlite::Error) -> String {
@@ -225,7 +297,7 @@ impl Folder {
         self.lock()?;
         // Nothing else, in case somebody keeps other files there. The log goes
         // first: without its database it would be of no use.
-        for end in ["-wal", "-shm", ""] {
+        for end in ["-wal", "-shm", "", ".new"] {
             let file = self.path.join(format!("{APP}{end}"));
             match std::fs::remove_file(&file) {
                 Err(error) if error.kind() != ErrorKind::NotFound => {
@@ -340,6 +412,36 @@ mod tests {
         assert!(status.is_rollback_safe && status.pending == [SECOND]);
         drop(running);
         assert_eq!(migrate(&other, &[first()]), Ok(0));
+    }
+
+    #[test]
+    fn a_copy_is_complete_and_private() {
+        let parent = TempDir::new().unwrap();
+        let from = Folder::temporary(parent.path().join("from"));
+        migrate(&from, &[first()]).unwrap();
+        // What is only in the log so far must come along.
+        let open = from.connect().unwrap();
+        open.execute("INSERT INTO a VALUES ('y')", []).unwrap();
+        let to = Folder::for_development(parent.path().join("to"));
+        std::fs::create_dir(&to.path).unwrap();
+        std::fs::write(to.path.join(UNFINISHED), "half of an earlier copy").unwrap();
+        from.copy_to(&to).unwrap();
+        assert_eq!(rows(&to), ["x", "y"]);
+        assert_eq!(migrate(&to, &[first()]), Ok(0));
+        open.execute("INSERT INTO a VALUES ('z')", []).unwrap();
+        assert_eq!(rows(&to), ["x", "y"]);
+        let mut names = Vec::new();
+        for file in std::fs::read_dir(&to.path).unwrap() {
+            let file = file.unwrap();
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            names.push(file.file_name().into_string().unwrap());
+        }
+        names.sort();
+        assert_eq!(names, [APP, LOCK]);
+
+        let problem = from.copy_to(&to).unwrap_err();
+        assert!(problem.contains("data in it already"), "{problem}");
+        assert_eq!(rows(&to), ["x", "y"]);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! The CLI sends one command on each line of our input, and gets one line back.
 
 mod fetches;
+mod fresh;
 mod page;
 mod tests;
 
@@ -17,6 +18,7 @@ use std::sync::Arc;
 
 use app_bundle::Bundle;
 use app_data::Folder;
+use fresh::Fresh;
 use runtime::{Address, Endpoints, Options, Outside, Proxies, Result, Server};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -30,6 +32,8 @@ enum Command {
     /// its front end follows.
     Server {
         bundle: PathBuf,
+        /// Fills a new database.
+        seed: Option<PathBuf>,
         /// From the project's `.env`.
         env: HashMap<String, String>,
     },
@@ -58,13 +62,14 @@ fn main() -> ExitCode {
         let result = tokio.block_on(async {
             match &arguments[..] {
                 // The results are printed already.
-                [command, app, tests] if command == "test" => {
+                [command, app, tests, seed @ ..] if command == "test" && seed.len() < 2 => {
                     // Values from the project's `.env`, which others could read in
                     // our arguments.
                     let env = std::io::read_to_string(std::io::stdin());
                     let env = env.map_err(|error| error.to_string())?;
                     let env = serde_json::from_str(&env).map_err(|_| USAGE)?;
-                    if !tests::run(app.as_ref(), tests.as_ref(), &env).await? {
+                    let seed = seed.first().map(Path::new);
+                    if !tests::run(app.as_ref(), tests.as_ref(), seed, &env).await? {
                         runtime::finish_log();
                         std::process::exit(1);
                     }
@@ -100,21 +105,25 @@ async fn run(port: &str, data: Folder) -> Result<()> {
     let (shown, watching) = watch::channel(Shown::default());
     tokio::spawn(page::serve(listener, watching));
     let mut loaded: Option<(String, Arc<Endpoints>)> = None;
+    let mut last_seed = None;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let command = serde_json::from_str(&line).map_err(|_| USAGE)?;
         match command {
-            Command::Server { bundle, env } => reply(&match load(&bundle, &env, &data).await {
-                Ok((version, endpoints)) => {
-                    let app = endpoints.app().clone();
-                    loaded = Some((version, endpoints.into()));
-                    Ok(app)
-                }
-                Err(problem) => {
-                    shown.send_modify(|shown| shown.problem = Some(problem.clone()));
-                    Err(problem)
-                }
-            }),
+            Command::Server { bundle, seed, env } => {
+                let loading = load(&bundle, seed.as_deref(), &env, &data, &mut last_seed);
+                reply(&match loading.await {
+                    Ok((version, endpoints)) => {
+                        let app = endpoints.app().clone();
+                        loaded = Some((version, endpoints.into()));
+                        Ok(app)
+                    }
+                    Err(problem) => {
+                        shown.send_modify(|shown| shown.problem = Some(problem.clone()));
+                        Err(problem)
+                    }
+                });
+            }
             Command::Client(file) => {
                 let (version, endpoints) = loaded.as_ref().ok_or(USAGE)?;
                 let site = open(&file)?;
@@ -140,6 +149,27 @@ async fn run(port: &str, data: Folder) -> Result<()> {
     Ok(())
 }
 
+/// Does nothing for an app that stores nothing.
+async fn make_data(
+    bundle: &Bundle,
+    seed: Option<&Bundle>,
+    env: &HashMap<String, String>,
+    data: &Folder,
+) -> Result<()> {
+    let migrations = runtime::migrations(bundle)?.len();
+    if migrations == 0 && seed.is_none() {
+        return Ok(());
+    }
+    // Other mistakes come first, since a migration must not change once it ran.
+    let app = runtime::describe(bundle).await?;
+    app.check_environment(env)?;
+    let fresh = Fresh::new(bundle, &app.version, seed).await?;
+    fresh.data.copy_to(data)?;
+    let seed = if seed.is_some() { ", and seed.ts" } else { "" };
+    eprintln!("made a new database. Migrations: {migrations}{seed}");
+    Ok(())
+}
+
 fn reply(result: &Result<impl serde::Serialize>) {
     let text = serde_json::to_string(result).expect("is plain data");
     println!("{text}");
@@ -150,12 +180,26 @@ fn open(file: &Path) -> Result<Bundle> {
     Bundle::open(bytes).map_err(|error| error.to_string())
 }
 
+/// `last_seed` identifies the content of `seed.ts` that was there before.
 async fn load(
     file: &Path,
+    seed: Option<&Path>,
     env: &HashMap<String, String>,
     data: &Folder,
+    last_seed: &mut Option<String>,
 ) -> Result<(String, Endpoints)> {
     let (bundle, options) = (open(file)?, Options::small());
+    let seed = seed.map(open).transpose()?;
+    if !data.has_data() {
+        make_data(&bundle, seed.as_ref(), env, data).await?;
+        *last_seed = None;
+    }
+    let id = seed.map_or(String::new(), |seed| seed.id().into());
+    if last_seed.replace(id.clone()).is_some_and(|last| last != id) {
+        eprintln!(
+            "seed.ts only fills new databases. To start over with one: script-server dev --reset"
+        );
+    }
     let endpoints =
         Endpoints::start(&bundle, &options, Outside::network(), env, Some(data)).await?;
     Ok((bundle.id().into(), endpoints))

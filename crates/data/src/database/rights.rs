@@ -75,6 +75,14 @@ impl Schema {
             .collect()
     }
 
+    /// Everything that migrations have made.
+    pub fn all(&self) -> Rights {
+        Rights {
+            read: Vec::new(),
+            write: self.tables.iter().cloned().collect(),
+        }
+    }
+
     pub fn allowed(
         &self,
         rights: &Rights,
@@ -142,7 +150,19 @@ impl Allowed {
     /// query can make up views, so that counts for nothing.
     pub fn refusal(&self, action: AuthAction) -> Option<String> {
         use AuthAction as A;
+        let only_rows =
+            "queries can only read and write rows. Use a migration for changes to tables";
         let missing = |verb: &str, list: &str, table: &str| {
+            let lowercase = table.to_ascii_lowercase();
+            if lowercase == HISTORY || lowercase.starts_with("sqlite_") {
+                return Some(match list {
+                    "read" => {
+                        format!("queries cannot read \"{table}\", which belongs to the server")
+                    }
+                    // Creating a table, for example, is a change to one of these.
+                    _ => only_rows.into(),
+                });
+            }
             Some(format!(
                 "this endpoint cannot {verb} \"{table}\". To allow it, add the name to \"db.{list}\" of the endpoint"
             ))
@@ -181,10 +201,7 @@ impl Allowed {
             A::Transaction { .. } | A::Savepoint { .. } => {
                 Some("a query cannot begin or end a transaction. Use db.batch".into())
             }
-            _ => Some(
-                "endpoints can only read and write rows. Use a migration for changes to tables"
-                    .into(),
-            ),
+            _ => Some(only_rows.into()),
         }
     }
 }

@@ -527,9 +527,10 @@ fn is_path(text: &str) -> bool {
 }
 
 impl App {
-    /// Whether the environment has all values that the app needs.
-    pub fn check_environment(&self) -> Result<()> {
-        Env::read(&self.env, &HashMap::new(), |name| std::env::var_os(name)).map(drop)
+    /// Whether the environment, together with `more`, has all values that the app
+    /// needs.
+    pub fn check_environment(&self, more: &HashMap<String, String>) -> Result<()> {
+        Env::read(&self.env, more, |name| std::env::var_os(name)).map(drop)
     }
 
     pub fn parse(description: &str) -> Result<Self> {
