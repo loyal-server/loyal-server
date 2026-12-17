@@ -108,7 +108,7 @@ export default defineEndpoint({
 
 - Before migrations, once a day, and with `my-app snapshot create`, also while the server runs. Both databases are copied as of the same moment, and each copy is checked.
 - The last 7 daily ones are kept, and those before the last 3 migrations. `SNAPSHOTS=off` is for operators with their own backups.
-- `my-app snapshot restore <name>` works as in [flow 9](01-app-flows.md#9-upgrade-and-roll-back): the server must be stopped, and the current data is kept as another snapshot. It marks the data as restored, so that phase 07 can end all sessions and access of agents.
+- `my-app snapshot restore <name>` works as in [flow 9](01-app-flows.md#9-upgrade-and-roll-back): the server must be stopped, and the current data is kept as another snapshot. Phase 07 ends all sessions and access of agents as part of this, before the data is put in place.
 - Snapshots are on the same disk. The docs must say clearly that operators have to copy them elsewhere.
 
 ### Settings and feature gates
@@ -137,7 +137,6 @@ Each ends with something that runs:
 1. **Data folder and migrations**, in `serve`, `dev` and `check`. *Built 2026-12-16. Tested on macOS and Linux arm64.*
    - `my-app check` lists new migrations and says whether the running version will still work after them. It changes nothing, and works while that version serves.
    - `serve` takes its port before it migrates, so that a server nobody could reach changes nothing.
-   - Until step 5 there is no snapshot before a migration.
    - `check` does not yet compare with `main` in git, as [flow 5](01-app-flows.md#5-git) has it. The database itself refuses changed and late migrations.
 2. **Queries in endpoints**, with rights for each table and limits. *Built 2026-12-16. Tested on macOS and Linux arm64.*
    - `all`, `first`, `run` and `batch` work.
@@ -166,8 +165,18 @@ Each ends with something that runs:
    - Migrations and seed data run once for `test`. Each test file then gets a copy. Tests in the same file share one.
    - `db` in seeds and tests is the same as in endpoints, with all tables. Tests and the app use the same database at the same time.
    - In tests, writes do not wait for the disk.
-5. **Snapshots**, restoring them, and the rules for going back to an older version.
-6. **Settings and feature gates.**
+5. **Snapshots**, restoring them, and the rules for going back to an older version. *Built 2026-12-16. Tested on macOS and Linux arm64.*
+   - Each is a folder in `DATA_DIR/snapshots/`, such as `before-1.5.0`, `daily-2026-12-16`, `manual-...` and `replaced-...`. It appears only when it is complete and checked. The last two kinds are never deleted automatically.
+   - `my-app snapshot` has `create`, `list` and `restore <name>`. Restoring asks for the name of the app, or takes `--yes`.
+   - A new `before-` snapshot replaces one for the same version, so a server that fails and restarts again and again does not push out the others.
+   - An older version that cannot start looks for the newest snapshot that it works with, and names it.
+   - Restoring refuses a damaged snapshot, and one that this version of the app does not work with. It also works if the current data is damaged.
+   - Without space for a copy, no migration runs. Daily snapshots are then left out, and the log says so.
+   - `dev` and `test` make none.
+   - In the VM, a snapshot of 367 MB takes 0.34 s. Meanwhile writes were 16% slower, and the slowest took 124 ms.
+   - Tried by hand with a full disk: writes fail, reads go on, and writes work again once there is space.
+   - A test kills a restore at 16 moments. Each time, either the old data or the new is there.
+6. **Settings and feature gates.** Snapshots must then copy `system.db` as of the same moment.
 
 ## Done when
 

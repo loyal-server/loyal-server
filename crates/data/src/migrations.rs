@@ -218,8 +218,27 @@ pub fn applied(connection: &Connection) -> rusqlite::Result<Vec<Applied>> {
     rows.collect()
 }
 
+/// Why a version of the app cannot use a database.
+pub struct Refused {
+    pub problem: String,
+    /// An earlier state of the database could do.
+    pub is_too_new: bool,
+}
+
+impl From<String> for Refused {
+    fn from(problem: String) -> Self {
+        Self {
+            problem,
+            is_too_new: false,
+        }
+    }
+}
+
 /// Those that have not run yet. Both lists are in order.
-pub fn pending<'a>(migrations: &'a [Migration], applied: &[Applied]) -> Result<&'a [Migration]> {
+pub fn pending<'a>(
+    migrations: &'a [Migration],
+    applied: &[Applied],
+) -> std::result::Result<&'a [Migration], Refused> {
     let mut unknown = Vec::new();
     for one in applied {
         match migrations
@@ -230,7 +249,8 @@ pub fn pending<'a>(migrations: &'a [Migration], applied: &[Applied]) -> Result<&
                 return Err(format!(
                     "{MIGRATIONS}{}: this has changed since it ran on this database. Undo the change, and write a new migration instead",
                     one.name
-                ));
+                )
+                .into());
             }
             Some(_) => {}
             None => unknown.push(one),
@@ -239,10 +259,14 @@ pub fn pending<'a>(migrations: &'a [Migration], applied: &[Applied]) -> Result<&
     let unsafe_ones = unknown.iter().filter(|one| !one.is_rollback_safe);
     let names: Vec<_> = unsafe_ones.map(|one| one.name.as_str()).collect();
     if !names.is_empty() {
-        return Err(format!(
-            "the database was changed by a newer version of the app, and this version does not work with: {}\nStart the newer version",
+        let problem = format!(
+            "the database was changed by a newer version of the app, and this version does not work with: {}",
             names.join(", ")
-        ));
+        );
+        return Err(Refused {
+            problem,
+            is_too_new: true,
+        });
     }
     let Some(last) = applied.last() else {
         return Ok(migrations);
@@ -252,7 +276,8 @@ pub fn pending<'a>(migrations: &'a [Migration], applied: &[Applied]) -> Result<&
         return Err(format!(
             "{MIGRATIONS}{}: this comes before {}, which has run on this database already. Give it a newer time in its name",
             late.name, last.name
-        ));
+        )
+        .into());
     }
     let first = migrations.partition_point(|migration| migration.name <= last.name);
     Ok(&migrations[first..])
@@ -550,7 +575,7 @@ mod tests {
         };
         let both = [first.clone(), second.clone()];
         let names = |migrations: &[Migration], applied: &[Applied]| -> Result<Vec<String>> {
-            let pending = pending(migrations, applied)?;
+            let pending = pending(migrations, applied).map_err(|refused| refused.problem)?;
             Ok(pending.iter().map(|one| one.name.clone()).collect())
         };
         assert_eq!(names(&both, &[]).unwrap().len(), 2);

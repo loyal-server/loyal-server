@@ -154,8 +154,7 @@ fn migrate(data: Option<&Folder>, migrations: &[Migration], version: &str) -> Re
     let Some(data) = data else {
         return needs_no_data(migrations);
     };
-    let before = |name: &str| log!("running the migration {name}");
-    let count = data.migrate(migrations, version, before)?;
+    let count = data.migrate(migrations, version, |step| log!("{step}"))?;
     if count > 0 {
         log!("the database is up to date. New migrations: {count}");
     }

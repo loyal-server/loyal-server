@@ -6,24 +6,26 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::database::{Database, Rights};
-use crate::migrations::{self, Applied, Migration};
+use crate::migrations::{self, Applied, Migration, Refused};
+use crate::snapshots::{self, Snapshot};
 use crate::{Result, set_up, text};
 
-const APP: &str = "app.db";
+pub const APP: &str = "app.db";
 /// A copy that becomes [`APP`] once it is complete.
-const UNFINISHED: &str = "app.db.new";
+pub const UNFINISHED: &str = "app.db.new";
 const LOCK: &str = "lock";
 
 pub struct Folder {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     /// For a project on the developer's computer, whose data can be deleted.
     is_development: bool,
     /// Nobody needs what is in it after a power cut.
     is_temporary: bool,
+    /// Before migrations and every day.
+    pub(crate) makes_snapshots: bool,
     /// Keeps other servers out for as long as it is open.
     lock: Mutex<Option<File>>,
 }
@@ -34,6 +36,8 @@ pub struct Status {
     pub pending: Vec<String>,
     /// Whether the version before this one still works after them.
     pub is_rollback_safe: bool,
+    /// Whether there would be a snapshot before them.
+    pub has_snapshot: bool,
     /// No app has used the folder yet.
     pub is_new: bool,
 }
@@ -45,6 +49,7 @@ impl Folder {
             path: path.into(),
             is_development: false,
             is_temporary: false,
+            makes_snapshots: true,
             lock: Mutex::default(),
         }
     }
@@ -52,6 +57,7 @@ impl Folder {
     pub fn for_development(path: impl Into<PathBuf>) -> Self {
         Self {
             is_development: true,
+            makes_snapshots: false,
             ..Self::new(path)
         }
     }
@@ -60,7 +66,16 @@ impl Folder {
     pub fn temporary(path: impl Into<PathBuf>) -> Self {
         Self {
             is_temporary: true,
+            makes_snapshots: false,
             ..Self::new(path)
+        }
+    }
+
+    /// For those who have backups of their own.
+    pub fn without_snapshots(self) -> Self {
+        Self {
+            makes_snapshots: false,
+            ..self
         }
     }
 
@@ -69,11 +84,11 @@ impl Folder {
         self.app().exists()
     }
 
-    fn app(&self) -> PathBuf {
+    pub(crate) fn app(&self) -> PathBuf {
         self.path.join(APP)
     }
 
-    fn problem(&self, error: impl std::fmt::Display) -> String {
+    pub(crate) fn problem(&self, error: impl std::fmt::Display) -> String {
         format!("the data folder {}: {error}", self.path.display())
     }
 
@@ -94,7 +109,7 @@ impl Folder {
     }
 
     /// Does nothing if this process has it already.
-    fn lock(&self) -> Result<()> {
+    pub(crate) fn lock(&self) -> Result<()> {
         let mut held = self.lock.lock().unwrap();
         if held.is_some() {
             return Ok(());
@@ -185,33 +200,12 @@ impl Folder {
             return Err(other.problem("there is data in it already"));
         }
         let unfinished = other.path.join(UNFINISHED);
-        let copy = || {
-            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-            let from = Connection::open_with_flags(self.app(), flags)?;
-            let mut to = Connection::open(&unfinished)?;
-            // All pages in one step.
-            Backup::new(&from, &mut to)?.step(-1)
-        };
-        let create = || {
-            match std::fs::remove_file(&unfinished) {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true).mode(0o600);
-            options.open(&unfinished)
-        };
-        let file = create().map_err(|error| other.problem(error))?;
-        match copy() {
-            Ok(StepResult::Done) => {}
-            Ok(_) => return Err(self.problem("the database is in use")),
-            Err(error) => return Err(other.problem(text(error))),
+        match std::fs::remove_file(&unfinished) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(other.problem(error)),
+            _ => {}
         }
+        snapshots::copy(&self.app(), &unfinished)?;
         let finish = || {
-            if other.is_temporary {
-                return std::fs::rename(&unfinished, other.app());
-            }
-            file.sync_all()?;
             std::fs::rename(&unfinished, other.app())?;
             File::open(&other.path)?.sync_all()
         };
@@ -223,13 +217,13 @@ impl Folder {
     }
 
     /// Brings the database to the state that this version of the app needs, or
-    /// leaves it as it is. Calls `before` with the name of each migration that
-    /// is about to run, and returns how many did.
+    /// leaves it as it is. Calls `say` with each step that it is about to do, and
+    /// returns how many migrations ran.
     pub fn migrate(
         &self,
         migrations: &[Migration],
         version: &str,
-        before: impl FnMut(&str),
+        mut say: impl FnMut(&str),
     ) -> Result<usize> {
         // An older version without migrations must still look at what is there.
         if migrations.is_empty() && !self.app().exists() {
@@ -241,6 +235,11 @@ impl Folder {
         let applied = migrations::applied(&connection).map_err(|e| self.database_problem(e))?;
         let pending = self.pending(migrations, &applied)?;
         if !pending.is_empty() {
+            if self.makes_snapshots && !applied.is_empty() {
+                say("making a snapshot");
+                self.snapshot_before(version)?;
+            }
+            let before = |name: &str| say(&format!("running the migration {name}"));
             migrations::run(connection, pending, version, before)?;
         }
         Ok(pending.len())
@@ -251,11 +250,23 @@ impl Folder {
         migrations: &'a [Migration],
         applied: &[Applied],
     ) -> Result<&'a [Migration]> {
-        migrations::pending(migrations, applied).map_err(|problem| match self.is_development {
-            true => format!(
-                "{problem}\nOr start over with an empty database: script-server dev --reset"
-            ),
-            false => problem,
+        migrations::pending(migrations, applied).map_err(|refused| {
+            let Refused {
+                problem,
+                is_too_new,
+            } = refused;
+            if self.is_development {
+                return format!("{problem}\nOr start over with a new database: script-server dev --reset");
+            }
+            if !is_too_new {
+                return problem;
+            }
+            match self.find_snapshot_for(migrations) {
+                Some(Snapshot { name, .. }) => format!(
+                    "{problem}\nStart the newer version. Or go back to the data from before the change, and lose what was saved since: snapshot restore {name}"
+                ),
+                None => format!("{problem}\nStart the newer version"),
+            }
         })
     }
 
@@ -282,7 +293,12 @@ impl Folder {
             }
         };
         let pending = self.pending(migrations, &applied)?;
+        let has_snapshot = self.makes_snapshots && !pending.is_empty() && !applied.is_empty();
+        if has_snapshot {
+            self.check_space()?;
+        }
         Ok(Status {
+            has_snapshot,
             pending: pending.iter().map(|one| one.name().into()).collect(),
             is_rollback_safe: pending.iter().all(Migration::is_rollback_safe),
             is_new,
@@ -359,7 +375,7 @@ mod tests {
         let mut names = Vec::new();
         let before = |name: &str| names.push(name.to_string());
         assert_eq!(folder.migrate(&[first()], "1.0.0", before), Ok(1));
-        assert_eq!(names, [FIRST]);
+        assert_eq!(names, [format!("running the migration {FIRST}")]);
         assert_eq!(migrate(&folder, &[first()]), Ok(0));
         assert_eq!(rows(&folder), ["x"]);
         assert!(folder.status(&[first()]).unwrap().pending.is_empty());

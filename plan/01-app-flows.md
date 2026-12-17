@@ -316,10 +316,10 @@ Restoring loses everything written since the snapshot, so the command says so an
 
 ```
 $ my-app-1.4.0 snapshot restore before-1.5.0
-  This replaces all data with the snapshot from 14:30 today.
+  This replaces all data with the snapshot before-1.5.0 from 2026-12-16 14:30 UTC.
   Anything saved since then (2 hours 10 minutes) will be lost.
-  The current data will be kept as snapshot replaced-1640.
-  Type the environment name to continue:
+  The current data will be kept as another snapshot.
+  Type the name of the app, my-app, to continue:
 ```
 
 - A snapshot covers the app and system databases together, so users and their data stay in step.

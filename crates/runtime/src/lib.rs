@@ -22,6 +22,7 @@ mod rate;
 mod room;
 mod schema;
 mod site;
+mod snapshots;
 mod text;
 mod wire;
 mod worker;
@@ -43,10 +44,13 @@ pub use pool::{Answer, Caller, Given, Options, QUEUE_TIME, Rules, Terms};
 pub use program::{Failure, Program};
 pub use query::{is_used_by as uses_query, write as write_query};
 pub use schema::Schema;
+pub use snapshots::snapshot_daily;
 pub use wire::Requests;
 
 /// Names the folder for the app's data.
 pub const DATA_DIR: &str = "DATA_DIR";
+/// "off" for operators with backups of their own.
+pub const SNAPSHOTS: &str = "SNAPSHOTS";
 
 pub type Result<T> = std::result::Result<T, String>;
 

@@ -1934,3 +1934,172 @@ fn a_server_killed_during_writes_loses_nothing_it_has_answered() {
         }
     }
 }
+
+/// Runs `snapshot` with these arguments, and types `input`.
+fn snapshot(arguments: &[&str], data: &Path, input: &str) -> (bool, String) {
+    let mut child = Command::new(RUNTIME)
+        .arg("snapshot")
+        .args(arguments)
+        .env("DATA_DIR", data)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It can end without reading this.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    let output = child.wait_with_output().unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(text).unwrap())
+}
+
+#[test]
+fn an_upgrade_can_be_undone() {
+    let names = (
+        "names",
+        "db: { write: ['a'] },",
+        "if (input.name) await db.run(sql`INSERT INTO a (name) VALUES (${input.name})`);
+         return (await db.all(sql`SELECT name FROM a ORDER BY id`)).map((row) => row.name).join();",
+    );
+    let old = app_with_data(&[names]);
+    let mut new = old.clone();
+    let sql = "ALTER TABLE a DROP COLUMN size;";
+    new.insert("migrations/20260102000000_b.sql".into(), sql.into());
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let path = data.to_str().unwrap();
+    let start = |files: &Files| Server::start_with(files, &[], &[("DATA_DIR", path)]);
+    let add = |server: &Server, name: &str| {
+        let answer = server.call("names", &format!(r#"{{"name":"{name}"}}"#));
+        serde_json::from_str::<String>(&answer.body).unwrap()
+    };
+
+    let (is_ok, text) = snapshot(&["create"], data, "");
+    assert!(!is_ok && text.contains("no data in it yet"), "{text}");
+    let server = start(&old);
+    server.expect_log("made the snapshot daily-");
+    add(&server, "one");
+    let (is_ok, text) = snapshot(&["create"], data, "");
+    assert!(
+        is_ok && text.contains("made the snapshot manual-"),
+        "{text}"
+    );
+    let (_, text) = run("check", &new, Some(data), "0");
+    assert!(
+        text.contains("restoring the snapshot that is made"),
+        "{text}"
+    );
+    let old_bundle = save(&old);
+    let old_bundle = old_bundle.path().to_str().unwrap();
+    let restore = ["restore", "before-1", old_bundle];
+    let (is_ok, text) = snapshot(&restore, data, "test\n");
+    assert!(!is_ok && text.contains("there is no snapshot"), "{text}");
+    drop(server);
+
+    let server = start(&new);
+    server.expect_log("making a snapshot");
+    assert_eq!(add(&server, "two"), "one,two");
+    let (is_ok, text) = snapshot(&restore, data, "test\n");
+    assert!(
+        !is_ok && text.contains("another server is using it"),
+        "{text}"
+    );
+    drop(server);
+
+    let (is_ok, text) = run("serve", &old, Some(data), "0");
+    assert!(
+        !is_ok && text.contains("snapshot restore before-1"),
+        "{text}"
+    );
+    for input in ["", "yes\n"] {
+        let (is_ok, text) = snapshot(&restore, data, input);
+        assert!(!is_ok && text.contains("nothing was changed"), "{text}");
+        assert!(text.contains("(less than a minute) will be lost"), "{text}");
+    }
+    let (is_ok, text) = snapshot(&restore, data, "test\n");
+    assert!(is_ok, "{text}");
+    let kept = text.trim().rsplit(' ').next().unwrap();
+    assert!(kept.starts_with("replaced-"), "{text}");
+    let server = start(&old);
+    assert_eq!(add(&server, "three"), "one,three");
+    drop(server);
+
+    let new_bundle = save(&new);
+    let restore = [
+        "restore",
+        kept,
+        new_bundle.path().to_str().unwrap(),
+        "--yes",
+    ];
+    let (is_ok, text) = snapshot(&restore, data, "");
+    assert!(is_ok, "{text}");
+    assert_eq!(add(&start(&new), "four"), "one,two,four");
+    let (_, text) = snapshot(&["list"], data, "");
+    for name in ["daily-", "manual-", "before-1 ", "replaced-"] {
+        assert!(text.contains(name), "{text}");
+    }
+
+    let files = [&old, &new].map(save);
+    for value in ["off", "never"] {
+        let output = Command::new(RUNTIME)
+            .arg("check")
+            .arg(files[1].path())
+            .envs([("DATA_DIR", path), ("SNAPSHOTS", value)])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), value == "off", "{output:?}");
+    }
+}
+
+/// Whatever the moment, either the old or the new data is there.
+#[test]
+fn restoring_can_be_killed_at_any_moment() {
+    let files = app_with_data(&[(
+        "state",
+        "db: { write: ['a', 'counter'] },",
+        "if (input.fill) {
+      await db.run(sql`WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 3000) INSERT INTO a (data) SELECT zeroblob(5000) FROM n`);
+    }
+    if (input.n) await db.run(sql`UPDATE counter SET n = ${Number(input.n)}`);
+    const { c } = await db.first(sql`SELECT count(*) AS c, sum(length(data)) FROM a`);
+    return `${(await db.first(sql`SELECT n FROM counter`)).n} ${c}`;",
+    )]);
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let path = data.to_str().unwrap();
+    let start = || Server::start_with(&files, &[], &[("DATA_DIR", path), ("SNAPSHOTS", "off")]);
+    let state = |input: &str| {
+        let body = start().call("state", input).body;
+        serde_json::from_str::<String>(&body).unwrap_or_else(|_| panic!("{body}"))
+    };
+    assert_eq!(state(r#"{"fill":"1","n":"1"}"#), "1 3000");
+    let (_, text) = snapshot(&["create"], data, "");
+    let name = text.trim().rsplit(' ').next().unwrap().to_string();
+    let bundle = save(&files);
+    let restore = || {
+        let mut command = Command::new(RUNTIME);
+        command.args(["snapshot", "restore", &name, "--yes"]);
+        command.arg(bundle.path()).env("DATA_DIR", data);
+        command.stdout(Stdio::null());
+        command
+    };
+    assert_eq!(state(r#"{"fill":"1","n":"2"}"#), "2 6000");
+    let begun = Instant::now();
+    assert!(restore().status().unwrap().success());
+    let whole = begun.elapsed();
+    assert_eq!(state("{}"), "1 3000");
+    let mut seen = [0, 0];
+    for step in 0..16 {
+        assert_eq!(state(r#"{"n":"2"}"#), "2 3000");
+        let mut child = restore().spawn().unwrap();
+        std::thread::sleep(whole * step / 14);
+        let _ = child.kill();
+        child.wait().unwrap();
+        match state("{}").as_str() {
+            "1 3000" => seen[0] += 1,
+            "2 3000" => seen[1] += 1,
+            other => panic!("{other}"),
+        }
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+}

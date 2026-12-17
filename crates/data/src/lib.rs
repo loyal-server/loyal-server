@@ -4,6 +4,7 @@
 mod database;
 mod folder;
 mod migrations;
+mod snapshots;
 
 use rusqlite::Connection;
 use rusqlite::config::DbConfig;
@@ -12,6 +13,7 @@ use rusqlite::limits::Limit;
 pub use database::{Database, Problem, Query, Rights, Transaction};
 pub use folder::{Folder, Status};
 pub use migrations::{Checked, Migration, check, new_name};
+pub use snapshots::{Restore, Snapshot, now};
 
 pub type Result<T> = std::result::Result<T, String>;
 

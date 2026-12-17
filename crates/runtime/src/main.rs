@@ -5,12 +5,13 @@ use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use app_bundle::{ABOUT, About, Bundle};
 use app_data::{Folder, Status};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use runtime::{
-    Address, DATA_DIR, Endpoints, Options, Outside, PUBLIC_URL, Proxies, Result, Server,
+    Address, DATA_DIR, Endpoints, Options, Outside, PUBLIC_URL, Proxies, Result, SNAPSHOTS, Server,
     TRUSTED_PROXIES,
 };
 
@@ -54,6 +55,26 @@ enum Command {
         /// The app, if none is attached to this program
         bundle: Option<PathBuf>,
     },
+    /// Copies of all data, kept in the data folder
+    #[command(subcommand)]
+    Snapshot(SnapshotCommand),
+}
+
+#[derive(Subcommand)]
+enum SnapshotCommand {
+    /// Make one now. Also works while the app runs
+    Create,
+    /// Show all, the newest first
+    List,
+    /// Replace all data with a snapshot. The app must be stopped
+    Restore {
+        name: String,
+        /// The app, if none is attached to this program
+        bundle: Option<PathBuf>,
+        /// Do not ask before replacing the data
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -87,12 +108,26 @@ fn main_command() -> Result<()> {
             let hide = |command: clap::Command| command.mut_arg("bundle", |arg| arg.hide(true));
             command = command.mut_subcommand(name, hide);
         }
+        command = command.mut_subcommand("snapshot", |snapshot| {
+            snapshot.mut_subcommand("restore", |restore| {
+                restore.mut_arg("bundle", |arg| arg.hide(true))
+            })
+        });
     }
     let args = Args::from_arg_matches(&command.get_matches()).map_err(|error| error.to_string())?;
     match args.command {
         Command::Describe { bundle } => run(describe(open(attached, bundle)?)),
         Command::Check { bundle } => run(check(open(attached, bundle)?)),
         Command::Verify { bundle } => verify(&open(attached, bundle)?),
+        Command::Snapshot(SnapshotCommand::Create) => {
+            println!("made the snapshot {}", data_folder()?.create_snapshot()?);
+            Ok(())
+        }
+        Command::Snapshot(SnapshotCommand::List) => list_snapshots(&data_folder()?),
+        Command::Snapshot(SnapshotCommand::Restore { name, bundle, yes }) => {
+            let bundle = open(attached, bundle)?;
+            run(restore(&bundle, &data_folder()?, &name, yes))
+        }
         Command::Serve {
             bundle,
             host,
@@ -160,12 +195,80 @@ impl Settings {
             value => Ok(value.ok()),
         };
         let data = std::env::var_os(DATA_DIR).filter(|path| !path.is_empty());
+        let data = data.map(Folder::new);
+        let data = match value(SNAPSHOTS)?.as_deref() {
+            None | Some("" | "on") => data,
+            Some("off") => data.map(Folder::without_snapshots),
+            Some(_) => return Err(format!("{SNAPSHOTS} can only be \"on\" or \"off\"")),
+        };
         Ok(Self {
             public: Address::parse(value(PUBLIC_URL)?.as_deref())?,
             proxies: Proxies::parse(value(TRUSTED_PROXIES)?.as_deref())?,
-            data: data.map(Folder::new),
+            data,
         })
     }
+}
+
+fn data_folder() -> Result<Folder> {
+    let path = std::env::var_os(DATA_DIR).filter(|path| !path.is_empty());
+    let path = path.ok_or_else(|| format!("set {DATA_DIR} to the folder with the app's data"))?;
+    Ok(Folder::new(path))
+}
+
+fn list_snapshots(data: &Folder) -> Result<()> {
+    let all = data.snapshots()?;
+    if all.is_empty() {
+        println!("there are no snapshots yet");
+    }
+    for one in all {
+        let size = one.size as f64 / 1e6;
+        println!("{:<32} {}  {size:>9.1} MB", one.name, one.time()?);
+    }
+    Ok(())
+}
+
+/// Such as "2 hours 10 minutes".
+fn duration(seconds: i64) -> String {
+    let minutes = seconds.max(0) / 60;
+    let (days, hours, minutes) = (minutes / 60 / 24, minutes / 60 % 24, minutes % 60);
+    let units = [(days, "day"), (hours, "hour"), (minutes, "minute")];
+    let units = units.iter().filter(|(count, _)| *count > 0).take(2);
+    let parts = units.map(|(count, unit)| match count {
+        1 => format!("1 {unit}"),
+        _ => format!("{count} {unit}s"),
+    });
+    match parts.collect::<Vec<_>>().join(" ") {
+        text if text.is_empty() => "less than a minute".into(),
+        text => text,
+    }
+}
+
+async fn restore(bundle: &Bundle, data: &Folder, name: &str, yes: bool) -> Result<()> {
+    let app = runtime::describe(bundle).await?.name;
+    let restore = data.prepare_restore(name, &runtime::migrations(bundle)?)?;
+    let snapshot = &restore.snapshot;
+    println!(
+        "This replaces all data with the snapshot {name} from {}.
+Anything saved since then ({}) will be lost.
+The current data will be kept as another snapshot.",
+        snapshot.time()?,
+        duration((app_data::now() - snapshot.created) / 1000)
+    );
+    if !yes {
+        print!("Type the name of the app, {app}, to continue: ");
+        let mut answer = String::new();
+        let asked = std::io::stdout().flush();
+        let read = asked.and_then(|()| std::io::stdin().read_line(&mut answer));
+        read.map_err(|error| error.to_string())?;
+        if answer.trim() != app {
+            return Err("\nnothing was changed".into());
+        }
+    }
+    match restore.run()? {
+        Some(kept) => println!("restored. The data from before is the snapshot {kept}"),
+        None => println!("restored"),
+    }
+    Ok(())
 }
 
 /// Reports everything that would stop the app from starting.
@@ -209,16 +312,20 @@ fn check_data(data: Option<&Folder>, bundle: &Bundle) -> Result<Option<String>> 
     let Status {
         pending,
         is_rollback_safe,
+        has_snapshot,
         is_new,
     } = data.status(&migrations)?;
     if pending.is_empty() {
         return Ok(Some("data folder. New migrations: none".into()));
     }
-    let after = match (is_new, is_rollback_safe) {
-        (true, _) => "",
-        (false, true) => "\nThe version that runs now will still work afterwards",
-        (false, false) => {
-            "\nThe version that runs now will NOT work afterwards. Make a copy of the data folder before, while the app is stopped"
+    let after = match (is_new, is_rollback_safe, has_snapshot) {
+        (true, ..) => "",
+        (_, true, _) => "\nThe version that runs now will still work afterwards",
+        (_, false, true) => {
+            "\nThe version that runs now will NOT work afterwards. Going back to it means restoring the snapshot that is made before the migrations"
+        }
+        (_, false, false) => {
+            "\nThe version that runs now will NOT work afterwards, and SNAPSHOTS is off. Make sure that you have a copy of the data"
         }
     };
     let (count, names) = (pending.len(), pending.join("\n  "));
@@ -232,6 +339,7 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         proxies,
         data,
     } = Settings::read()?;
+    let data = data.map(Arc::new);
     // Before anything in the database changes, since this fails often.
     let socket = runtime::reserve(address)?;
     let endpoints = Endpoints::start(
@@ -239,7 +347,7 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         &options,
         Outside::network(),
         &HashMap::new(),
-        data.as_ref(),
+        data.as_deref(),
     )
     .await?;
     let title = format!("{} {}", endpoints.app().name, endpoints.app().version);
@@ -254,6 +362,9 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
     };
     let server = Server::new(endpoints.into(), bundle.into(), public.into(), proxies);
     let listener = runtime::listen(socket)?;
+    if let Some(data) = data {
+        runtime::snapshot_daily(data);
+    }
     let address = listener.local_addr().map_err(|error| error.to_string())?;
     // A script may read only the first line and go. `println!` would then end this
     // program.
