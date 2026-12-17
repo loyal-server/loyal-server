@@ -1,36 +1,168 @@
 # 07: Auth
 
+> **Design approved 2026-12-16.**
+
 **Goal:** built-in user management that app developers do not need to write or secure themselves.
 
-## Build order
+## What was tried
 
-Each step is usable on its own, so later ones can move out of v1 if needed.
+On a Mac, 2026-12-16:
 
-1. Users, roles, permissions and server-side sessions.
-2. Email + password, with verification and reset.
-3. Scoped API tokens.
-4. OAuth/OIDC sign-in.
-5. Passkeys.
+| Question | Result |
+|---|---|
+| What does checking a password cost? | 13 ms and 19 MB of memory with Argon2id at the settings that OWASP suggests |
+| What does it cost to look up the session and user on every request? | 3 µs with 500,000 sessions. So nothing has to be cached, and ending a session applies to the next request |
+| Can passkeys work without OpenSSL, which would make the executable harder to run everywhere? | Yes. `webauthn-rs` no longer needs it |
+| Can email be sent with the TLS code that we already have? | Yes, with `lettre` |
+| Can the safest kind of cookie be used on `localhost`? | Not in Safari, and Chrome refuses its name there. So `localhost` gets a plainer one |
 
-## Scope
+The last row comes from WebKit's and the HTTP working group's bug reports, not from a test of ours.
 
-- Enforcing each endpoint's `access` rule before its handler runs.
-- Creating the first admin through a one-time setup code printed at startup. No default password.
-- Session listing and revocation, sign-in rate limits, and account linking across sign-in methods.
-- Default sign-in pages that an app can restyle or replace.
+## Main choices
 
-## Approach
+1. **An account exists only once its email address is proven.** Signing up means typing an address, opening the link in the email, and choosing a password. Invitations and forgotten passwords use the same link. So nobody can prepare an account with someone else's address.
+2. **Every user has exactly one role**, from a list in `app.config.ts`. Endpoints list the roles that may call them. There are no separate permissions: the endpoint's list is the permission. Several roles for each user can be added later.
+3. **The developer must say whether strangers can sign up**: `signUp: "open"` or `"invited"`. There is no default, since guessing wrong either way is bad.
+4. **Sign-in pages belong to the server.** An app can change their colors, font and logo with a CSS file, but cannot replace them in v1. This is stricter than the earlier plan. Otherwise every npm package in the front end would see passwords, and phase 10 needs a consent page that apps cannot weaken.
+5. **Accounts of other providers are never linked silently.** If a Google account has the same address as an existing user, they must first sign in the way they did before. Google itself says that it cannot vouch for every address it reports.
+6. **API tokens always have scopes and an end date**, and reach only endpoints that name a scope. A token cannot do everything its user can.
+7. **Admin accounts move to phase 09.** There is no dashboard to sign in to yet. Until then, the operator manages users with `my-app users`.
 
-- Passwords are hashed with Argon2 in Rust, off the request threads. JS never sees hashes.
-- Sessions use secure, HTTP-only cookies. Tokens are stored hashed and shown once.
-- Model every request as a user plus the thing acting for them (browser session, API token or agent), with its own scopes. Phase 10 depends on this and it is hard to add later.
-- Admin users are a separate role set from app users, and admin sign-in requires a passkey or second factor once step 5 exists.
-- Verification and reset need outgoing email, so this phase adds an SMTP setting. Dev mode prints emails to the terminal.
-- Link an OAuth account to an existing user only when the provider confirms the email is verified.
-- Passkeys are tied to a domain, so they do not move between staging and production. Every account needs another way to recover access.
+## Details
+
+### In the app
+
+```ts
+// app.config.ts
+roles: ["customer", "staff"],      // New users get the first one
+signIn: {
+  signUp: "open",                  // Or "invited"
+  password: true,
+  passkeys: true,
+  google: true,
+  tokens: true,
+},
+```
+
+```ts
+// endpoints/orders.list.ts
+access: ["customer", "staff"],     // Or "public", or "user" for every role
+scope: "orders:read",              // For tokens and agents
+mcp: { expose: true, readOnly: true },
+async handler({ user, db }) {
+  return db.all(sql`SELECT id, total FROM orders WHERE user_id = ${user.id}`);
+},
+```
+
+- `user` has `id`, `email` and `role`. With `access: "public"` it can be `null`, and the types say so. `via` is `"browser"`, `"token"` or, from phase 10, `"agent"`.
+- The server checks `access` before a worker gets the call. Without sign-in the answer is 401 `sign_in_required`, and with the wrong role 403 `not_allowed`.
+- `scope` moves from `mcp` to the endpoint itself, since tokens use it too.
+- IDs are random text and never used again. Apps store them in their own tables. A foreign key to users is not possible, because they are in `system.db`.
+- **The server protects endpoints, not static files.** Anyone can load the front end, so it must not contain secrets.
+- The front end gets `user`, `signIn()` and `signOut()` from `script-server/client`. `signIn()` goes to the server's page and comes back.
+
+### Every request has a user and a way
+
+Code in the server never passes on only a user. It passes on the user together with what acts for them: a browser session, a token, or in phase 10 an agent, each with its own scopes. A token or agent can do at most what its user can do at that moment.
+
+### Sessions
+
+- The cookie holds a random value. The database has only its hash.
+- With HTTPS the cookie is `__Host-session`, `Secure`, `HttpOnly` and `SameSite=Lax`. On `localhost` it lacks `Secure`, and its name contains the app's, because all ports share their cookies.
+- Every sign-in makes a new session, so one planted in the browser beforehand is worth nothing.
+- A session ends after 30 days without use, and after 90 days in any case.
+- Changing the password ends all other sessions. The user is asked whether tokens should end too.
+- A request that changes something and has a session cookie must come from the app's own pages. Until now, a request that did not say where it came from was accepted. With a cookie it is refused.
+
+### Email and passwords
+
+- `SMTP_URL` and `MAIL_FROM` set up email. An app with open sign-up does not start without them, except in `dev`, where mail is printed to the terminal.
+- An app with `signUp: "invited"` works without email: `my-app users invite` prints the link, and the operator passes it on.
+- Links work once, for 1 hour, and invitations for 7 days. Opening one only shows a page with a button, because mail filters open links too.
+- Signing up with an address that has an account gives the same answer as any other. The email then says that there is an account.
+- A password has at least 12 characters, with no rules about which ones. Common ones, and those that contain the address or the app's name, are refused. NIST asks for 15 if there is no second factor, which we think would lead to more forgotten passwords.
+- Hashing runs on its own threads, at most one for every two processors, so that a flood of sign-ins cannot stop the app.
+- After 5 wrong passwords in 15 minutes, that client has to wait for that account. After 100 in an hour from all clients, passwords stop working for that account for an hour. The owner can still use a link by email, so nobody can lock them out.
+
+### API tokens
+
+- Users make them on their account page: a name, scopes, and an end date of at most a year, 90 days if not changed. The token is shown once, and the database has only its hash.
+- They are sent as `Authorization: Bearer ...`. Such a request ignores cookies.
+- A missing scope gives 403 `missing_scope` with its name.
+
+### Other providers
+
+- Google, GitHub, and any provider that supports OpenID Connect, such as one Microsoft Entra organization.
+- The developer names them, and the operator sets values such as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+- An account is recognized by the provider's own ID for it, never by its email address.
+- A new user whose address the provider does not vouch for has to confirm it by email first.
+
+### Passkeys
+
+- They are added on the account page, and can then be used instead of the password.
+- They belong to the domain in `PUBLIC_URL`. Those from staging do not work in production, and changing the domain makes all of them useless. Email remains the way back in.
+
+### Account page
+
+`/auth/account` shows the password, passkeys, linked accounts, sessions and tokens, and can end or remove each. Adding a way to sign in, or making a token, asks for the password again if the last sign-in was more than 10 minutes ago. Users without one confirm in the way they signed in.
+
+### For the operator
+
+```
+$ my-app users
+$ my-app users invite sam@a.example --role staff
+$ my-app users role sam@a.example customer
+$ my-app users sign-out sam@a.example
+$ my-app users disable sam@a.example
+$ my-app users delete sam@a.example
+```
+
+- All of them also work while the server runs, and apply to the next request.
+- `delete` removes the account. Rows in the app's own tables stay, because the server does not know which belong to the user. The docs must say so.
+
+### Feature gates
+
+`my-app settings set newCheckout` also takes a role, such as `staff`, or a share of users, such as `20%`. The same users stay in the share when it grows. Visitors who are not signed in count as outside of both.
+
+### Development and tests
+
+- `dev` has one user for each role, such as `customer@dev.test`, and its sign-in page signs in as one with a click. This exists only in the development runtime.
+- `app.as("staff").call(...)` calls as a user with that role, and `app.withToken("customer", ["orders:read"]).call(...)` with a token. `app.call` is a visitor.
+- The IDs of these users are fixed, such as `dev-customer`, so `seed.ts` can give them data.
+
+### Snapshots and upgrades
+
+- Restoring a snapshot ends all sessions and tokens before the data is put in place.
+- Passwords, roles, and disabled or deleted accounts go back to that time too. The command says so before it asks.
+- `system.db` gets new tables, so a new server version changes it at startup, after a snapshot. An older server version then refuses to start, and names the snapshot.
+
+## What remains risky
+
+- **Scripts in the app's own pages.** They run at the same address as the sign-in pages. A bad package in the front end cannot read the cookie, but can act for the user while the page is open, and could show a false sign-in form. The strict browser rules from phase 05 and asking for the password again limit this. Only a separate address for sign-in would end it.
+- **Escaped app code.** A worker process handles calls of many users, one after another. Code that has broken out of V8 can see the data of calls that follow, until the worker is replaced.
+- **Email is the master key.** Whoever reads a user's mail can get into the account, as with nearly every website.
+
+## Steps
+
+Each ends with something that runs:
+
+1. **Users, roles and sessions.** `access`, `user`, `my-app users` with links to sign in, users in `dev`, and `app.as` in tests.
+2. **Email and passwords**, with sign-up, reset, limits, and the sign-in and account pages.
+3. **Feature gates** by role or share of users.
+4. **API tokens** with scopes.
+5. **Other providers.**
+6. **Passkeys.**
+
+If v1 takes too long, step 6 goes first, then step 5. Nothing depends on them.
+
+## Moved to phase 09
+
+Admin accounts, the code for the first admin, and the second factor for admins.
 
 ## Done when
 
-- The example app supports every sign-in method that ships.
-- Tests cover session fixation, CSRF, token scope and account-linking attacks.
+- The example app supports every way to sign in that ships, and each customer sees only their own orders.
+- Tests cover planted sessions, requests from other sites, scopes of tokens, guessing passwords, finding out who has an account, and taking over an account by linking.
+- Tests confirm that a restore ends all sessions and tokens.
+- Signing in with Google and GitHub is tried by hand, behind a real proxy with HTTPS.
 - **Milestone 2:** the example app has data, migrations and signed-in users.

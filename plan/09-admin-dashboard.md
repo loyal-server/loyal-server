@@ -15,6 +15,7 @@
 
 ## Approach
 
+- Admin accounts are separate from app users. The first one is made with a one-time code that is printed at startup, with no default password. Signing in needs a passkey or a second factor. Both were moved here from phase 07.
 - The dashboard is a static client built with our own toolchain, using an admin API implemented in Rust. This tests the product without giving app code a route to admin functions.
 - Endpoint forms are generated from JSON Schema, with a raw JSON editor for shapes the form cannot express.
 - Calls from the test form really run. Show the environment name prominently, and ask for confirmation before calling an endpoint that changes data in production.

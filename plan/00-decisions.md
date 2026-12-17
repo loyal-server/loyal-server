@@ -54,6 +54,13 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 48 | **Migrations run when the server starts, after a snapshot** | Nobody can forget either. | 06, 11 |
 | 49 | **Feature gates by role or share of users come with phase 07**, and are only on or off before | They need users. | 06, 07 |
 | 50 | **No file uploads in v1** | They need streaming and safe serving, which is a phase of its own. | 06 |
+| 51 | **An account exists only once its email address is proven**, for sign-up and invitations | Nobody can prepare an account with someone else's address. | 07 |
+| 52 | **Each user has exactly one role**, and endpoints list the roles that may call them | Simpler than separate permissions. Several roles can come later. | 07, 09, 10 |
+| 53 | **The developer must choose open or invited sign-up** | Guessing wrong either way is bad. | 07 |
+| 54 | **Apps can restyle the server's sign-in pages, but not replace them** in v1 | npm packages in the front end must not see passwords, and consent must not be weakened. | 07, 10 |
+| 55 | **Accounts of other providers are never linked silently** | Providers cannot vouch for every address they report. | 07 |
+| 56 | **API tokens always have scopes and an end date** | A leaked token reaches only part of what its user can do. | 07, 10 |
+| 57 | **Admin accounts come with the dashboard in phase 09.** Until then, operators manage users with `my-app users` | There is nothing to sign in to yet. | 07, 09 |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 
