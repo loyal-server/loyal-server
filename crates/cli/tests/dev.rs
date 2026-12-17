@@ -47,9 +47,14 @@ impl Dev {
         for (name, text) in files {
             save(&project, name, text);
         }
+        Self::start_in(project, &[])
+    }
+
+    fn start_in(project: TempDir, arguments: &[&str]) -> Self {
         let port = free_port();
         let mut child = Command::new(env!("CARGO_BIN_EXE_script-server"))
             .args(["dev", "--port", &port.to_string()])
+            .args(arguments)
             .arg(project.path())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -225,6 +230,47 @@ fn saving_updates_the_app() {
         dev.expect("ready in");
         assert_eq!(dev.state(), (third.clone(), None));
     }
+}
+
+#[test]
+fn migrations_run_when_they_are_saved() {
+    let config = "export default { name: 'shop', version: '1' };";
+    let mut dev = Dev::start(&[("app.config.ts", config), ("endpoints/a.ts", ENDPOINT)]);
+    dev.expect("ready in");
+    let data = dev.project.path().join(".data");
+    assert!(!data.exists(), "there is nothing to store");
+
+    let file = "migrations/20260101000000_a.sql";
+    dev.save(file, "-- TODO");
+    dev.expect("there is no SQL in it yet");
+    dev.save(file, "CREATE TABLE a (b TEXT) STRICT");
+    dev.expect("running the migration 20260101000000_a.sql");
+    dev.expect("ready in");
+    assert!(data.join("app.db").exists());
+    dev.save("migrations/20260102000000_b.sql", "DROP TABLE c;");
+    dev.expect("20260102000000_b.sql:1:1: no such table: c");
+    dev.save("migrations/20260102000000_b.sql", "DROP TABLE a;");
+    dev.expect("ready in");
+    dev.save(file, "CREATE TABLE a (c TEXT) STRICT");
+    dev.expect("has changed since it ran");
+    dev.expect("script-server dev --reset");
+
+    let (empty, other) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let project = std::mem::replace(&mut dev.project, empty);
+    let link = other.path().join("project");
+    std::os::unix::fs::symlink(project.path(), &link).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_script-server"))
+        .args(["dev", "--reset", "--port", "0"])
+        .arg(&link)
+        .output()
+        .unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("another server is using it"), "{error}");
+    drop(dev);
+    let dev = Dev::start_in(project, &["--reset"]);
+    dev.expect("is empty again");
+    dev.expect("New migrations: 2");
+    dev.expect("ready in");
 }
 
 #[test]

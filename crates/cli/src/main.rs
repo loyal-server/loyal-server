@@ -41,6 +41,17 @@ enum Command {
         project: PathBuf,
         #[arg(long, default_value_t = 3000)]
         port: u16,
+        /// Start with an empty database. Deletes what is in the current one
+        #[arg(long)]
+        reset: bool,
+    },
+    /// Add a file with SQL that changes the app's database
+    Migration {
+        /// What it does, such as add_orders
+        title: String,
+        /// The project's folder
+        #[arg(default_value = ".")]
+        project: PathBuf,
     },
     /// Look for mistakes: types, config, endpoints and packages
     Check {
@@ -91,7 +102,14 @@ async fn run(command: Command) -> Result<ExitCode> {
             println!("Created {}. Next:\n", project.display());
             println!("  cd {}\n  script-server dev", project.display());
         }
-        Command::Dev { project, port } => dev::run(&project, port).await?,
+        Command::Dev {
+            project,
+            port,
+            reset,
+        } => dev::run(&project, port, reset).await?,
+        Command::Migration { title, project } => {
+            println!("{}", project::add_migration(&project, &title)?.display());
+        }
         Command::Check { project, json } => {
             let Checked { app, declared, .. } = check(&project).await?;
             match json {
@@ -119,6 +137,20 @@ struct Checked {
 /// Builds everything, and reports all that is wrong at once.
 async fn check(project: &Path) -> Result<Checked> {
     project::prepare(project)?;
+    let migrations = project::check_migrations(project).map_err(|error| error.to_string());
+    let checked = check_code(project).await;
+    match (migrations, checked) {
+        (Ok(warnings), Ok(mut checked)) => {
+            checked.app.warnings.extend(warnings);
+            Ok(checked)
+        }
+        (Err(problem), Ok(_)) => Err(problem.into()),
+        (Ok(_), Err(error)) => Err(error),
+        (Err(problem), Err(error)) => Err(format!("{error}\n\n{problem}").into()),
+    }
+}
+
+async fn check_code(project: &Path) -> Result<Checked> {
     let project = &project.canonicalize()?;
     let build = async {
         let mut files = app_build::server(project, Mode::Production).await?;

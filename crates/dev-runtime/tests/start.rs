@@ -12,7 +12,7 @@ fn it_ends_with_its_input() {
             .output()
             .unwrap()
     };
-    let output = run(&["0"]);
+    let output = run(&["0", "unused"]);
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.starts_with(b"{\"Ok\":"), "{output:?}");
     let output = run(&[]);

@@ -6,14 +6,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Result;
 use crate::browser::Browser;
-use crate::env::Variable;
+use crate::env::{Env, Variable};
 use crate::fetch::Allowed;
 use crate::pool::Terms;
-use crate::query;
 use crate::schema::Schema;
 use crate::text::printable;
+use crate::{DATA_DIR, Result, query};
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
 /// Paths that the server answers itself.
@@ -238,7 +237,7 @@ const OWN_ERRORS: &[&str] = &[
 
 /// Environment values that set up the server, now or in later versions.
 const OWN_ENV: &[&str] = &[
-    "DATA_DIR",
+    DATA_DIR,
     "ENVIRONMENT_NAME",
     "PUBLIC_URL",
     "TRUSTED_PROXIES",
@@ -493,6 +492,11 @@ fn is_path(text: &str) -> bool {
 }
 
 impl App {
+    /// Whether the environment has all values that the app needs.
+    pub fn check_environment(&self) -> Result<()> {
+        Env::read(&self.env, &HashMap::new(), |name| std::env::var_os(name)).map(drop)
+    }
+
     pub fn parse(description: &str) -> Result<Self> {
         let declared: Declared = serde_json::from_str(description)
             .map_err(|error| format!("the app describes itself in an unexpected way: {error}"))?;

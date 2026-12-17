@@ -16,6 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use app_bundle::Bundle;
+use app_data::Folder;
 use runtime::{Address, Endpoints, Options, Outside, Proxies, Result, Server};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -69,7 +70,7 @@ fn main() -> ExitCode {
                     }
                     Ok(())
                 }
-                [port] => run(port).await,
+                [port, data] => run(port, Folder::for_development(data)).await,
                 _ => Err(USAGE.into()),
             }
         });
@@ -88,11 +89,11 @@ fn main() -> ExitCode {
 }
 
 /// Ends when our input does, because the CLI is gone.
-async fn run(port: &str) -> Result<()> {
+async fn run(port: &str, data: Folder) -> Result<()> {
     let port = port.parse().map_err(|_| USAGE)?;
     // Only this computer can connect. Endpoints have no sign-in here.
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let listener = runtime::listen(address).await?;
+    let listener = runtime::listen(runtime::reserve(address)?)?;
     let address = listener.local_addr().map_err(|error| error.to_string())?;
     reply(&Ok(address.port()));
 
@@ -103,7 +104,7 @@ async fn run(port: &str) -> Result<()> {
     while let Ok(Some(line)) = lines.next_line().await {
         let command = serde_json::from_str(&line).map_err(|_| USAGE)?;
         match command {
-            Command::Server { bundle, env } => reply(&match load(&bundle, &env).await {
+            Command::Server { bundle, env } => reply(&match load(&bundle, &env, &data).await {
                 Ok((version, endpoints)) => {
                     let app = endpoints.app().clone();
                     loaded = Some((version, endpoints.into()));
@@ -149,8 +150,13 @@ fn open(file: &Path) -> Result<Bundle> {
     Bundle::open(bytes).map_err(|error| error.to_string())
 }
 
-async fn load(file: &Path, env: &HashMap<String, String>) -> Result<(String, Endpoints)> {
-    let bundle = open(file)?;
-    let endpoints = Endpoints::start(&bundle, &Options::small(), Outside::network(), env).await?;
+async fn load(
+    file: &Path,
+    env: &HashMap<String, String>,
+    data: &Folder,
+) -> Result<(String, Endpoints)> {
+    let (bundle, options) = (open(file)?, Options::small());
+    let endpoints =
+        Endpoints::start(&bundle, &options, Outside::network(), env, Some(data)).await?;
     Ok((bundle.id().into(), endpoints))
 }

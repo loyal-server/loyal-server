@@ -7,9 +7,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use app_bundle::{ABOUT, About, Bundle};
+use app_data::{Folder, Status};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use runtime::{
-    Address, Endpoints, Options, Outside, PUBLIC_URL, Proxies, Result, Server, TRUSTED_PROXIES,
+    Address, DATA_DIR, Endpoints, Options, Outside, PUBLIC_URL, Proxies, Result, Server,
+    TRUSTED_PROXIES,
 };
 
 /// Lets the CLI read our version and system from the file.
@@ -35,6 +37,12 @@ enum Command {
         port: u16,
         #[command(flatten)]
         pool: Options,
+    },
+    /// Check the environment and the data folder, and change nothing. Also works
+    /// while another version of the app uses them
+    Check {
+        /// The app, if none is attached to this program
+        bundle: Option<PathBuf>,
     },
     /// Load the app and print its config and endpoints as JSON
     Describe {
@@ -75,7 +83,7 @@ fn main_command() -> Result<()> {
             "{} (runtime {runtime}, content {content})",
             about.version
         ));
-        for name in ["serve", "describe", "verify"] {
+        for name in ["serve", "check", "describe", "verify"] {
             let hide = |command: clap::Command| command.mut_arg("bundle", |arg| arg.hide(true));
             command = command.mut_subcommand(name, hide);
         }
@@ -83,6 +91,7 @@ fn main_command() -> Result<()> {
     let args = Args::from_arg_matches(&command.get_matches()).map_err(|error| error.to_string())?;
     match args.command {
         Command::Describe { bundle } => run(describe(open(attached, bundle)?)),
+        Command::Check { bundle } => run(check(open(attached, bundle)?)),
         Command::Verify { bundle } => verify(&open(attached, bundle)?),
         Command::Serve {
             bundle,
@@ -137,15 +146,102 @@ async fn describe(bundle: Bundle) -> Result<()> {
     Ok(())
 }
 
-async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<()> {
-    let value = |name| match std::env::var(name) {
-        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not valid text")),
-        value => Ok(value.ok()),
+/// What the operator sets in the environment.
+struct Settings {
+    public: Address,
+    proxies: Proxies,
+    data: Option<Folder>,
+}
+
+impl Settings {
+    fn read() -> Result<Self> {
+        let value = |name| match std::env::var(name) {
+            Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not valid text")),
+            value => Ok(value.ok()),
+        };
+        let data = std::env::var_os(DATA_DIR).filter(|path| !path.is_empty());
+        Ok(Self {
+            public: Address::parse(value(PUBLIC_URL)?.as_deref())?,
+            proxies: Proxies::parse(value(TRUSTED_PROXIES)?.as_deref())?,
+            data: data.map(Folder::new),
+        })
+    }
+}
+
+/// Reports everything that would stop the app from starting.
+async fn check(bundle: Bundle) -> Result<()> {
+    let app = runtime::describe(&bundle).await?;
+    let settings = Settings::read();
+    let data = match &settings {
+        Ok(settings) => settings.data.as_ref(),
+        Err(_) => None,
     };
-    let public = Address::parse(value(PUBLIC_URL)?.as_deref())?;
-    let proxies = Proxies::parse(value(TRUSTED_PROXIES)?.as_deref())?;
-    let endpoints =
-        Endpoints::start(&bundle, &options, Outside::network(), &HashMap::new()).await?;
+    let data = check_data(data, &bundle);
+    let environment = settings.and_then(|_| app.check_environment());
+    let results = [
+        environment.map(|()| Some("environment values".to_string())),
+        data,
+    ];
+    println!("{} {}", app.name, app.version);
+    let mut is_ready = true;
+    for result in results {
+        match result {
+            Ok(Some(text)) => println!("  ok    {}", text.replace('\n', "\n        ")),
+            Ok(None) => {}
+            Err(problem) => {
+                is_ready = false;
+                println!("  FAIL  {}", problem.replace('\n', "\n        "));
+            }
+        }
+    }
+    match is_ready {
+        true => Ok(()),
+        false => Err("\nthe app would not start".into()),
+    }
+}
+
+/// Nothing to say if the app stores no data.
+fn check_data(data: Option<&Folder>, bundle: &Bundle) -> Result<Option<String>> {
+    let migrations = runtime::migrations(bundle)?;
+    let Some(data) = data else {
+        return runtime::needs_no_data(&migrations).map(|()| None);
+    };
+    let Status {
+        pending,
+        is_rollback_safe,
+        is_new,
+    } = data.status(&migrations)?;
+    if pending.is_empty() {
+        return Ok(Some("data folder. New migrations: none".into()));
+    }
+    let after = match (is_new, is_rollback_safe) {
+        (true, _) => "",
+        (false, true) => "\nThe version that runs now will still work afterwards",
+        (false, false) => {
+            "\nThe version that runs now will NOT work afterwards. Make a copy of the data folder before, while the app is stopped"
+        }
+    };
+    let (count, names) = (pending.len(), pending.join("\n  "));
+    let text = format!("data folder. New migrations: {count}\n  {names}{after}");
+    Ok(Some(text))
+}
+
+async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<()> {
+    let Settings {
+        public,
+        proxies,
+        data,
+    } = Settings::read()?;
+    // Before anything in the database changes, since this fails often.
+    let socket = runtime::reserve(address)?;
+    let endpoints = Endpoints::start(
+        &bundle,
+        &options,
+        Outside::network(),
+        &HashMap::new(),
+        data.as_ref(),
+    )
+    .await?;
     let title = format!("{} {}", endpoints.app().name, endpoints.app().version);
     let (at, hint) = match &public {
         Address::Local => (
@@ -157,7 +253,7 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         Address::Public(url) => (format!("  {url} at"), String::new()),
     };
     let server = Server::new(endpoints.into(), bundle.into(), public.into(), proxies);
-    let listener = runtime::listen(address).await?;
+    let listener = runtime::listen(socket)?;
     let address = listener.local_addr().map_err(|error| error.to_string())?;
     // A script may read only the first line and go. `println!` would then end this
     // program.

@@ -596,3 +596,56 @@ fn a_project_without_tests_says_so() {
     let (is_ok, text) = run("test", &project);
     assert!(!is_ok && text.contains("there are no tests"), "{text}");
 }
+
+#[test]
+fn migrations_are_tried_on_an_empty_database() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    let add = |title: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_script-server"))
+            .args(["migration", title])
+            .arg(&project)
+            .output()
+            .unwrap();
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        (output.status.success(), text.trim_end().to_string())
+    };
+    let (is_ok, text) = add("Add orders");
+    assert!(!is_ok && text.contains("lowercase"), "{text}");
+    let (is_ok, first) = add("add_orders");
+    assert!(is_ok && first.ends_with("_add_orders.sql"), "{first}");
+    let write = |file: &str, sql: &str| {
+        let text = std::fs::read_to_string(file).unwrap();
+        std::fs::write(file, text + sql).unwrap();
+    };
+    let (is_ok, text) = run("check", &project);
+    assert!(
+        !is_ok && text.contains("there is no SQL in it yet"),
+        "{text}"
+    );
+    write(&first, "CREATE TABLE orders (id INTEGER PRIMARY KEY);");
+    // At once, and still after the first.
+    let (is_ok, second) = add("add_orders");
+    assert!(is_ok && second > first, "{second}");
+    write(&second, "ALTER TABLE order ADD COLUMN sku TEXT;");
+    save(&project, "endpoints/greet.ts", "export default 1;");
+    let (is_ok, text) = run("check", &project);
+    assert!(
+        !is_ok && text.contains("_add_orders.sql:5:13: near \"order\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("endpoints/greet.ts"),
+        "all mistakes at once: {text}"
+    );
+
+    std::fs::remove_file(project.join("endpoints/greet.ts")).unwrap();
+    std::fs::remove_file(project.join("tests/greet.test.ts")).unwrap();
+    save(&project, "client/main.ts", "");
+    std::fs::remove_file(&second).unwrap();
+    let (is_ok, text) = run("check", &project);
+    assert!(
+        is_ok && text.contains("the table \"orders\" takes any type"),
+        "{text}"
+    );
+}

@@ -21,6 +21,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use app_bundle::MIGRATIONS;
+
 /// What app code imports for `defineApp` and `defineEndpoint`.
 const LIBRARY: &str = "script-server";
 /// What front ends import to call endpoints.
@@ -67,9 +69,31 @@ fn absolute(project: &Path) -> Result<PathBuf, Problems> {
     Ok(project)
 }
 
-/// The config and endpoints.
+/// The config, endpoints and migrations.
 pub async fn server(project: &Path, mode: Mode) -> Result<Files, Problems> {
-    server::build(&absolute(project)?, mode).await
+    let mut files = migrations(project)?;
+    files.extend(server::build(&absolute(project)?, mode).await?);
+    Ok(files)
+}
+
+/// The SQL files in `migrations/`. What is in them is not checked.
+pub fn migrations(project: &Path) -> Result<Files, Problems> {
+    let folder = project.join(MIGRATIONS);
+    let mut files = Files::new();
+    if !folder.is_dir() {
+        return Ok(files);
+    }
+    let problem = |error| Problems::one(format!("{}: {error}", folder.display()));
+    for entry in std::fs::read_dir(&folder).map_err(problem)? {
+        let path = entry.map_err(problem)?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let is_sql = name.to_ascii_lowercase().ends_with(".sql") && !name.starts_with('.');
+        if is_sql && path.is_file() {
+            let sql = std::fs::read(&path).map_err(problem)?;
+            files.insert(format!("{MIGRATIONS}{name}"), sql);
+        }
+    }
+    Ok(files)
 }
 
 /// The files with endpoints, such as `endpoints/orders/create.ts`.

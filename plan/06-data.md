@@ -99,7 +99,7 @@ export default defineEndpoint({
 
 ### Development and tests
 
-- `dev` applies a new migration when it is saved. If one that already ran has changed, it says so, and `script-server dev --reset` starts over.
+- `dev` applies a new migration when it is saved. An empty file is an error, so a new one is not applied before something is in it. If one that already ran has changed, it says so, and `script-server dev --reset` starts over.
 - `seed.ts` fills new databases in `dev` and `test`. It can use all tables.
 - Each test file gets a fresh database with migrations and seed data. Tests can use `db` too, with all tables.
 
@@ -133,7 +133,11 @@ App code that has broken out of V8 can send any SQL it likes to the server. The 
 
 Each ends with something that runs:
 
-1. **Data folder and migrations**, in `serve`, `dev` and `check`.
+1. **Data folder and migrations**, in `serve`, `dev` and `check`. *Built 2026-12-16. Tested on macOS and Linux arm64.*
+   - `my-app check` lists new migrations and says whether the running version will still work after them. It changes nothing, and works while that version serves.
+   - `serve` takes its port before it migrates, so that a server nobody could reach changes nothing.
+   - Until step 5 there is no snapshot before a migration.
+   - `check` does not yet compare with `main` in git, as [flow 5](01-app-flows.md#5-git) has it. The database itself refuses changed and late migrations.
 2. **Queries in endpoints**, with rights for each table and limits.
 3. **Transactions**, and writes that share a commit.
 4. **Seed data and tests** with fresh databases.

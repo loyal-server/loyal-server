@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 app-build.workspace = true
 app-bundle.workspace = true
+app-data.workspace = true
 app-executable.workspace = true
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }

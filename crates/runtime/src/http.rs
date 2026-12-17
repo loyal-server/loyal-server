@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_bundle::Bundle;
+use app_data::{Folder, Migration};
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::{self, HeaderMap, HeaderValue};
@@ -32,7 +33,7 @@ use crate::room::Room;
 use crate::schema::{Invalid, Schema};
 use crate::site::Site;
 use crate::text::printable;
-use crate::{Result, query};
+use crate::{DATA_DIR, Result, query};
 
 /// Followed by the name of an endpoint. Our own client uses this, so that pages do
 /// not have to contain a list of all endpoints.
@@ -67,15 +68,19 @@ pub struct Endpoints {
 
 impl Endpoints {
     /// What endpoints `fetch` comes from `outside`. `env` adds to the values in
-    /// the environment.
+    /// the environment. Migrations of the app run on what is in `data`, once
+    /// all else has been checked.
     pub async fn start(
         bundle: &Bundle,
         options: &Options,
         outside: Outside,
         env: &HashMap<String, String>,
+        data: Option<&Folder>,
     ) -> Result<Self> {
+        let migrations = crate::migrations(bundle)?;
         let rules = |app: &App| {
             let env = Env::read(&app.env, env, |name| std::env::var_os(name))?;
+            migrate(data, &migrations, &app.version)?;
             if app.fetch.allow.is_empty() {
                 let asks = Asks::Nothing;
                 return Ok(Rules { asks, env });
@@ -107,6 +112,28 @@ impl Endpoints {
     pub fn app(&self) -> &App {
         &self.app
     }
+}
+
+/// Without a data folder, an app can have no migrations.
+pub fn needs_no_data(migrations: &[Migration]) -> Result<()> {
+    match migrations {
+        [] => Ok(()),
+        _ => Err(format!(
+            "the app stores data, so set {DATA_DIR} to a folder for it, such as /var/lib/my-app"
+        )),
+    }
+}
+
+fn migrate(data: Option<&Folder>, migrations: &[Migration], version: &str) -> Result<()> {
+    let Some(data) = data else {
+        return needs_no_data(migrations);
+    };
+    let before = |name: &str| log!("running the migration {name}");
+    let count = data.migrate(migrations, version, before)?;
+    if count > 0 {
+        log!("the database is up to date. New migrations: {count}");
+    }
+    Ok(())
 }
 
 /// The two halves of an app. Development replaces them separately.

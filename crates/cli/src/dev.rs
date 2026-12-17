@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::time::Instant;
 
 use app_build::{Files, Mode};
+use app_data::Folder;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -13,6 +14,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::runtime::{self, App, DEVELOPMENT};
 use crate::{env, project, typescript, watch};
+
+/// Of a project, for its data during development.
+const DATA: &str = ".data";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -27,9 +31,10 @@ struct Runtime {
 
 impl Runtime {
     /// Also returns the port, which the system picks if it was 0.
-    async fn start(port: u16) -> Result<(Self, u16)> {
+    async fn start(port: u16, data: &Path) -> Result<(Self, u16)> {
         let mut process = Command::new(runtime::path(DEVELOPMENT, None)?)
             .arg(port.to_string())
+            .arg(data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -157,12 +162,17 @@ impl Types {
 }
 
 /// Runs until it is interrupted.
-pub async fn run(project: &Path, port: u16) -> Result<()> {
+pub async fn run(project: &Path, port: u16, reset: bool) -> Result<()> {
     let project = &project
         .canonicalize()
         .map_err(|error| format!("{}: {error}", project.display()))?;
     project::prepare(project)?;
-    let (runtime, port) = Runtime::start(port).await?;
+    let data = project.join(DATA);
+    if reset {
+        Folder::for_development(&data).reset()?;
+        println!("The database is empty again");
+    }
+    let (runtime, port) = Runtime::start(port, &data).await?;
     let mut dev = Dev {
         project,
         runtime,

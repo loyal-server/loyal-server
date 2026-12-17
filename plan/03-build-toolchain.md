@@ -37,6 +37,7 @@ The CLI never runs app code. When it needs to, it starts a runtime as a separate
 | `dev` | Bundles, starts the development runtime, and repeats on every save |
 | `build` | Runs `check`, bundles, then attaches the bundle to the runtime for `--target` |
 | `check` | Bundles, checks types, and has the runtime load the app to validate config and endpoints |
+| `migration` | Adds a SQL file with the current time in its name (phase 06) |
 | `test` | Bundles the tests and runs them in the development runtime |
 
 ### Two runtime builds

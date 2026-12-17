@@ -1,6 +1,9 @@
 //! The files we write into a project.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use app_bundle::MIGRATIONS;
+use app_data::Migration;
 
 /// Types and compiler settings, for type checking and for editors. They belong
 /// to this version of the CLI, so they are written again by every command.
@@ -117,6 +120,37 @@ declare module \"script-server\" {
         text += &format!("    {name}: typeof import({import});\n");
     }
     text + "  }\n}\n"
+}
+
+/// In the order in which they run.
+fn migrations(project: &Path) -> Result<Vec<Migration>> {
+    let files = app_build::migrations(project)?;
+    let names = (files.iter()).map(|(path, sql)| (&path[MIGRATIONS.len()..], sql));
+    let (mut migrations, mut problems) = (Vec::new(), Vec::new());
+    for (name, sql) in names {
+        match Migration::parse(name, sql) {
+            Ok(migration) => migrations.push(migration),
+            Err(problem) => problems.push(problem),
+        }
+    }
+    match problems.is_empty() {
+        true => Ok(migrations),
+        false => Err(problems.join("\n").into()),
+    }
+}
+
+/// Tries all migrations on an empty database. Returns warnings.
+pub fn check_migrations(project: &Path) -> Result<Vec<String>> {
+    Ok(app_data::check(&migrations(project)?)?)
+}
+
+/// Returns the path of the new file.
+pub fn add_migration(project: &Path, title: &str) -> Result<PathBuf> {
+    prepare(project)?;
+    let name = app_data::new_name(title, &migrations(project)?)?;
+    let path = project.join(MIGRATIONS).join(name);
+    write(&path, include_str!("../files/migration.sql"))?;
+    Ok(path)
 }
 
 fn write(path: &Path, text: &str) -> Result<()> {

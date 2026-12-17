@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use app_data::Folder;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::StatusCode;
@@ -42,7 +43,10 @@ struct Test {
 pub async fn run(app: &Path, tests: &Path, env: &HashMap<String, String>) -> Result<bool> {
     let app = open(app)?;
     let fetches = Fetches::default();
-    let endpoints = Endpoints::start(&app, &Options::small(), fetches.outside(), env).await?;
+    let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let data = Folder::new(folder.path());
+    let (options, outside) = (Options::small(), fetches.outside());
+    let endpoints = Endpoints::start(&app, &options, outside, env, Some(&data)).await?;
     // The app's own bundle holds no front end.
     let server = Server::new(
         endpoints.into(),

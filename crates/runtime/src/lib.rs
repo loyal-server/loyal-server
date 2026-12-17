@@ -27,19 +27,23 @@ mod worker;
 
 use std::net::SocketAddr;
 
-use app_bundle::Bundle;
-use tokio::net::TcpListener;
+use app_bundle::{Bundle, MIGRATIONS};
+use app_data::Migration;
+use tokio::net::{TcpListener, TcpSocket};
 
 pub use address::{Address, PUBLIC_URL};
 pub use app::{App, Client, Endpoint};
 pub use client::{Proxies, TRUSTED_PROXIES};
 pub use fetch::{Answer as FetchAnswer, Outside, Question as FetchQuestion};
-pub use http::{Detail, Endpoints, Server, error, serve};
+pub use http::{Detail, Endpoints, Server, error, needs_no_data, serve};
 pub use log::finish as finish_log;
 pub use pool::{Answer, Asks, Given, Options, QUEUE_TIME, Rules, Terms};
 pub use program::{Failure, Program};
 pub use query::{is_used_by as uses_query, write as write_query};
 pub use schema::Schema;
+
+/// Names the folder for the app's data.
+pub const DATA_DIR: &str = "DATA_DIR";
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -58,7 +62,32 @@ pub async fn describe(bundle: &Bundle) -> Result<App> {
     App::parse(&load::load(bundle).await?.description)
 }
 
-pub async fn listen(address: SocketAddr) -> Result<TcpListener> {
-    let listener = TcpListener::bind(address).await;
-    listener.map_err(|error| format!("cannot listen on {address}: {error}"))
+/// The migrations of an app, in the order in which they run.
+pub fn migrations(bundle: &Bundle) -> Result<Vec<Migration>> {
+    let names = (bundle.paths()).filter_map(|path| Some((path, path.strip_prefix(MIGRATIONS)?)));
+    let read = |(path, name)| {
+        let sql = bundle.get(path).map_err(|error| error.to_string())?;
+        Migration::parse(name, &sql.expect("is in the bundle"))
+    };
+    names.map(read).collect()
+}
+
+/// Takes an address. Connections are refused until something listens.
+pub fn reserve(address: SocketAddr) -> Result<TcpSocket> {
+    let reserve = || {
+        let socket = match address {
+            SocketAddr::V4(_) => TcpSocket::new_v4()?,
+            SocketAddr::V6(_) => TcpSocket::new_v6()?,
+        };
+        // Otherwise connections that have just ended keep a new server out.
+        socket.set_reuseaddr(true)?;
+        socket.bind(address)?;
+        Ok(socket)
+    };
+    reserve().map_err(|error: std::io::Error| format!("cannot listen on {address}: {error}"))
+}
+
+pub fn listen(socket: TcpSocket) -> Result<TcpListener> {
+    let listener = socket.listen(1024);
+    listener.map_err(|error| format!("cannot listen: {error}"))
 }

@@ -1431,3 +1431,136 @@ fn says_whether_it_works() {
         assert_eq!(server.get("/_app/health").status, 200);
     }
 }
+
+/// Runs a command that ends by itself. Returns whether it succeeded, and all
+/// that it printed.
+fn run(command: &str, files: &Files, data: Option<&Path>, port: &str) -> (bool, String) {
+    let bundle = save(files);
+    let mut program = Command::new(RUNTIME);
+    program.arg(command).arg(bundle.path());
+    if command == "serve" {
+        program.args(["--port", port]);
+    }
+    if let Some(data) = data {
+        program.env("DATA_DIR", data);
+    }
+    let output = program.output().unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(text).unwrap())
+}
+
+#[test]
+fn migrations_run_before_the_app_does() {
+    let version = |migrations: &[(&str, &str)]| {
+        let mut files = app(&[("a", "return 1;")]);
+        for (name, sql) in migrations {
+            files.insert(format!("migrations/{name}.sql"), (*sql).into());
+        }
+        files
+    };
+    let first = ("20260101000000_first", "CREATE TABLE a (b TEXT) STRICT;");
+    let safe = (
+        "20260102000000_safe",
+        "-- rollback: safe\nALTER TABLE a ADD COLUMN c TEXT;",
+    );
+    let last = ("20260103000000_last", "ALTER TABLE a DROP COLUMN b;");
+    let (one, two) = (version(&[first]), version(&[first, safe]));
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().join("data");
+    let path = data.to_str().unwrap();
+    let start = |files: &Files| Server::start_with(files, &[], &[("DATA_DIR", path)]);
+
+    for command in ["serve", "check"] {
+        let (is_ok, text) = run(command, &one, None, "0");
+        assert!(!is_ok && text.contains("set DATA_DIR"), "{command}: {text}");
+    }
+    let (is_ok, text) = run("check", &one, Some(&data), "0");
+    let expected = "New migrations: 1\n          20260101000000_first.sql\n";
+    assert!(is_ok && text.ends_with(expected), "{text}");
+    assert!(!data.exists());
+
+    let server = start(&one);
+    server.expect_log("running the migration 20260101000000_first.sql");
+    server.expect_log("up to date. New migrations: 1");
+    assert_eq!(server.call("a", "").body, "1");
+    // While that one runs, others can look but not use the folder.
+    let (is_ok, text) = run("check", &two, Some(&data), "0");
+    assert!(
+        is_ok && text.contains("will still work afterwards"),
+        "{text}"
+    );
+    let (is_ok, text) = run("check", &version(&[first, last]), Some(&data), "0");
+    assert!(is_ok && text.contains("will NOT work afterwards"), "{text}");
+    let (is_ok, text) = run("serve", &two, Some(&data), "0");
+    assert!(
+        !is_ok && text.contains("another server is using it"),
+        "{text}"
+    );
+    drop(server);
+
+    // This would work, but nobody could reach the app.
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let (is_ok, text) = run("serve", &two, Some(&data), &port);
+    assert!(!is_ok && text.contains("cannot listen"), "{text}");
+    assert!(!text.contains("running"), "{text}");
+
+    let broken = version(&[
+        first,
+        safe,
+        ("20260103000000_bad", "SELECT 1;\nDROP TABLE z;"),
+    ]);
+    let (is_ok, text) = run("serve", &broken, Some(&data), "0");
+    let expected = "migrations/20260103000000_bad.sql:2:1: no such table: z";
+    assert!(!is_ok && text.contains(expected), "{text}");
+    let (_, text) = run("check", &two, Some(&data), "0");
+    assert!(
+        text.contains("New migrations: 1"),
+        "the safe one is undone too: {text}"
+    );
+
+    // Back and forth, until the old version cannot work any more.
+    let server = start(&two);
+    server.expect_log("up to date. New migrations: 1");
+    drop(server);
+    assert_eq!(start(&one).call("a", "").body, "1");
+    drop(start(&version(&[first, safe, last])));
+    for command in ["serve", "check"] {
+        let (is_ok, text) = run(command, &two, Some(&data), "0");
+        let expected = "does not work with: 20260103000000_last.sql";
+        assert!(!is_ok && text.contains(expected), "{command}: {text}");
+    }
+}
+
+#[test]
+fn a_server_killed_during_a_migration_leaves_no_half_of_it() {
+    let slow = "CREATE TABLE a (b INTEGER) STRICT;
+        INSERT INTO a WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
+            SELECT i FROM n LIMIT 1000000000;";
+    let mut files = app(&[("a", "return 1;")]);
+    let name = "migrations/20260101000000_a.sql";
+    files.insert(name.into(), slow.into());
+    let (bundle, data) = (save(&files), TempDir::new().unwrap());
+    let mut child = Command::new(RUNTIME)
+        .args(["serve", "--port", "0"])
+        .arg(bundle.path())
+        .env("DATA_DIR", data.path())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Wait until it has written more than fits in memory.
+    let written = || std::fs::metadata(data.path().join("app.db-wal")).map_or(0, |file| file.len());
+    let start = Instant::now();
+    while written() < 10_000_000 {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    // Fails if the table is there already.
+    files.insert(name.into(), "CREATE TABLE a (b TEXT) STRICT;".into());
+    let path = data.path().to_str().unwrap();
+    let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
+    assert_eq!(server.call("a", "").body, "1");
+}
