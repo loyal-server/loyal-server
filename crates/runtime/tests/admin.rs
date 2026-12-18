@@ -1029,8 +1029,21 @@ fn production_asks_before_changing() {
         server.get("/api/settings/export", &rob).json()["values"],
         json!({ "many": 7 })
     );
-    // Looking needs no confirmation.
+    // Looking needs no confirmation, and neither does comparing before an import.
     assert_eq!(server.get("/api/users", &rob).status, 200);
+    let values = json!({ "values": { "many": 8 } });
+    let compared = server.post("/api/settings/import", &rob, &values);
+    assert_eq!(
+        compared.json()["changes"][0]["after"],
+        8,
+        "{}",
+        compared.body
+    );
+    let applied = json!({ "values": { "many": 8 }, "apply": true });
+    assert_eq!(
+        server.post("/api/settings/import", &rob, &applied).status,
+        428
+    );
     assert!(!audit_of(data).contains("FAILED"));
 }
 

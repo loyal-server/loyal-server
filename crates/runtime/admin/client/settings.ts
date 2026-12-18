@@ -1,6 +1,6 @@
 // The app's settings and features, which change while it runs, and carrying
 // them to another environment.
-import { get } from "./api.ts";
+import { get, post } from "./api.ts";
 import { change, copyable, may, said, tell } from "./change.ts";
 import { fill, h, nodes } from "./dom.ts";
 import { table } from "./format.ts";
@@ -218,12 +218,11 @@ function importPart(status: HTMLElement, changed: () => Promise<void>): Node {
     const values = read();
     if (!values) return;
     try {
-      const found = await change<{ changes: { name: string; before: unknown; after: unknown }[]; problems: { name: string; problem: string }[] }>(
+      // Comparing changes nothing, so it needs no confirmation.
+      const found = await post<{ changes: { name: string; before: unknown; after: unknown }[]; problems: { name: string; problem: string }[] }>(
         "/api/settings/import",
         { values, apply: false },
-        "Compare the settings",
       );
-      if (!found) return;
       const apply = h("button", { type: "button", class: "primary" }, `Apply ${found.changes.length} changes`);
       apply.disabled = !found.changes.length || found.problems.length > 0;
       apply.addEventListener("click", async () => {

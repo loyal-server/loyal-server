@@ -1,0 +1,289 @@
+// Checks every screen of the admin dashboard with axe-core and by keyboard, in
+// headless Chrome, light and dark. Runs on a developer's machine, like the passkey
+// checks: Chrome's virtual authenticator signs in.
+//
+//   node crates/runtime/admin/check.mjs PROGRAM AXE
+//
+// PROGRAM is an app built from examples/orders, such as
+// examples/orders/dist/orders-0.1.0-macos-arm64. AXE is axe.min.js from the
+// axe-core package. CHROME names Chrome, if it is not in the usual place.
+//
+// The app runs with a data folder of its own, which is deleted at the end. Exits
+// with 1 if anything is found.
+
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const [program, axePath] = process.argv.slice(2);
+if (!program || !axePath) {
+  console.error("Use: node check.mjs PROGRAM AXE");
+  process.exit(2);
+}
+const axe = readFileSync(axePath, "utf8");
+const chromePath =
+  process.env.CHROME ??
+  (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
+const folder = mkdtempSync(join(tmpdir(), "admin-check-"));
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+const children = [];
+let failures = 0;
+
+async function stop(code) {
+  const ended = children.map((child) => (child.exitCode === null ? new Promise((done) => child.once("exit", done)) : null));
+  for (const child of children) child.kill();
+  await Promise.all(ended);
+  rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  process.exit(code);
+}
+
+// The app, with the dashboard on a port of its own.
+const app = spawn(program, ["serve", "--port", "0"], {
+  env: {
+    ...process.env,
+    DATA_DIR: join(folder, "data"),
+    ADMIN_ADDRESS: "127.0.0.1:0",
+    ENVIRONMENT_NAME: "staging",
+    LOG_FORMAT: "text",
+  },
+  stdio: ["ignore", "pipe", "ignore"],
+});
+children.push(app);
+const started = await new Promise((done, failed) => {
+  const found = {};
+  setTimeout(() => failed(new Error("the app did not start")), 30_000);
+  createInterface({ input: app.stdout }).on("line", (line) => {
+    found.base ??= line.match(/^Admin {2}(http:\/\/localhost:\d+)/)?.[1];
+    found.code ??= line.match(/enter the code (\S+)/)?.[1];
+    if (found.base && found.code) done(found);
+  });
+}).catch((error) => {
+  console.error(error.message);
+  return stop(2);
+});
+const base = started.base;
+
+// Chrome, driven through its debugging protocol.
+const profile = join(folder, "chrome");
+const chrome = spawn(
+  chromePath,
+  ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--window-size=1200,900", "about:blank"],
+  { stdio: "ignore" },
+);
+children.push(chrome);
+let port;
+for (let tries = 0; tries < 100 && !port; tries++) {
+  await pause(100);
+  try {
+    port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
+  } catch {}
+}
+let targets;
+for (let tries = 0; tries < 50 && !targets?.some((one) => one.type === "page"); tries++) {
+  await pause(100);
+  targets = await fetch(`http://127.0.0.1:${port}/json`).then((answer) => answer.json()).catch(() => null);
+}
+const socket = new WebSocket(targets.find((one) => one.type === "page").webSocketDebuggerUrl);
+await new Promise((done) => (socket.onopen = done));
+let next = 0;
+const waiting = new Map();
+const browserSaid = [];
+socket.onmessage = ({ data }) => {
+  const message = JSON.parse(data);
+  if (message.method === "Page.javascriptDialogOpening") send("Page.handleJavaScriptDialog", { accept: true });
+  if (message.method === "Runtime.exceptionThrown") browserSaid.push(message.params.exceptionDetails.exception?.description ?? "an exception");
+  if (message.method === "Log.entryAdded" && message.params.entry.level === "error") browserSaid.push(message.params.entry.text);
+  waiting.get(message.id)?.(message);
+  waiting.delete(message.id);
+};
+function send(method, params = {}) {
+  return new Promise((done) => {
+    waiting.set(++next, done);
+    socket.send(JSON.stringify({ id: next, method, params }));
+  });
+}
+async function run(expression) {
+  const answer = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  if (answer.result.exceptionDetails) throw new Error(answer.result.exceptionDetails.exception?.description ?? expression);
+  return answer.result.result.value;
+}
+async function go(path) {
+  await send("Page.navigate", { url: base + path });
+  await settle();
+}
+/// Until the dashboard has drawn the screen.
+async function settle() {
+  for (let tries = 0; tries < 50; tries++) {
+    await pause(100);
+    const busy = await run("document.readyState !== 'complete' || !!document.querySelector('[role=status]')?.textContent.endsWith('…')");
+    if (!busy) break;
+  }
+  await pause(200);
+}
+async function click(label) {
+  const found = await run(`(() => {
+    const one = [...document.querySelectorAll("button, a")].find((element) =>
+      element.textContent.trim() === ${JSON.stringify(label)} || element.getAttribute("aria-label") === ${JSON.stringify(label)});
+    if (!one) return false;
+    one.click();
+    return true;
+  })()`);
+  if (!found) throw new Error(`there is no button or link "${label}"`);
+  await settle();
+}
+async function key(name, code, number) {
+  for (const type of ["keyDown", "keyUp"]) {
+    await send("Input.dispatchKeyEvent", { type, key: name, code, windowsVirtualKeyCode: number });
+  }
+}
+
+/// axe-core's findings, as lines.
+async function audit() {
+  const loaded = await run("typeof axe !== 'undefined'");
+  if (!loaded) await run(axe);
+  const found = await run(`axe.run(document, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] },
+    }).then((result) => result.violations.map((one) =>
+      \`\${one.impact}: \${one.id}: \${one.help} (\${one.nodes.slice(0, 3).map((node) => node.target.join(" ")).join("; ")}\${one.nodes.length > 3 ? "; …" : ""})\`))`);
+  return found;
+}
+
+/// Tabs through the page. The skip link comes first; every control can be
+/// reached; and each one shows that it has focus.
+async function keyboard() {
+  const problems = [];
+  // Tab starts where the last click was, unless something else gets focus.
+  await run(`(() => {
+    window.scrollTo(0, 0);
+    document.body.tabIndex = -1;
+    document.body.focus();
+    document.body.removeAttribute("tabindex");
+  })()`);
+  const controls = await run(`(() => {
+    const all = [...document.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex]")]
+      .filter((one) => !one.disabled && one.getAttribute("tabindex") !== "-1" && one.type !== "hidden" && one.getClientRects().length > 0
+        && getComputedStyle(one).visibility !== "hidden");
+    all.forEach((one, index) => one.dataset.control = String(index));
+    // Only one of a group of radio buttons is a stop.
+    const groups = new Set();
+    return all.filter((one) => {
+      if (one.type !== "radio") return true;
+      if (groups.has(one.name)) return false;
+      groups.add(one.name);
+      return true;
+    }).map((one) => one.dataset.control);
+  })()`);
+  const reached = new Set();
+  for (let stop = 0; stop < controls.length + 3; stop++) {
+    await key("Tab", "Tab", 9);
+    const focused = await run(`(() => {
+      const one = document.activeElement;
+      if (!one || one === document.body) return null;
+      const style = getComputedStyle(one);
+      const shows = (style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== "none";
+      const name = (one.getAttribute("aria-label") || one.textContent || one.id || one.tagName).trim().slice(0, 40);
+      const group = one.type === "radio" ? [...document.querySelectorAll(\`input[type=radio][name="\${one.name}"]\`)].map((radio) => radio.dataset.control) : [];
+      return { control: one.dataset.control, group, shows, name, isSkip: one.classList.contains("skip") };
+    })()`);
+    if (!focused) break;
+    if (stop === 0 && !focused.isSkip) problems.push(`the first stop is "${focused.name}", not the link past the menu`);
+    if (!focused.shows) problems.push(`"${focused.name}" does not show that it has focus`);
+    if (reached.has(focused.control)) break;
+    reached.add(focused.control);
+    for (const radio of focused.group) reached.add(radio);
+  }
+  const missed = controls.filter((one) => !reached.has(one));
+  if (missed.length) {
+    const names = await run(`${JSON.stringify(missed)}.map((one) => {
+      const element = document.querySelector(\`[data-control="\${one}"]\`);
+      return (element.getAttribute("aria-label") || element.textContent || element.id || element.tagName).trim().slice(0, 40);
+    })`);
+    problems.push(`Tab never reaches: ${names.join(", ")}`);
+  }
+  return problems;
+}
+
+async function check(name) {
+  for (const scheme of ["light", "dark"]) {
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    await pause(100);
+    const problems = [...(await audit()), ...(scheme === "light" ? await keyboard() : [])];
+    failures += problems.length;
+    console.log(`${problems.length ? "FAIL" : "ok  "}  ${name} (${scheme})`);
+    for (const problem of problems) console.log(`        ${problem}`);
+  }
+}
+
+try {
+  await send("Page.enable");
+  await send("Runtime.enable");
+  await send("Log.enable");
+  await send("WebAuthn.enable");
+  await send("WebAuthn.addVirtualAuthenticator", {
+    options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  });
+
+  await go("/");
+  await check("first admin");
+  await run(`document.querySelector("#code").value = ${JSON.stringify(started.code)}`);
+  await click("Continue");
+  await run(`document.querySelector("#name").value = "checker"`);
+  await check("first admin, passkey step");
+  await click("Create a passkey");
+
+  // Something to show on each screen.
+  await go("/users");
+  await run(`document.querySelector("#email").value = "kim@a.example"`);
+  await click("Invite");
+  await go("/endpoints?name=orders.simulate");
+  await run(`document.querySelector(".call input[type=number]").value = "3"`);
+  await click("Call");
+
+  await go("/");
+  await check("overview");
+  await go("/endpoints");
+  await check("endpoints");
+  await go("/endpoints?name=orders.create");
+  await check("one endpoint");
+  await go("/endpoints?name=orders.simulate");
+  await run(`document.querySelector(".call input[type=number]").value = "3"`);
+  await click("Call");
+  await check("one endpoint, with an answer");
+  await click("Edit as JSON");
+  await check("one endpoint, as JSON");
+  await go("/data");
+  await check("data");
+  await go("/data?table=products");
+  await check("one table");
+  await click("Edit the row sku A1");
+  await check("one table, changing a row");
+  await go("/users");
+  await check("users");
+  await go("/settings");
+  await check("settings");
+  await go("/logs");
+  await check("logs");
+  await go("/metrics");
+  await check("metrics");
+  await go("/audit");
+  await check("audit trail");
+  await go("/admins");
+  await check("admins");
+  await go("/nothing");
+  await check("a screen that does not exist");
+  await click("Sign out");
+  await check("sign in");
+} catch (error) {
+  console.error(error.message);
+  failures += 1;
+}
+if (browserSaid.length) {
+  console.log("The browser said:");
+  for (const line of browserSaid) console.log(`        ${line}`);
+  failures += browserSaid.length;
+}
+console.log(failures ? `${failures} problems` : "No problems");
+socket.close();
+await stop(failures ? 1 : 0);

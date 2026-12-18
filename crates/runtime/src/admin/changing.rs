@@ -158,10 +158,13 @@ pub async fn answer(dashboard: &Dashboard, asked: Asked) -> Answer {
     };
     if is_change {
         // In production, nothing changes by mistake: the page asks first.
-        let confirmed = serde_json::from_slice::<Value>(&asked.body)
-            .ok()
-            .and_then(|body| body.get("confirm").cloned());
-        if dashboard.about().is_production() && confirmed != Some(Value::Bool(true)) {
+        let body = serde_json::from_slice::<Value>(&asked.body).ok();
+        let confirmed = body.as_ref().and_then(|body| body.get("confirm"));
+        // Comparing settings before an import changes nothing.
+        let is_preview = path == "/api/settings/import"
+            && body.as_ref().and_then(|body| body.get("apply")) != Some(&Value::Bool(true));
+        if dashboard.about().is_production() && !is_preview && confirmed != Some(&Value::Bool(true))
+        {
             let message = "This is production. Confirm the change first";
             return Err(error(StatusCode::PRECONDITION_REQUIRED, "confirm", message));
         }

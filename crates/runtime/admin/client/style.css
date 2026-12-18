@@ -218,7 +218,7 @@ pre.line {
   border-radius: 0.3rem;
 }
 
-.level.warn { color: #b26a00; }
+.level.warn { color: #8a4f00; }
 .level.error { color: var(--danger); }
 .level.debug { color: var(--quiet); }
 

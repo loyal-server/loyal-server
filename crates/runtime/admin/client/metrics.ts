@@ -52,7 +52,7 @@ export async function metrics(): Promise<Node[]> {
       ].map((value) => h("td", { class: "number" }, value)),
     ),
   );
-  const head = ["", "Calls", "Errors", "Refused", "Limits", "p50", "p95", "p99", "Waited", "Writes", "Memory"];
+  const head = ["What", "Calls", "Errors", "Refused", "Limits", "p50", "p95", "p99", "Waited", "Writes", "Memory"];
   return nodes(
     h("p", { class: "filters" }, h("label", { for: "since" }, "Since"), since),
     rows.length
