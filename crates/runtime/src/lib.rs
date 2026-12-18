@@ -37,8 +37,8 @@ use app_data::Migration;
 use tokio::net::{TcpListener, TcpSocket};
 
 pub use address::{Address, PUBLIC_URL};
-pub use app::{App, Client, Endpoint};
-pub use auth::{LINK_TIME, SIGN_IN, escape, go_to, hash, new_id, next_page, now, secret};
+pub use app::{App, Client, Endpoint, credentials};
+pub use auth::{LINK_TIME, Need, SIGN_IN, escape, go_to, hash, new_id, next_page, now, secret};
 pub use client::{Proxies, TRUSTED_PROXIES};
 pub use database::{Queries, Question as DatabaseQuestion, refusal};
 pub use fetch::{Answer as FetchAnswer, Outside, Question as FetchQuestion};

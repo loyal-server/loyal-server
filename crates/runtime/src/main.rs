@@ -13,8 +13,8 @@ use app_bundle::{ABOUT, About, Bundle};
 use app_data::{Folder, Status};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use runtime::{
-    Address, App, DATA_DIR, Declared, Endpoints, MAIL_FROM, Mail, Options, Outside, PUBLIC_URL,
-    Proxies, Result, SMTP_URL, SNAPSHOTS, Server, Smtp, TRUSTED_PROXIES,
+    Address, App, DATA_DIR, Declared, Endpoints, MAIL_FROM, Mail, Need, Options, Outside,
+    PUBLIC_URL, Proxies, Result, SMTP_URL, SNAPSHOTS, Server, Smtp, TRUSTED_PROXIES,
 };
 
 /// Lets the CLI read our version and system from the file.
@@ -250,6 +250,14 @@ impl Environment {
         })
     }
 
+    /// An app that others use must offer every provider that it names.
+    fn need(&self) -> Need {
+        match self.public {
+            Address::Local => Need::Note,
+            Address::Public(_) => Need::Fail,
+        }
+    }
+
     /// An app that others use must do what it says.
     fn mail(&self) -> Mail {
         Mail {
@@ -347,11 +355,16 @@ async fn check(bundle: Bundle) -> Result<()> {
         Ok(environment) => check_mail(environment, &app).await,
         Err(_) => Ok(None),
     };
+    let providers = match &environment {
+        Ok(environment) => check_providers(&app, &environment.public),
+        Err(_) => Ok(None),
+    };
     let environment = environment.and_then(|_| app.check_environment(&HashMap::new()));
     let results = [
         environment.map(|()| Some("environment values".to_string())),
         data,
         mail,
+        providers,
     ];
     println!("{} {}", app.name, app.version);
     let mut is_ready = true;
@@ -378,6 +391,36 @@ async fn check_mail(environment: &Environment, app: &App) -> Result<Option<Strin
     match &environment.mail {
         Some(smtp) => smtp.test().await.map(|()| Some("mail server".into())),
         None => environment.mail().check(app),
+    }
+}
+
+/// Also names the addresses that each provider must know.
+fn check_providers(app: &App, public: &Address) -> Result<Option<String>> {
+    let names = app.sign_in.as_ref().map(|rules| rules.provider_names());
+    let names = names.unwrap_or_default();
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let origin = match public {
+        Address::Local => "http://localhost:PORT".into(),
+        Address::Public(url) => url.origin().ascii_serialization(),
+    };
+    let mut missing = Vec::new();
+    let mut text = String::from("sign-in with other providers. They send people back to");
+    for name in &names {
+        for value in runtime::credentials(name) {
+            if std::env::var(&value).unwrap_or_default().is_empty() {
+                missing.push(value);
+            }
+        }
+        text += &format!("\n  {origin}/auth/with/{name}/back");
+    }
+    match missing.is_empty() {
+        true => Ok(Some(text)),
+        false => Err(format!(
+            "signing in with other providers needs these environment values: {}",
+            missing.join(", ")
+        )),
     }
 }
 
@@ -425,6 +468,7 @@ fn check_data(data: Option<&Folder>, bundle: &Bundle, app: &App) -> Result<Optio
 async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<()> {
     let environment = Environment::read()?;
     let mail = environment.mail();
+    let need = environment.need();
     let Environment {
         public,
         proxies,
@@ -441,6 +485,7 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         &HashMap::new(),
         data.as_deref(),
         mail,
+        need,
     )
     .await?;
     let title = format!("{} {}", endpoints.app().name, endpoints.app().version);

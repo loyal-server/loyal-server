@@ -56,6 +56,45 @@ pub struct SignIn {
     /// Whether users can make API tokens.
     #[serde(default)]
     pub tokens: bool,
+    #[serde(default)]
+    pub google: bool,
+    #[serde(default)]
+    pub github: bool,
+    /// Others with OpenID Connect, by the name in their addresses.
+    #[serde(default)]
+    pub providers: BTreeMap<String, Provider>,
+}
+
+impl SignIn {
+    /// The names of all providers other than passwords, as in addresses.
+    pub fn provider_names(&self) -> Vec<String> {
+        let built_in = [("google", self.google), ("github", self.github)];
+        let built_in = built_in.iter().filter(|(_, is_on)| *is_on);
+        let built_in = built_in.map(|(name, _)| name.to_string());
+        built_in.chain(self.providers.keys().cloned()).collect()
+    }
+}
+
+/// The environment values with the credentials for a provider.
+pub fn credentials(provider: &str) -> [String; 2] {
+    let prefix = provider.to_ascii_uppercase();
+    [
+        format!("{prefix}_CLIENT_ID"),
+        format!("{prefix}_CLIENT_SECRET"),
+    ]
+}
+
+/// A provider with OpenID Connect.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provider {
+    /// For people, as in "Continue with Acme".
+    pub name: String,
+    /// Such as `https://login.acme.example`.
+    pub issuer: String,
+    /// Whether it may be on this computer or in a private network, and so without TLS.
+    #[serde(default)]
+    pub private: bool,
 }
 
 /// Who can make an account.
@@ -454,6 +493,42 @@ impl Problems {
         roles
     }
 
+    fn provider(&mut self, file: &str, name: &str, provider: &Provider) {
+        let at = format!("signIn.providers.{name}");
+        if !is_code(name) {
+            let rule = "must be a lowercase name, such as \"acme\"";
+            self.add(file, format!("{at}: the name {rule}"));
+        }
+        if matches!(name, "google" | "github") {
+            self.add(file, format!("{at}: use signIn.{name}: true instead"));
+        }
+        let label = provider.name.trim();
+        if label.is_empty() || label.chars().count() > 40 || label.contains(char::is_control) {
+            self.add(
+                file,
+                format!("{at}.name: must be 1 to 40 characters, such as \"Acme\""),
+            );
+        }
+        let rule = "must be an address such as \"https://login.acme.example\"";
+        let Ok(url) = url::Url::parse(&provider.issuer) else {
+            self.add(file, format!("{at}.issuer: {rule}"));
+            return;
+        };
+        let is_plain =
+            url.query().is_none() && url.fragment().is_none() && url.username().is_empty();
+        let is_web = url.scheme() == "https" || (url.scheme() == "http" && provider.private);
+        if !is_plain || !is_web {
+            let more = match provider.private {
+                true => "",
+                false => ". Only one with private: true can use http://",
+            };
+            self.add(file, format!("{at}.issuer: {rule}{more}"));
+        } else if let Err(problem) = Allowed::for_url(&url, provider.private) {
+            let problem = problem.replace("To allow it, write", "Its entry needs");
+            self.add(file, format!("{at}.issuer: {problem}"));
+        }
+    }
+
     /// Has no default, since guessing wrong about who can sign up is bad either way.
     fn sign_in(
         &mut self,
@@ -462,7 +537,7 @@ impl Problems {
         has_roles: bool,
         has_scopes: bool,
     ) -> Option<SignIn> {
-        let rule = "{ signUp: \"open\" or \"invited\", password: true }";
+        let rule = "{ signUp: \"open\" or \"invited\", password: true }, and maybe tokens, google, github or providers";
         match (value, has_roles) {
             (None, false) => None,
             (Some(_), false) => {
@@ -484,8 +559,15 @@ impl Problems {
                     self.add(file, format!("\"signIn\" must be {rule}"));
                     return None;
                 };
-                if !rules.password {
-                    self.add(file, "signIn: nobody could sign in. Add password: true");
+                let names = rules.provider_names();
+                if !rules.password && names.is_empty() {
+                    self.add(
+                        file,
+                        "signIn: nobody could sign in. Add password: true, or a provider such as google: true",
+                    );
+                }
+                for (name, provider) in &rules.providers {
+                    self.provider(file, name, provider);
                 }
                 if rules.tokens && !has_scopes {
                     self.add(
@@ -801,6 +883,15 @@ impl App {
 
         let fetch = problems.fetch(config, fields.get("fetch"));
         let env = problems.env(config, fields.get("env"));
+        for name in sign_in.iter().flat_map(SignIn::provider_names) {
+            for value in credentials(&name) {
+                if env.contains_key(&value) {
+                    let problem =
+                        format!("env.{value}: the server uses this name itself, for signing in");
+                    problems.add(config, problem);
+                }
+            }
+        }
         let browser = problems.browser(config, fields.get("browser"));
         let settings = problems.settings(config, fields.get("settings"));
         let features = problems.features(config, fields.get("features"), settings.as_ref());
@@ -1414,5 +1505,80 @@ mod tests {
                 .unwrap_err()
                 .contains("\"signIn\" needs \"roles\"")
         );
+    }
+
+    #[test]
+    fn providers_are_checked() {
+        let config = |rules: Value, env: Value| json!({ "name": "a", "version": "1", "roles": ["a"], "signIn": rules, "env": env });
+        let acme = |provider: Value| json!({ "signUp": "open", "providers": { "acme": provider } });
+        let fine = acme(json!({ "name": "Acme", "issuer": "https://login.acme.example" }));
+        let app = parse(config(fine, json!({})), &[]).unwrap();
+        let rules = app.sign_in.unwrap();
+        assert!(!rules.password);
+        assert_eq!(rules.provider_names(), ["acme"]);
+        let both = json!({ "signUp": "invited", "google": true, "github": true });
+        let names = parse(config(both, json!({})), &[])
+            .unwrap()
+            .sign_in
+            .unwrap();
+        assert_eq!(names.provider_names(), ["google", "github"]);
+        let local =
+            json!({ "name": "Local", "issuer": "http://localhost:8080/realms/a", "private": true });
+        assert!(parse(config(acme(local), json!({})), &[]).is_ok());
+        assert_eq!(
+            credentials("acme"),
+            ["ACME_CLIENT_ID", "ACME_CLIENT_SECRET"]
+        );
+
+        for (rules, env, expected) in [
+            (
+                acme(json!({ "name": "", "issuer": "https://a.example" })),
+                json!({}),
+                "signIn.providers.acme.name: must be 1 to 40",
+            ),
+            (
+                acme(json!({ "name": "Acme", "issuer": "http://a.example" })),
+                json!({}),
+                "Only one with private: true can use http://",
+            ),
+            (
+                acme(json!({ "name": "Acme", "issuer": "https://localhost/a" })),
+                json!({}),
+                "is not on the internet",
+            ),
+            (
+                acme(json!({ "name": "Acme", "issuer": "https://a.example/?x=1" })),
+                json!({}),
+                "must be an address",
+            ),
+            (
+                acme(json!({ "name": "Acme" })),
+                json!({}),
+                "\"signIn\" must be {",
+            ),
+            (
+                json!({ "signUp": "open", "providers": { "google": { "name": "G", "issuer": "https://accounts.google.com" } } }),
+                json!({}),
+                "use signIn.google: true instead",
+            ),
+            (
+                json!({ "signUp": "open", "providers": { "Acme": { "name": "A", "issuer": "https://a.example" } } }),
+                json!({}),
+                "the name must be a lowercase name",
+            ),
+            (
+                json!({ "signUp": "open", "google": true }),
+                json!({ "GOOGLE_CLIENT_SECRET": { "secret": true } }),
+                "env.GOOGLE_CLIENT_SECRET: the server uses this name itself",
+            ),
+            (
+                json!({ "signUp": "open", "google": false }),
+                json!({}),
+                "nobody could sign in",
+            ),
+        ] {
+            let problem = parse(config(rules, env), &[]).unwrap_err();
+            assert!(problem.contains(expected), "{problem}");
+        }
     }
 }

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use app_bundle::Bundle;
 use app_data::Folder;
 use fresh::Fresh;
-use runtime::{Address, Endpoints, Letter, Mail, Options, Outside, Proxies, Result, Server};
+use runtime::{Address, Endpoints, Letter, Mail, Need, Options, Outside, Proxies, Result, Server};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
@@ -222,6 +222,7 @@ async fn load(
         env,
         Some(data),
         mail(),
+        Need::Note,
     )
     .await?;
     Ok((bundle.id().into(), endpoints))

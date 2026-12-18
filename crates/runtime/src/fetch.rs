@@ -72,6 +72,17 @@ impl Default for Content {
 }
 
 impl Content {
+    /// Bytes that are not text become text in which they are replaced.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Bytes { base64 } => {
+                let bytes = BASE64_STANDARD.decode(base64).unwrap_or_default();
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+        }
+    }
+
     fn new(bytes: &[u8]) -> Self {
         match std::str::from_utf8(bytes) {
             Ok(text) => Self::Text(text.into()),
@@ -276,13 +287,29 @@ impl Fetcher {
         }
     }
 
+    /// For the server's own requests, which may reach only `allowed`.
+    pub async fn ask(&self, question: &Question, allowed: &[Allowed]) -> Result<Answer, String> {
+        let mut room = Room::new(&self.room);
+        let text = serde_json::to_string(question).expect("is plain data");
+        self.run_with(&text, allowed, &mut room).await
+    }
+
     async fn run(&self, question: &str, room: &mut Room) -> Result<Answer, String> {
+        self.run_with(question, &self.allowed, room).await
+    }
+
+    async fn run_with(
+        &self,
+        question: &str,
+        allowed: &[Allowed],
+        room: &mut Room,
+    ) -> Result<Answer, String> {
         if !room.take(question.len()) {
             return Err(TOO_BUSY.into());
         }
         let mut request = Request::parse(question, &self.agent)?;
         for _ in 0..=MAX_REDIRECTS {
-            let allowed = hosts::find(&self.allowed, &request.url)?;
+            let allowed = hosts::find(allowed, &request.url)?;
             // Not the whole address, which can contain secrets.
             let named = |error| format!("{}: {error}", allowed.host);
             let response = self.send(&request, allowed, room).await.map_err(named)?;

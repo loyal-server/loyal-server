@@ -3017,3 +3017,352 @@ fn programs_use_tokens() {
         404
     );
 }
+
+/// A provider with OpenID Connect on this computer. Its codes say which account
+/// signs in: `subject~email~verified~nonce`, as the test chooses them. Each works once.
+fn open_id_provider() -> String {
+    use base64::Engine;
+    use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let own = issuer.clone();
+    std::thread::spawn(move || {
+        let mut used = Vec::new();
+        for stream in listener.incoming().map_while(Result::ok) {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut first, mut length) = (String::new(), 0);
+            reader.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let form: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(&body).into_owned().collect();
+            let (status, json) = match first.split(' ').nth(1).unwrap() {
+                "/.well-known/openid-configuration" => (
+                    200,
+                    serde_json::json!({
+                        "issuer": own,
+                        "authorization_endpoint": format!("{own}/authorize"),
+                        "token_endpoint": format!("{own}/token"),
+                        "token_endpoint_auth_methods_supported": ["client_secret_post"],
+                    }),
+                ),
+                "/token" if form["client_secret"] != "s3cret" => {
+                    (401, serde_json::json!({ "error": "invalid_client" }))
+                }
+                "/token" if used.contains(&form["code"]) => {
+                    (400, serde_json::json!({ "error": "invalid_grant" }))
+                }
+                "/token" => {
+                    used.push(form["code"].clone());
+                    let parts: Vec<&str> = form["code"].split('~').collect();
+                    let claims = serde_json::json!({
+                        "iss": own, "aud": "acme-app", "sub": parts[0], "exp": 4_000_000_000u64,
+                        "email": parts[1], "email_verified": parts[2] == "true", "nonce": parts[3],
+                    });
+                    let claims = BASE64_URL_SAFE_NO_PAD.encode(claims.to_string());
+                    let token = format!("e30.{claims}.c2ln");
+                    (
+                        200,
+                        serde_json::json!({ "id_token": token, "access_token": "x" }),
+                    )
+                }
+                _ => (404, serde_json::json!({})),
+            };
+            let json = json.to_string();
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} x\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
+                json.len()
+            );
+        }
+    });
+    issuer
+}
+
+#[test]
+fn people_sign_in_with_other_providers() {
+    let issuer = open_id_provider();
+    let files = module(&format!(
+        "export default {{ config: {{ name: 'test', version: '1', roles: ['customer', 'staff'], signIn: {{ signUp: 'open', password: true, providers: {{ acme: {{ name: 'Acme <Co>', issuer: '{issuer}', private: true }} }} }} }}, endpoints: [] }};"
+    ));
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().to_str().unwrap();
+    let (smtp, letters) = mail_server();
+    let mut environment = vec![
+        ("DATA_DIR", data),
+        ("PUBLIC_URL", "https://a.example"),
+        ("SMTP_URL", &smtp),
+        ("MAIL_FROM", "shop@a.example"),
+    ];
+    let run = |command: &str, environment: &[(&str, &str)]| {
+        let output = Command::new(RUNTIME)
+            .arg(command)
+            .args((command == "serve").then_some("--port=0"))
+            .arg(save(&files).path())
+            .envs(environment.iter().copied())
+            .output()
+            .unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        (output.status.success(), String::from_utf8(text).unwrap())
+    };
+    for command in ["check", "serve"] {
+        let (is_ok, said) = run(command, &environment);
+        assert!(!is_ok && said.contains("ACME_CLIENT_ID"), "{said}");
+    }
+    environment.extend([
+        ("ACME_CLIENT_ID", "acme-app"),
+        ("ACME_CLIENT_SECRET", "s3cret"),
+    ]);
+    let (is_ok, said) = run("check", &environment);
+    assert!(
+        is_ok && said.contains("https://a.example/auth/with/acme/back"),
+        "{said}"
+    );
+    let server = Server::start_with(&files, &[], &environment);
+
+    let get = |path: &str, more: &str| {
+        let headers = format!("host: a.example\r\n{more}");
+        raw(&server, &format!("GET {path}"), &headers, "")
+    };
+    let cookie_of = |answer: &Answer, name: &str| {
+        let all = answer
+            .head
+            .lines()
+            .filter_map(|line| line.strip_prefix("set-cookie: "));
+        let mut found = all.filter(|cookie| cookie.starts_with(&format!("{name}=")));
+        let cookie = found.next().unwrap_or_else(|| panic!("{}", answer.head));
+        cookie.split(';').next().unwrap().to_string()
+    };
+    // Returns the cookie and what the provider is asked to put into its token.
+    let start = |query: &str, more: &str| {
+        let answer = get(&format!("/auth/with/acme?{query}"), more);
+        assert_eq!(answer.status, 303, "{}", answer.body);
+        let location = url::Url::parse(answer.header("location").unwrap()).unwrap();
+        assert!(
+            location
+                .as_str()
+                .starts_with(&format!("{issuer}/authorize?"))
+        );
+        let pairs: std::collections::HashMap<_, _> = location.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs["redirect_uri"],
+            "https://a.example/auth/with/acme/back"
+        );
+        let cookie = cookie_of(&answer, "__Host-with");
+        (cookie, pairs["state"].clone(), pairs["nonce"].clone())
+    };
+    let back = |cookie: &str, state: &str, code: &str, more: &str| {
+        let code: String = url::form_urlencoded::byte_serialize(code.as_bytes()).collect();
+        let path = format!("/auth/with/acme/back?state={state}&code={code}");
+        get(&path, &format!("cookie: {cookie}\r\n{more}"))
+    };
+    let who = |session: &str| get("/auth/user", &format!("cookie: {session}\r\n")).body;
+    let wait = Duration::from_secs(20);
+
+    let page = get("/auth/sign-in?next=/orders", "");
+    assert!(
+        page.body
+            .contains("href=\"/auth/with/acme?next=%2Forders\">Continue with Acme &lt;Co&gt;</a>"),
+        "{}",
+        page.body
+    );
+
+    // A new account, whose address the provider vouches for.
+    let (cookie, state, nonce) = start("next=/orders", "");
+    let code = format!("s1~Sam@a.example~true~{nonce}");
+    let answer = back(&cookie, &state, &code, "");
+    assert_eq!(
+        answer.header("location"),
+        Some("/orders"),
+        "{}",
+        answer.body
+    );
+    assert!(
+        answer
+            .head
+            .contains("set-cookie: __Host-with=; Path=/; Max-Age=0")
+    );
+    let sam = cookie_of(&answer, "__Host-session");
+    assert!(
+        who(&sam).contains("\"email\":\"sam@a.example\",\"role\":\"customer\""),
+        "{}",
+        who(&sam)
+    );
+    // The code works once, and the browser's cookie is needed to use it.
+    let again = back(&cookie, &state, &code, "");
+    assert_eq!(again.status, 502, "{}", again.body);
+    let (_, state, nonce) = start("next=/", "");
+    for (cookie, state) in [
+        ("", state.as_str()),
+        (&cookie, state.as_str()),
+        (&cookie, "x"),
+    ] {
+        let answer = back(cookie, state, &format!("s1~sam@a.example~true~{nonce}"), "");
+        assert_eq!(answer.status, 400, "{}", answer.body);
+    }
+    let (cookie, state, _) = start("next=/", "");
+    let wrong = back(&cookie, &state, "s1~sam@a.example~true~other", "");
+    assert_eq!(wrong.status, 502, "{}", wrong.body);
+    let (cookie, state, _) = start("next=/", "");
+    let cancelled = get(
+        &format!("/auth/with/acme/back?state={state}&error=access_denied"),
+        &format!("cookie: {cookie}\r\n"),
+    );
+    assert_eq!(cancelled.status, 401, "{}", cancelled.body);
+
+    // Another account of the provider with the same address is not let in.
+    let (cookie, state, nonce) = start("next=/", "");
+    let answer = back(
+        &cookie,
+        &state,
+        &format!("s9~sam@a.example~true~{nonce}"),
+        "",
+    );
+    assert!(
+        answer.status == 409 && answer.body.contains("There is an account"),
+        "{}",
+        answer.body
+    );
+
+    // An address that it does not vouch for gets a link first.
+    let (cookie, state, nonce) = start("next=/", "");
+    let answer = back(
+        &cookie,
+        &state,
+        &format!("s2~kim@a.example~false~{nonce}"),
+        "",
+    );
+    assert!(
+        answer.status == 200 && answer.body.contains("we have sent a link"),
+        "{}",
+        answer.body
+    );
+    let letter = letters.recv_timeout(wait).unwrap();
+    let link = letter
+        .lines()
+        .find(|line| line.starts_with("https://a.example/auth/link/"));
+    let secret = link.unwrap().rsplit('/').next().unwrap().to_string();
+    let page = get(&format!("/auth/link/{secret}"), "");
+    assert!(
+        page.body
+            .contains(&format!("/auth/with/acme?link={secret}")),
+        "{}",
+        page.body
+    );
+    // Only from that page, so that nobody can link their account to someone else's.
+    let answer = get(
+        &format!("/auth/with/acme?link={secret}"),
+        "sec-fetch-site: cross-site\r\n",
+    );
+    assert_eq!(answer.status, 403, "{}", answer.body);
+    let (cookie, state, nonce) =
+        start(&format!("link={secret}"), "sec-fetch-site: same-origin\r\n");
+    let answer = back(
+        &cookie,
+        &state,
+        &format!("s2~kim@a.example~false~{nonce}"),
+        "",
+    );
+    assert_eq!(answer.status, 303, "{}", answer.body);
+    let kim = cookie_of(&answer, "__Host-session");
+    assert!(who(&kim).contains("kim@a.example"));
+    let (cookie, state, nonce) = start("next=/", "");
+    let answer = back(
+        &cookie,
+        &state,
+        &format!("s2~other@a.example~false~{nonce}"),
+        "",
+    );
+    assert_eq!(
+        answer.status, 303,
+        "known accounts need no address: {}",
+        answer.body
+    );
+
+    // The account page adds and removes them, but never the last way in.
+    let account = get("/auth/account", &format!("cookie: {sam}\r\n"));
+    assert!(
+        account.body.contains("Sam@a.example</small>"),
+        "{}",
+        account.body
+    );
+    let remove = |session: &str| {
+        let headers = format!("{FORM}cookie: {session}\r\n");
+        let body = format!("action=remove-linked&id={issuer}");
+        raw(&server, "POST /auth/account", &headers, &body)
+    };
+    let refused = remove(&sam);
+    assert!(
+        refused.status == 409 && refused.body.contains("only way"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(remove(&kim).status, 409);
+    // Kim now has a password, and so can remove it.
+    let letter = {
+        let email = "email=kim@a.example";
+        let headers = format!("{FORM}x-forwarded-for: 5.5.5.5\r\n");
+        raw(&server, "POST /auth/email", &headers, email);
+        letters.recv_timeout(wait).unwrap()
+    };
+    let link = letter
+        .lines()
+        .find(|line| line.starts_with("https://a.example/auth/link/"));
+    let path = link
+        .unwrap()
+        .trim_start_matches("https://a.example")
+        .to_string();
+    let password = "new=correct+horse+battery&again=correct+horse+battery";
+    let answer = raw(&server, &format!("POST {path}"), FORM, password);
+    let kim = cookie_of(&answer, "__Host-session");
+    assert_eq!(remove(&kim).status, 303);
+    let account = get("/auth/account", &format!("cookie: {kim}\r\n"));
+    let add = account
+        .body
+        .split("href=\"/auth/with/acme?add=")
+        .nth(1)
+        .expect("a link to add");
+    let add = add.split('"').next().unwrap().to_string();
+    let wrong = get("/auth/with/acme?add=x", &format!("cookie: {kim}\r\n"));
+    assert_eq!(wrong.status, 403, "{}", wrong.body);
+    let (cookie, state, nonce) = start(&format!("add={add}"), &format!("cookie: {kim}\r\n"));
+    let both = format!("{kim}; {cookie}");
+    // Sam's account stays Sam's.
+    let taken = back(&both, &state, &format!("s1~kim@a.example~true~{nonce}"), "");
+    assert_eq!(taken.status, 409, "{}", taken.body);
+    let (cookie, state, nonce) = start(&format!("add={add}"), &format!("cookie: {kim}\r\n"));
+    let both = format!("{kim}; {cookie}");
+    let added = back(
+        &both,
+        &state,
+        &format!("s3~kim@b.example~false~{nonce}"),
+        "",
+    );
+    assert_eq!(
+        added.header("location"),
+        Some("/auth/account?added"),
+        "{}",
+        added.body
+    );
+    let (cookie, state, nonce) = start("next=/", "");
+    let answer = back(
+        &cookie,
+        &state,
+        &format!("s3~kim@b.example~false~{nonce}"),
+        "",
+    );
+    assert!(who(&cookie_of(&answer, "__Host-session")).contains("kim@a.example"));
+}

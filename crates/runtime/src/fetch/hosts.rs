@@ -79,6 +79,14 @@ impl Allowed {
     }
 }
 
+impl Allowed {
+    /// The entry that allows the host of this address.
+    pub fn for_url(url: &Url, private: bool) -> Result<Self, String> {
+        let host = host_and_port(url).ok_or("the address has no host")?;
+        Self::parse(&serde_json::json!({ "host": host, "private": private }))
+    }
+}
+
 /// The entry that allows this address, or why none does.
 pub fn find<'a>(list: &'a [Allowed], url: &Url) -> Result<&'a Allowed, String> {
     if !matches!(url.scheme(), "https" | "http") {

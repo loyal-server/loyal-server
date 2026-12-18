@@ -21,7 +21,7 @@ use tokio::sync::Semaphore;
 
 use crate::address::{Address, Foreign};
 use crate::app::{App, Endpoint};
-use crate::auth::{Auth, admit};
+use crate::auth::{Auth, Need, admit};
 use crate::client::Proxies;
 use crate::connection::{self, Limits};
 use crate::database::{self, Queries};
@@ -77,7 +77,7 @@ pub struct Endpoints {
 
 impl Endpoints {
     /// What endpoints `fetch` comes from `outside`. `env` adds to the values in
-    /// the environment. Migrations of the app run on what is in `data`, once
+    /// the environment. `need` says what happens if a provider lacks its credentials. Migrations of the app run on what is in `data`, once
     /// all else has been checked.
     pub async fn start(
         bundle: &Bundle,
@@ -86,8 +86,10 @@ impl Endpoints {
         env: &HashMap<String, String>,
         data: Option<&Folder>,
         mail: Mail,
+        need: Need,
     ) -> Result<Self> {
         let migrations = crate::migrations(bundle)?;
+        let more = env;
         let style = bundle.get(AUTH_STYLE).map_err(|error| error.to_string())?;
         let style = String::from_utf8_lossy(&style.unwrap_or_default()).into_owned();
         let (mut own_queries, mut own_settings, mut own_auth) = (None, None, None);
@@ -101,7 +103,7 @@ impl Endpoints {
             if let Some(data) = data.filter(|_| !declared.is_empty() || !app.roles.is_empty()) {
                 data.claim()?;
             }
-            own_auth = Some(Auth::start(app, &style, data, mail)?);
+            own_auth = Some(Auth::start(app, &style, data, mail, more, need)?);
             let settings = Settings::start(declared, &env.json, data)?;
             let values = settings.values().clone();
             own_settings = Some(settings);

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use app_data::{Hash, NewToken, User, Users};
+use app_data::{Ends, Hash, NewToken, User, Users};
 use axum::body::Body;
 use axum::http::header::{self, HeaderMap};
 use axum::http::request::Parts;
@@ -32,7 +32,7 @@ const TIMES: [(i64, &str); 4] = [
 ];
 const USUAL: i64 = 90;
 /// Seconds after signing in without being asked for the password again.
-const RECENT: i64 = 10 * 60;
+pub(super) const RECENT: i64 = 10 * 60;
 
 /// The token that a request carries. Other kinds of `Authorization` are not for us:
 /// a proxy can ask for a password of its own.
@@ -231,14 +231,31 @@ impl Server {
         }
     }
 
-    /// Asks a user who gets a new password, or nothing if they have no tokens.
-    pub(super) fn token_question(&self, users: &Users, id: &str) -> Result<String> {
-        Ok(match users.tokens(id, now())?.len() {
+    /// Asks a user who gets a new password what else should end, if anything.
+    pub(super) fn ends_question(&self, users: &Users, id: &str) -> Result<String> {
+        let mut question = match users.tokens(id, now())?.len() {
             0 => String::new(),
             count => format!(
                 "<label class=\"choice\"><input type=\"checkbox\" name=\"tokens\" value=\"end\"> <span>Also end my API tokens ({count}). Do this if somebody else may have used your account.</span></label>\n"
             ),
-        })
+        };
+        let linked = users.identities(id)?;
+        if !linked.is_empty() {
+            let providers = self.auth().providers.label_list(&linked);
+            question += &format!(
+                "<label class=\"choice\"><input type=\"checkbox\" name=\"linked\" value=\"remove\"> <span>Also remove the accounts that I sign in with ({}). Do this if somebody else may have added one.</span></label>\n",
+                escape(&providers)
+            );
+        }
+        Ok(question)
+    }
+}
+
+/// What the answer to [`Server::ends_question`] asks for.
+pub fn ends(form: &Form) -> Ends {
+    Ends {
+        tokens: form.get("tokens") == "end",
+        identities: form.get("linked") == "remove",
     }
 }
 

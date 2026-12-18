@@ -67,6 +67,56 @@ fn scopes(text: &str) -> Vec<String> {
     text.split(' ').map(String::from).collect()
 }
 
+/// An account at another provider, which has just proven that it is theirs.
+pub struct NewIdentity {
+    /// The provider's issuer, such as `https://accounts.google.com`.
+    pub provider: String,
+    /// What the provider knows the account by. Never changes.
+    pub subject: String,
+    /// What the provider says, whether or not it vouches for it.
+    pub email: String,
+}
+
+/// An account at another provider, as its user sees it.
+#[derive(Debug, PartialEq)]
+pub struct Linked {
+    pub provider: String,
+    pub email: String,
+}
+
+/// What else ends when somebody chooses a new password or uses a link.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Ends {
+    pub tokens: bool,
+    /// Accounts at other providers.
+    pub identities: bool,
+}
+
+/// How somebody who uses a link signs in from now on. With neither, only links work.
+#[derive(Default)]
+pub struct Entering<'a> {
+    /// Its hash.
+    pub password: Option<&'a str>,
+    pub identity: Option<&'a NewIdentity>,
+    pub ends: Ends,
+}
+
+/// What came of an attempt to get in.
+#[derive(Debug, PartialEq)]
+pub enum Entry {
+    In,
+    /// The link does not work any more, or the account is disabled.
+    Refused,
+    /// The account at the provider belongs to another user.
+    Taken,
+    /// A user has the address, and has not linked this account.
+    Exists,
+    /// Nobody may sign up without an invitation.
+    NotInvited,
+    /// The provider does not vouch for the address.
+    Unconfirmed,
+}
+
 /// What somebody needs who asks for a link.
 #[derive(Debug, PartialEq)]
 pub enum Wanted {
@@ -123,6 +173,35 @@ fn add_session(
     let sql = "INSERT INTO sessions (hash, user, created, used, browser) VALUES (?, ?, ?3, ?3, ?)";
     let values = params![session.hash, id, now, session.browser];
     write.execute(sql, values).map(drop)
+}
+
+/// The user whom an account at a provider belongs to.
+fn owner(write: &Transaction, identity: &NewIdentity) -> rusqlite::Result<Option<String>> {
+    let sql = "SELECT user FROM identities WHERE provider = ? AND subject = ?";
+    let found = write.query_row(sql, [&identity.provider, &identity.subject], |row| {
+        row.get(0)
+    });
+    found.optional()
+}
+
+/// Replaces another account at the same provider. Returns false if this one
+/// belongs to another user.
+fn link_identity(
+    write: &Transaction,
+    id: &str,
+    identity: &NewIdentity,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    if owner(write, identity)?.is_some_and(|owner| owner != id) {
+        return Ok(false);
+    }
+    let sql = "DELETE FROM identities WHERE user = ? AND provider = ?";
+    write.execute(sql, [id, &identity.provider])?;
+    let sql =
+        "INSERT INTO identities (provider, subject, user, email, created) VALUES (?, ?, ?, ?, ?)";
+    let values = params![identity.provider, identity.subject, id, identity.email, now];
+    write.execute(sql, values)?;
+    Ok(true)
 }
 
 impl Users {
@@ -245,41 +324,150 @@ impl Users {
     }
 
     /// Works once, and then ends other links for the same address, and all other
-    /// sessions. `id` is for a new user. Returns whether `session` now belongs to
-    /// somebody.
+    /// sessions. `id` is for a new user. Signs in with `session`, and from now on
+    /// as `entering` says.
     pub fn use_link(
         &self,
         link: &Hash,
         id: &str,
-        password: &str,
+        entering: &Entering,
         session: &NewSession,
         now: i64,
-        ends_tokens: bool,
-    ) -> Result<bool> {
+    ) -> Result<Entry> {
         self.write(|write| {
             let sql = "SELECT email, role FROM links WHERE hash = ? AND ends > ?";
             let found = write.query_row(sql, params![link, now], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
             });
             let Some((email, role)) = found.optional()? else {
-                return Ok(false);
+                return Ok(Entry::Refused);
             };
-            let sql = "SELECT is_disabled FROM users WHERE email = ?";
-            let found = write.query_row(sql, [&email], |row| row.get::<_, bool>(0));
-            match (found.optional()?, role) {
-                (Some(false), _) => drop(sign_out(write, &email, ends_tokens)?),
-                (None, Some(role)) => {
+            let sql = "SELECT id, is_disabled FROM users WHERE email = ?";
+            let found = write.query_row(sql, [&email], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            });
+            let found = found.optional()?;
+            let id = match (&found, &role) {
+                (Some((known, false)), _) => known.clone(),
+                (None, Some(_)) => id.to_string(),
+                _ => return Ok(Entry::Refused),
+            };
+            if let Some(identity) = entering.identity
+                && owner(write, identity)?.is_some_and(|owner| owner != id)
+            {
+                return Ok(Entry::Taken);
+            }
+            match (found, role) {
+                (Some(_), _) => drop(sign_out(write, &email, entering.ends.tokens)?),
+                (None, role) => {
                     write.execute("DELETE FROM links WHERE email = ?", [&email])?;
                     let sql = "INSERT INTO users (id, email, role, created) VALUES (?, ?, ?, ?)";
                     write.execute(sql, params![id, email, role, now])?;
                 }
-                (Some(true), _) | (None, None) => return Ok(false),
             }
-            let sql = "UPDATE users SET password = ? WHERE email = ? RETURNING id";
-            let id: String = write.query_row(sql, [password, &email], |row| row.get(0))?;
+            if entering.ends.identities {
+                write.execute("DELETE FROM identities WHERE user = ?", [&id])?;
+            }
+            if let Some(password) = entering.password {
+                let sql = "UPDATE users SET password = ? WHERE id = ?";
+                write.execute(sql, [password, &id])?;
+            }
+            if let Some(identity) = entering.identity {
+                link_identity(write, &id, identity, now)?;
+            }
             add_session(write, session, &id, now)?;
-            Ok(true)
+            Ok(Entry::In)
         })
+    }
+
+    /// Signs in with an account at a provider. Without a user who has linked it, makes
+    /// one with `id` and the role of an invitation, or else `role`, but only if
+    /// the provider `vouches` for the address.
+    pub fn sign_in_with(
+        &self,
+        identity: &NewIdentity,
+        vouches: bool,
+        id: &str,
+        role: Option<&str>,
+        session: &NewSession,
+        now: i64,
+    ) -> Result<Entry> {
+        self.write(|write| {
+            let sql = "SELECT users.id, is_disabled FROM identities JOIN users ON users.id = user
+                 WHERE provider = ? AND subject = ?";
+            let found = write.query_row(sql, [&identity.provider, &identity.subject], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            });
+            if let Some((known, is_disabled)) = found.optional()? {
+                if is_disabled {
+                    return Ok(Entry::Refused);
+                }
+                let sql = "UPDATE identities SET email = ? WHERE provider = ? AND subject = ?";
+                write.execute(
+                    sql,
+                    [&identity.email, &identity.provider, &identity.subject],
+                )?;
+                add_session(write, session, &known, now)?;
+                return Ok(Entry::In);
+            }
+            if !vouches {
+                return Ok(Entry::Unconfirmed);
+            }
+            let email = normalize(&identity.email);
+            let sql = "SELECT 1 FROM users WHERE email = ?";
+            if write
+                .query_row(sql, [&email], |_| Ok(()))
+                .optional()?
+                .is_some()
+            {
+                return Ok(Entry::Exists);
+            }
+            let sql = "SELECT role FROM links WHERE email = ? AND ends > ? AND is_invitation";
+            let invited = write.query_row(sql, params![email, now], |row| row.get(0));
+            let Some(role) = invited.optional()?.or(role.map(String::from)) else {
+                return Ok(Entry::NotInvited);
+            };
+            write.execute("DELETE FROM links WHERE email = ?", [&email])?;
+            let sql = "INSERT INTO users (id, email, role, created) VALUES (?, ?, ?, ?)";
+            write.execute(sql, params![id, email, role, now])?;
+            link_identity(write, id, identity, now)?;
+            add_session(write, session, id, now)?;
+            Ok(Entry::In)
+        })
+    }
+
+    /// For a user who is signed in. Replaces their account at the same provider.
+    pub fn add_identity(&self, id: &str, identity: &NewIdentity, now: i64) -> Result<Entry> {
+        self.write(|write| {
+            let sql = "SELECT 1 FROM users WHERE id = ? AND NOT is_disabled";
+            if write.query_row(sql, [id], |_| Ok(())).optional()?.is_none() {
+                return Ok(Entry::Refused);
+            }
+            match link_identity(write, id, identity, now)? {
+                true => Ok(Entry::In),
+                false => Ok(Entry::Taken),
+            }
+        })
+    }
+
+    /// By provider.
+    pub fn identities(&self, id: &str) -> Result<Vec<Linked>> {
+        self.read(|read| {
+            let sql = "SELECT provider, email FROM identities WHERE user = ? ORDER BY provider";
+            let mut query = read.prepare(sql)?;
+            let rows = query.query_map([id], |row| {
+                Ok(Linked {
+                    provider: row.get(0)?,
+                    email: row.get(1)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    pub fn remove_identity(&self, id: &str, provider: &str) -> Result<()> {
+        let sql = "DELETE FROM identities WHERE user = ? AND provider = ?";
+        self.write(|write| write.execute(sql, [id, provider]).map(drop))
     }
 
     /// The id of a user who may sign in, and the hash of the password.
@@ -321,16 +509,13 @@ impl Users {
     }
 
     /// Ends all links, and all sessions but this one.
-    pub fn set_password(
-        &self,
-        id: &str,
-        password: &str,
-        kept: &Hash,
-        ends_tokens: bool,
-    ) -> Result<()> {
+    pub fn set_password(&self, id: &str, password: &str, kept: &Hash, ends: Ends) -> Result<()> {
         self.write(|write| {
-            if ends_tokens {
+            if ends.tokens {
                 write.execute("DELETE FROM tokens WHERE user = ?", [id])?;
+            }
+            if ends.identities {
+                write.execute("DELETE FROM identities WHERE user = ?", [id])?;
             }
             let sql = "UPDATE users SET password = ? WHERE id = ?";
             write.execute(sql, [password, id])?;
@@ -566,15 +751,13 @@ mod tests {
             add.unwrap();
         };
         let use_link = |link: u8, id: &str, session: u8| {
-            let used = users.use_link(
-                &[link; 32],
-                id,
-                &format!("hash{link}"),
-                &new(session),
-                NOW,
-                false,
-            );
-            used.unwrap()
+            let password = format!("hash{link}");
+            let entering = Entering {
+                password: Some(&password),
+                ..Entering::default()
+            };
+            let used = users.use_link(&[link; 32], id, &entering, &new(session), NOW);
+            used.unwrap() == Entry::In
         };
         link(1, Some("staff"), NOW + 1);
         let email = users.find_link(&[1; 32], NOW).unwrap();
@@ -649,19 +832,26 @@ mod tests {
         assert!(find(1, NOW).is_none());
         // Only if somebody asks for it.
         users.sign_out("a@a.example", false).unwrap();
-        users.set_password("a", "hash", &[0; 32], false).unwrap();
+        users
+            .set_password("a", "hash", &[0; 32], Ends::default())
+            .unwrap();
         assert!(find(2, NOW).is_some());
-        users.set_password("a", "hash", &[0; 32], true).unwrap();
+        let ends = Ends {
+            tokens: true,
+            identities: false,
+        };
+        users.set_password("a", "hash", &[0; 32], ends).unwrap();
         assert!(find(2, NOW).is_none() && find(3, NOW).is_some());
         assert!(add(5, "a"));
         users
             .add_link(&[1; 32], "a@a.example", None, NOW + 1)
             .unwrap();
-        assert!(
-            users
-                .use_link(&[1; 32], "x", "", &new(1), NOW, true)
-                .unwrap()
-        );
+        let entering = Entering {
+            ends,
+            ..Entering::default()
+        };
+        let used = users.use_link(&[1; 32], "x", &entering, &new(1), NOW);
+        assert_eq!(used.unwrap(), Entry::In);
         assert!(find(5, NOW).is_none());
         assert!(users.is_newer(&[1; 32], NOW - 1).unwrap());
         assert!(!users.is_newer(&[1; 32], NOW).unwrap());
@@ -683,8 +873,12 @@ mod tests {
             asked.unwrap()
         };
         let use_link = |link: u8, id: &str| {
-            let used = users.use_link(&[link; 32], id, "hash", &new(link), NOW, false);
-            used.unwrap()
+            let entering = Entering {
+                password: Some("hash"),
+                ..Entering::default()
+            };
+            let used = users.use_link(&[link; 32], id, &entering, &new(link), NOW);
+            used.unwrap() == Entry::In
         };
         assert_eq!(ask(1, "a@a.example", None), None);
         assert!(!use_link(1, "a"));
@@ -724,6 +918,142 @@ mod tests {
         assert!(use_link(7, "b"));
         assert_eq!(users.find("b@a.example").unwrap().unwrap().role, "staff");
         assert!(users.find_link(&invited, NOW).unwrap().is_none());
+    }
+
+    fn identity(provider: &str, subject: &str, email: &str) -> NewIdentity {
+        NewIdentity {
+            provider: provider.into(),
+            subject: subject.into(),
+            email: email.into(),
+        }
+    }
+
+    #[test]
+    fn accounts_at_providers_are_never_linked_by_address_alone() {
+        let (_parent, users) = start();
+        let google = |subject: &str, email: &str| identity("https://g.example", subject, email);
+        let sign_in = |identity: &NewIdentity, vouches, id: &str, role, session: u8| {
+            let entry = users.sign_in_with(identity, vouches, id, role, &new(session), NOW);
+            entry.unwrap()
+        };
+        // Only an address that the provider vouches for makes a user.
+        let sam = google("1", "Sam@a.example");
+        assert_eq!(
+            sign_in(&sam, false, "x", Some("customer"), 1),
+            Entry::Unconfirmed
+        );
+        assert_eq!(sign_in(&sam, true, "x", None, 1), Entry::NotInvited);
+        assert_eq!(sign_in(&sam, true, "sam", Some("customer"), 1), Entry::In);
+        assert_eq!(who(&users, 1, NOW).as_deref(), Some("sam"));
+        assert_eq!(
+            users.find("sam@a.example").unwrap().unwrap().role,
+            "customer"
+        );
+        // From now on by its subject, whatever the address is.
+        let moved = google("1", "sam@b.example");
+        assert_eq!(sign_in(&moved, false, "y", None, 2), Entry::In);
+        assert_eq!(who(&users, 2, NOW).as_deref(), Some("sam"));
+        let linked = users.identities("sam").unwrap();
+        assert_eq!(linked[0].email, "sam@b.example");
+        // Another account with the address of a user does not get in.
+        let other = google("2", "sam@a.example");
+        assert_eq!(
+            sign_in(&other, true, "z", Some("customer"), 3),
+            Entry::Exists
+        );
+        assert_eq!(who(&users, 3, NOW), None);
+        let other_provider = identity("https://h.example", "1", "sam@a.example");
+        assert_eq!(
+            sign_in(&other_provider, true, "z", Some("customer"), 3),
+            Entry::Exists
+        );
+
+        // An invitation gives its role, and is used up.
+        users
+            .add_link(&[9; 32], "kim@a.example", Some("staff"), NOW + DAY)
+            .unwrap();
+        let kim = google("3", "kim@a.example");
+        assert_eq!(sign_in(&kim, true, "kim", None, 4), Entry::In);
+        assert_eq!(users.find("kim@a.example").unwrap().unwrap().role, "staff");
+        assert!(users.find_link(&[9; 32], NOW).unwrap().is_none());
+
+        // Adding one that belongs to somebody else changes nothing.
+        assert_eq!(
+            users.add_identity("kim", &moved, NOW).unwrap(),
+            Entry::Taken
+        );
+        assert_eq!(
+            users.add_identity("nobody", &other, NOW).unwrap(),
+            Entry::Refused
+        );
+        assert_eq!(users.add_identity("kim", &other, NOW).unwrap(), Entry::In);
+        // One for each provider: a second replaces the first.
+        let again = google("4", "kim@c.example");
+        assert_eq!(users.add_identity("kim", &again, NOW).unwrap(), Entry::In);
+        assert_eq!(sign_in(&other, false, "z", None, 5), Entry::Unconfirmed);
+        assert_eq!(sign_in(&again, false, "z", None, 5), Entry::In);
+        assert_eq!(users.identities("kim").unwrap().len(), 1);
+        users.remove_identity("kim", "https://g.example").unwrap();
+        assert!(users.identities("kim").unwrap().is_empty());
+        assert_eq!(sign_in(&again, false, "z", None, 6), Entry::Unconfirmed);
+
+        // Disabled users stay out, and deleted ones take their accounts along.
+        users.set_disabled("sam@a.example", true).unwrap();
+        assert_eq!(sign_in(&moved, true, "x", None, 7), Entry::Refused);
+        users.delete("sam@a.example").unwrap();
+        assert_eq!(sign_in(&moved, false, "x", None, 7), Entry::Unconfirmed);
+    }
+
+    #[test]
+    fn a_link_can_add_an_account_at_a_provider() {
+        let (_parent, users) = start();
+        let use_link = |link: u8, id: &str, entering: &Entering| {
+            let used = users.use_link(&[link; 32], id, entering, &new(link), NOW);
+            used.unwrap()
+        };
+        let acme = identity("https://acme.example", "a1", "whatever@acme.example");
+        let with = |identity| Entering {
+            identity: Some(identity),
+            ..Entering::default()
+        };
+        // A new user, without a password.
+        users
+            .add_link(&[1; 32], "a@a.example", Some("staff"), NOW + 1)
+            .unwrap();
+        assert_eq!(use_link(1, "a", &with(&acme)), Entry::In);
+        assert_eq!(
+            users.find_password("a@a.example").unwrap(),
+            Some(("a".into(), None))
+        );
+        let entry = users.sign_in_with(&acme, false, "x", None, &new(2), NOW);
+        assert_eq!(entry.unwrap(), Entry::In);
+
+        // Somebody else cannot take it with a link of their own.
+        users
+            .add_link(&[3; 32], "b@a.example", Some("staff"), NOW + 1)
+            .unwrap();
+        assert_eq!(use_link(3, "b", &with(&acme)), Entry::Taken);
+        assert!(users.find("b@a.example").unwrap().is_none());
+        assert!(
+            users.find_link(&[3; 32], NOW).unwrap().is_some(),
+            "still works"
+        );
+
+        // Whoever gets back in by email can remove what others may have linked.
+        users
+            .add_link(&[4; 32], "a@a.example", None, NOW + 1)
+            .unwrap();
+        let entering = Entering {
+            password: Some("hash"),
+            ends: Ends {
+                tokens: false,
+                identities: true,
+            },
+            ..Entering::default()
+        };
+        assert_eq!(use_link(4, "x", &entering), Entry::In);
+        assert!(users.identities("a").unwrap().is_empty());
+        assert_eq!(who(&users, 2, NOW), None, "other sessions end");
     }
 
     #[test]
@@ -788,7 +1118,9 @@ mod tests {
         assert_eq!(sessions().len(), 3, "it is not theirs");
         users.end_session_of("a", &[4; 32]).unwrap();
         assert_eq!(sessions(), [5, 1]);
-        users.set_password("a", "hash", &[1; 32], false).unwrap();
+        users
+            .set_password("a", "hash", &[1; 32], Ends::default())
+            .unwrap();
         assert_eq!(sessions(), [1]);
         for (password, expected) in [("old", false), ("hash", true)] {
             let signed_in = users.sign_in(&new(6), "a", password, NOW + 2 * HOUR);

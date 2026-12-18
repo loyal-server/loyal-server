@@ -4,7 +4,7 @@ export default defineApp({
   name: "orders",
   version: "0.1.0",
   roles: ["customer", "staff"],
-  signIn: { signUp: "open", password: true, tokens: true },
+  signIn: { signUp: "open", password: true, tokens: true, google: true, github: true },
   scopes: {
     "orders:read": { access: "read", description: "See products, prices and your orders" },
     "orders:write": { access: "write", description: "Place orders for you" },

@@ -3,14 +3,21 @@
 mod account;
 mod pages;
 mod password;
+mod providers;
 mod tokens;
 mod tries;
+mod with;
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use app_data::{Folder, Hash, LONGEST_SESSION, NewSession, User, Users, Wanted, normalize_email};
+use std::collections::HashMap;
+
+use app_data::{
+    Entering, Entry, Folder, Hash, LONGEST_SESSION, NewSession, User, Users, Wanted,
+    normalize_email,
+};
 use aws_lc_rs::{digest, rand};
 use axum::body::Body;
 use axum::http::header::{self, HeaderMap, HeaderValue};
@@ -23,6 +30,7 @@ use url::{Position, Url};
 
 use crate::address::{Address, names_its_page};
 use crate::app::{App, Audience, SignUp};
+use crate::fetch::Outside;
 use crate::http::{
     Server, busy, error, json_response, not_found, read, wrong_method, wrong_origin,
 };
@@ -34,8 +42,11 @@ use crate::{Result, is_email, needs_data};
 pub use pages::escape;
 use pages::{Form, browser, choose_password_form};
 use password::Passwords;
-use tokens::bearer;
+pub use providers::Need;
+use providers::Providers;
+use tokens::{bearer, ends};
 use tries::{TooMany, Tries};
+use with::WITH;
 
 /// Followed by the secret.
 pub const LINK: &str = "/auth/link/";
@@ -80,8 +91,11 @@ pub struct Auth {
     users: Option<Arc<Users>>,
     roles: Vec<String>,
     sign_up: SignUp,
+    /// Whether users can sign in with a password.
+    password: bool,
     /// Whether users can make API tokens.
     tokens: bool,
+    providers: Providers,
     /// CSS of the app, for our pages.
     style: String,
     mail: Mail,
@@ -93,8 +107,16 @@ pub struct Auth {
 }
 
 impl Auth {
-    /// `style` is what the app has in its `auth.css`.
-    pub fn start(app: &App, style: &str, data: Option<&Folder>, mail: Mail) -> Result<Self> {
+    /// `style` is what the app has in its `auth.css`. Credentials of providers come
+    /// from the environment, or else from `more`.
+    pub fn start(
+        app: &App,
+        style: &str,
+        data: Option<&Folder>,
+        mail: Mail,
+        more: &HashMap<String, String>,
+        need: Need,
+    ) -> Result<Self> {
         let users = match &app.roles[..] {
             [] => None,
             _ => Some(data.ok_or_else(needs_data)?.users()?.into()),
@@ -106,7 +128,9 @@ impl Auth {
                 .sign_in
                 .as_ref()
                 .map_or(SignUp::Invited, |rules| rules.sign_up),
+            password: app.sign_in.as_ref().is_some_and(|rules| rules.password),
             tokens: app.sign_in.as_ref().is_some_and(|rules| rules.tokens),
+            providers: Providers::start(app, more, need, Outside::network())?,
             // This means the same in CSS, and cannot end the part of the page.
             style: style.replace("</", "<\\/"),
             mail,
@@ -135,16 +159,19 @@ fn cookie(address: &Address, app: &str, secret: &str, age: i64) -> HeaderValue {
     HeaderValue::from_str(&text).expect("the app's name was checked")
 }
 
-fn session(headers: &HeaderMap, name: &str) -> Option<Hash> {
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let all = headers.get_all(header::COOKIE).iter();
     let mut cookies = all
         .filter_map(|all| all.to_str().ok())
         .flat_map(|all| all.split(';'));
-    let value = cookies.find_map(|one| {
+    cookies.find_map(|one| {
         let (given, value) = one.trim().split_once('=')?;
         (given == name).then_some(value)
-    })?;
-    Some(hash(value))
+    })
+}
+
+fn session(headers: &HeaderMap, name: &str) -> Option<Hash> {
+    cookie_value(headers, name).map(hash)
 }
 
 /// What acts for a user. It can do at most what the user can.
@@ -369,9 +396,10 @@ impl Server {
             EMAIL => self.email(users, request, body, client).await,
             ACCOUNT => self.account(users, request, body, client).await,
             NEW_TOKEN => self.token_page(users, request, body, client).await,
-            path => match path.strip_prefix(LINK) {
-                Some(secret) => self.link(users, request, body, secret).await,
-                None => Err(not_found()),
+            path => match (path.strip_prefix(LINK), path.strip_prefix(WITH)) {
+                (Some(secret), _) => self.link(users, request, body, secret).await,
+                (_, Some(rest)) => self.with(users, request, rest, client).await,
+                _ => Err(not_found()),
             },
         };
         let mut response = answer.unwrap_or_else(|refusal| refusal);
@@ -478,6 +506,7 @@ impl Server {
                 let next = next_page(request.uri.query());
                 Ok(self.page(StatusCode::OK, title, &self.sign_in_form(&next, "", None)))
             }
+            Method::POST if !self.auth().password => Err(not_found()),
             Method::POST => {
                 let form = self.form(request, body).await?;
                 let (next, email) = (local_page(form.get("next")), form.get("email"));
@@ -527,9 +556,11 @@ impl Server {
         if self.auth().mail.post.is_none() {
             return Err(not_found());
         }
-        let title = match self.auth().sign_up {
-            SignUp::Open => "Create an account or choose a new password",
-            SignUp::Invited => "Choose a new password",
+        let title = match (self.auth().sign_up, self.auth().password) {
+            (SignUp::Open, true) => "Create an account or choose a new password",
+            (SignUp::Invited, true) => "Choose a new password",
+            (SignUp::Open, false) => "Create an account or sign in",
+            (SignUp::Invited, false) => "Get a link to sign in",
         };
         match request.method {
             Method::GET | Method::HEAD => {
@@ -579,6 +610,7 @@ impl Server {
         let secret = secret();
         let link = self.address.link(&secret, self.address.port(headers));
         let (users, to, app) = (users.clone(), email.to_string(), self.app().name.clone());
+        let password = auth.password;
         tokio::spawn(async move {
             let _permit = permit;
             let email = to.clone();
@@ -591,7 +623,7 @@ impl Server {
             let Ok(Some(wanted)) = blocking(&users, ask).await else {
                 return;
             };
-            if let Err(problem) = post(letter(wanted, to, &app, &link)).await {
+            if let Err(problem) = post(letter(wanted, to, &app, &link, password)).await {
                 log!("an email could not be sent: {problem}");
             }
         });
@@ -625,50 +657,85 @@ impl Server {
         Ok(response)
     }
 
+    fn gone(&self) -> Response<Body> {
+        self.page(
+            StatusCode::GONE,
+            "This link does not work any more",
+            "<p>Links work once, and only for some time. Ask for a new one.</p>",
+        )
+    }
+
     /// Opening a link changes nothing, because mail filters and previews do that
     /// too.
     async fn link(&self, users: &Arc<Users>, request: &Parts, body: Body, link: &str) -> Answer {
-        let link = hash(link);
-        let title = "Choose a password";
-        let gone = || {
-            self.page(
-                StatusCode::GONE,
-                "This link does not work any more",
-                "<p>Links work once, and only for some time. Ask for a new one.</p>",
-            )
+        let has_password = self.auth().password;
+        let title = match has_password {
+            true => "Choose a password",
+            false => "Sign in",
         };
         let is_post = match request.method {
             Method::GET | Method::HEAD => false,
             Method::POST => true,
             _ => return Err(wrong_method("GET, HEAD, POST")),
         };
+        let secret = link;
+        let link = hash(link);
         let email = users.find_link(&link, now()).map_err(|e| failed(&e))?;
-        let email = email.ok_or_else(gone)?;
+        let email = email.ok_or_else(|| self.gone())?;
         let user = users.find(&email).map_err(|e| failed(&e))?;
         let question = match user {
-            Some(user) => self.token_question(users, &user.id),
+            Some(user) => self.ends_question(users, &user.id),
             None => Ok(String::new()),
         };
         let question = question.map_err(|e| failed(&e))?;
+        let form = |problem: Option<&str>| {
+            let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+            let buttons = self.provider_buttons(&format!("link={encoded}"));
+            let others = match (buttons.is_empty(), has_password) {
+                (true, _) => String::new(),
+                (false, true) => format!("<h2>Or without a password</h2>\n{buttons}"),
+                (false, false) => format!("<h2>Or with another account</h2>\n{buttons}"),
+            };
+            let form = match has_password {
+                true => choose_password_form(&email, &question, problem),
+                false => format!(
+                    "<p>For <strong>{}</strong>. You will be signed out everywhere else.</p>
+<form method=\"post\">
+{question}<button>Sign in</button>
+</form>",
+                    escape(&email)
+                ),
+            };
+            form + &others
+        };
         if !is_post {
-            let form = choose_password_form(&email, &question, None);
-            return Ok(self.page(StatusCode::OK, title, &form));
+            return Ok(self.page(StatusCode::OK, title, &form(None)));
         }
-        let form = self.form(request, body).await?;
-        if let Some(problem) = self.password_problem(&form, &email) {
-            let form = choose_password_form(&email, &question, Some(&problem));
-            return Err(self.page(StatusCode::UNPROCESSABLE_ENTITY, title, &form));
-        }
-        let password = self.hash_password(form.get("new")).await?;
+        let given = self.form(request, body).await?;
+        let password = match has_password {
+            true => {
+                if let Some(problem) = self.password_problem(&given, &email) {
+                    let status = StatusCode::UNPROCESSABLE_ENTITY;
+                    return Err(self.page(status, title, &form(Some(&problem))));
+                }
+                Some(self.hash_password(given.get("new")).await?)
+            }
+            false => None,
+        };
         let (secret, session) = new_session(&request.headers);
         let id = new_id();
-        let ends_tokens = form.get("tokens") == "end";
+        let ends = ends(&given);
         let use_link = move |users: &Users| {
-            users.use_link(&link, &id, &password, &session, now(), ends_tokens)
+            let entering = Entering {
+                password: password.as_deref(),
+                identity: None,
+                ends,
+            };
+            users.use_link(&link, &id, &entering, &session, now())
         };
         match blocking(users, use_link).await? {
-            true => Ok(self.signed_in("/", &secret)),
-            false => Err(gone()),
+            Entry::In => Ok(self.signed_in("/", &secret)),
+            _ => Err(self.gone()),
         }
     }
 }
@@ -690,15 +757,24 @@ fn minutes(time: Duration) -> String {
     }
 }
 
-fn letter(wanted: Wanted, to: String, app: &str, link: &str) -> Letter {
-    let (subject, purpose) = match wanted {
-        Wanted::Account => (
+/// `password` says whether the app has passwords.
+fn letter(wanted: Wanted, to: String, app: &str, link: &str, password: bool) -> Letter {
+    let (subject, purpose) = match (wanted, password) {
+        (Wanted::Account, true) => (
             format!("Create your account for {app}"),
             "choose a password and create your account",
         ),
-        Wanted::Password => (
+        (Wanted::Password, true) => (
             format!("Choose a new password for {app}"),
             "choose a new password. You have an account already",
+        ),
+        (Wanted::Account, false) => (
+            format!("Create your account for {app}"),
+            "create your account",
+        ),
+        (Wanted::Password, false) => (
+            format!("Sign in to {app}"),
+            "sign in. You have an account already",
         ),
     };
     let text = format!(

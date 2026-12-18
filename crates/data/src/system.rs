@@ -10,7 +10,7 @@ use crate::{Result, text};
 
 /// Each brings the tables to the next version. What is here must never change,
 /// since databases exist that have it.
-const STEPS: [&str; 4] = [
+const STEPS: [&str; 5] = [
     "CREATE TABLE settings (
         name TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -54,6 +54,18 @@ const STEPS: [&str; 4] = [
         used INTEGER
     ) STRICT, WITHOUT ROWID;
     CREATE INDEX tokens_of_user ON tokens (user);",
+    // Accounts at other providers. A provider is named by its issuer, such as
+    // https://accounts.google.com, and knows each account by its subject.
+    "CREATE TABLE identities (
+        provider TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        user TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+        -- What the provider said last, only to show it.
+        email TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        PRIMARY KEY (provider, subject),
+        UNIQUE (user, provider)
+    ) STRICT, WITHOUT ROWID;",
 ];
 const VERSION: i64 = STEPS.len() as i64;
 
@@ -187,7 +199,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{Folder, NewSession, NewToken};
+    use crate::{Entering, Entry, Folder, NewSession, NewToken};
 
     #[test]
     fn an_older_database_is_updated_after_a_snapshot() {
@@ -247,11 +259,8 @@ mod tests {
         users
             .add_link(&[1; 32], "a@a.example", Some("staff"), 10)
             .unwrap();
-        assert!(
-            users
-                .use_link(&[1; 32], "a", "", &session(2), 1, false)
-                .unwrap()
-        );
+        let used = users.use_link(&[1; 32], "a", &Entering::default(), &session(2), 1);
+        assert_eq!(used.unwrap(), Entry::In);
         users
             .add_link(&[3; 32], "b@a.example", Some("staff"), 10)
             .unwrap();

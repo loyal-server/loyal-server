@@ -178,7 +178,20 @@ Each ends with something that runs:
    - Tokens never reach `/auth/`, so a stolen one cannot make others or change the account.
    - Changing or resetting the password asks whether tokens should end too. `my-app users disable` always ends them, and `users sign-out` does with `--tokens`.
    - `db.write` is the only change that a scope for reading rules out. What an endpoint does on other servers with `fetch` is up to the developer.
-5. **Other providers.**
+5. **Other providers**: Google, GitHub, and OpenID Connect. *Built 2026-12-17. Tested on macOS with a small provider of our own, also in Chrome. Not tried with Google or GitHub themselves.*
+   - `signIn: { google: true, github: true, providers: { acme: { name: "Acme", issuer: "https://login.acme.example" } } }`. `password` can be left out if there is a provider. A provider on this computer or in a private network needs `private: true`, and can then use `http://`.
+   - The operator sets `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and so on. With a `PUBLIC_URL`, the app does not start without them. Otherwise, and in `dev`, the log says so and the app has no button for that provider. `my-app check` shows the address that each provider must know, such as `https://shop.example/auth/with/google/back`.
+   - The browser keeps what is needed to finish, in a cookie for 10 minutes. `state`, `nonce` and the PKCE verifier are derived from it, so the server stores nothing, and a sign-in only finishes in the browser that started it.
+   - The ID token comes straight from the provider over TLS, so its signature is not checked, as the standard allows. Issuer, audience, end and nonce are.
+   - Users are recognized by the provider's issuer and its ID for the account. Each user can link one account of each provider.
+   - Google vouches for Gmail addresses and those of organizations that it manages, GitHub for a primary confirmed address, and other providers if they say `email_verified`. Otherwise the person gets a link by email first, and continues with the provider on its page.
+   - If the address belongs to a user already, the page says to sign in as before and add the provider on the account page. Adding needs a sign-in in the last 10 minutes. The last way in cannot be removed.
+   - Choosing a new password can also remove all linked accounts, in case somebody else added one.
+   - Pages of other sites cannot start adding an account or using a link: adding needs a value from the account page, and a link needs the browser to say that it comes from our page.
+   - Open sign-up needs email in production only with passwords or providers other than Google and GitHub.
+   - Each client can come back from providers 30 times in 10 minutes, and 100 sign-ins can wait for providers at once.
+   - The example app has `google: true` and `github: true`.
+   - Scripts in the app's pages could start a sign-in with Google or GitHub on their own, which asks the person to choose an account. Generic providers are not asked to do that, since not all support it.
 6. **Passkeys.**
 
 If v1 takes too long, step 6 goes first, then step 5. Nothing depends on them.

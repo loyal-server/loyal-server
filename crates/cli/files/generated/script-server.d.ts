@@ -33,12 +33,24 @@ declare module "script-server" {
        */
       signUp: "open" | "invited";
       /** With an email address and a password. */
-      password: true;
+      password?: boolean;
       /**
        * Whether users can make API tokens on /auth/account, for programs that act for
        * them. Needs `scopes`. Tokens reach only endpoints with a `scope`.
        */
       tokens?: boolean;
+      /**
+       * With a Google account. Whoever runs the app sets GOOGLE_CLIENT_ID and
+       * GOOGLE_CLIENT_SECRET, and tells Google the address that `check` shows.
+       */
+      google?: boolean;
+      /** With a GitHub account, and GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET. */
+      github?: boolean;
+      /**
+       * Others with OpenID Connect, by a lowercase name such as "acme". It needs
+       * ACME_CLIENT_ID and ACME_CLIENT_SECRET.
+       */
+      providers?: Record<string, OpenIdProvider>;
     };
     /**
      * What users can allow API tokens and agents to do, by a name such as
@@ -105,6 +117,15 @@ declare module "script-server" {
   export interface AllowedHost {
     /** One exact host, with its port if that is not 443, such as "localhost:9000". */
     host: string;
+    /** It can be on this computer or in a private network, and used with http. */
+    private?: boolean;
+  }
+
+  export interface OpenIdProvider {
+    /** For people, as in "Continue with Acme". At most 40 characters. */
+    name: string;
+    /** Such as "https://login.acme.example". Its sign-in is found from there. */
+    issuer: string;
     /** It can be on this computer or in a private network, and used with http. */
     private?: boolean;
   }

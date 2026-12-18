@@ -153,34 +153,48 @@ impl Server {
     /// Goes to `next` after signing in.
     pub fn sign_in_form(&self, next: &str, email: &str, problem: Option<&str>) -> String {
         let auth = &self.endpoints.auth;
-        let more = match (&auth.mail.post, auth.sign_up) {
-            (Some(_), SignUp::Open) => format!(
-                "<p><a href=\"{EMAIL}\">Create an account, or choose a new password</a></p>"
-            ),
-            (Some(_), SignUp::Invited) => {
-                format!("<p><a href=\"{EMAIL}\">Choose a new password</a></p>")
-            }
-            (None, _) => "<p>If you have forgotten your password, ask whoever runs this app for a new link.</p>".into(),
+        let link = |text: &str| format!("<p><a href=\"{EMAIL}\">{text}</a></p>");
+        let more = match (&auth.mail.post, auth.sign_up, auth.password) {
+            (Some(_), SignUp::Open, true) => link("Create an account, or choose a new password"),
+            (Some(_), SignUp::Invited, true) => link("Choose a new password"),
+            (Some(_), SignUp::Open, false) => link("Create an account, or get a link to sign in"),
+            (Some(_), SignUp::Invited, false) => link("Get a link to sign in"),
+            (None, _, true) => "<p>If you have forgotten your password, ask whoever runs this app for a new link.</p>".into(),
+            (None, _, false) => String::new(),
         };
-        format!(
-            "{}<form method=\"post\" action=\"{SIGN_IN}\">
+        let encoded: String = form_urlencoded::byte_serialize(next.as_bytes()).collect();
+        let buttons = self.provider_buttons(&format!("next={encoded}"));
+        let password = match auth.password {
+            true => format!(
+                "<form method=\"post\" action=\"{SIGN_IN}\">
 <input type=\"hidden\" name=\"next\" value=\"{}\">
 {}{}<button>Sign in</button>
 </form>
-{more}",
-            alert(problem),
-            escape(next),
-            address_field(email),
-            password_field("Password"),
-        )
+",
+                escape(next),
+                address_field(email),
+                password_field("Password"),
+            ),
+            false => String::new(),
+        };
+        let or = match password.is_empty() || buttons.is_empty() {
+            true => "",
+            false => "<p class=\"or\">or</p>\n",
+        };
+        format!("{}{password}{or}{buttons}{more}", alert(problem))
     }
 
     pub fn email_form(&self, email: &str, problem: Option<&str>) -> String {
-        let hint = match self.endpoints.auth.sign_up {
-            SignUp::Open => {
+        let auth = &self.endpoints.auth;
+        let hint = match (auth.sign_up, auth.password) {
+            (SignUp::Open, true) => {
                 "We send you a link to create an account, or to choose a new password if you have one."
             }
-            SignUp::Invited => "We send you a link to choose a new password.",
+            (SignUp::Invited, true) => "We send you a link to choose a new password.",
+            (SignUp::Open, false) => {
+                "We send you a link to create an account, or to sign in if you have one."
+            }
+            (SignUp::Invited, false) => "We send you a link to sign in.",
         };
         format!(
             "{}<p>{hint}</p>

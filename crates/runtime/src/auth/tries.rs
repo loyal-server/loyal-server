@@ -16,6 +16,7 @@ enum Key<'a> {
     Account(&'a str),
     LinksOfClient(u64),
     LinksOfAccount(&'a str),
+    Providers(u64),
 }
 
 #[derive(Debug, PartialEq)]
@@ -72,6 +73,18 @@ impl Tries {
             self.0.count(Key::LinksOfClient(client), 10, HOUR)?;
         }
         self.0.count(Key::LinksOfAccount(email), 3, HOUR).map(drop)
+    }
+
+    /// Of those who come back from other providers, each of which costs requests to
+    /// them. Or says how long to wait.
+    pub fn provider(&self, client: Option<IpAddr>) -> Result<(), Duration> {
+        match client.map(network) {
+            Some(client) => self
+                .0
+                .count(Key::Providers(client), 30, 10 * MINUTE)
+                .map(drop),
+            None => Ok(()),
+        }
     }
 }
 

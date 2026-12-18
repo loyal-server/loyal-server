@@ -15,8 +15,9 @@ use axum::http::header::{
     AUTHORIZATION, CONTENT_TYPE, COOKIE, HOST, HeaderMap, HeaderValue, ORIGIN,
 };
 use runtime::{
-    Address, Answer, Caller, DatabaseQuestion, Detail, Endpoints, Failure, Given, Mail, Options,
-    Program, Proxies, QUEUE_TIME, Queries, Requests, Result, Rules, Server, Settings, Terms,
+    Address, Answer, Caller, DatabaseQuestion, Detail, Endpoints, Failure, Given, Mail, Need,
+    Options, Program, Proxies, QUEUE_TIME, Queries, Requests, Result, Rules, Server, Settings,
+    Terms,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
@@ -61,7 +62,16 @@ pub async fn run(
         post: Some(Arc::new(|_| Box::pin(async { Ok(()) }))),
         is_needed: false,
     };
-    let endpoints = Endpoints::start(&app, &options, outside, env, Some(&first.data), mail).await?;
+    let endpoints = Endpoints::start(
+        &app,
+        &options,
+        outside,
+        env,
+        Some(&first.data),
+        mail,
+        Need::Ignore,
+    )
+    .await?;
     let queries = endpoints.queries().clone();
     let settings = endpoints.settings().clone();
     // The app's own bundle holds no front end.

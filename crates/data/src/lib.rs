@@ -18,8 +18,8 @@ pub use migrations::{Checked, Migration, check, new_name};
 pub use snapshots::{Restore, Snapshot, now};
 pub use system::{Stored, System};
 pub use users::{
-    Hash, LONGEST as LONGEST_SESSION, Listed, NewSession, NewToken, Session, State, Token, User,
-    Users, Wanted, normalize as normalize_email,
+    Ends, Entering, Entry, Hash, LONGEST as LONGEST_SESSION, Linked, Listed, NewIdentity,
+    NewSession, NewToken, Session, State, Token, User, Users, Wanted, normalize as normalize_email,
 };
 
 pub type Result<T> = std::result::Result<T, String>;
