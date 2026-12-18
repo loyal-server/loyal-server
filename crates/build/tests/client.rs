@@ -196,7 +196,7 @@ async fn the_page_can_call_endpoints_without_listing_them() {
         ("client/index.html", PAGE),
         (
             "client/main.ts",
-            "import { call } from 'script-server/client'; call('orders.create');",
+            "import { call } from 'loyal-server/client'; call('orders.create');",
         ),
         ("endpoints/x.ts", "export default { name: 'admin.delete' };"),
     ]);

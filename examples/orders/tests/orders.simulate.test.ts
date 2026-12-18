@@ -1,4 +1,4 @@
-import { expect, test } from "script-server/test";
+import { expect, test } from "loyal-server/test";
 
 test("estimates the average order", async ({ app }) => {
   const { output } = await app.call("orders.simulate", { orders: 1000 });

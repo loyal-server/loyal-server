@@ -1,5 +1,5 @@
-import { sql } from "script-server";
-import { expect, test } from "script-server/test";
+import { sql } from "loyal-server";
+import { expect, test } from "loyal-server/test";
 
 test("stores an order and its price", async ({ app, db }) => {
   const { output } = await app.as("customer").call("orders.create", { sku: "A1", quantity: 3 });

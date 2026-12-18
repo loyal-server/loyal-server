@@ -24,9 +24,9 @@ use std::path::{Path, PathBuf};
 use app_bundle::{AUTH_STYLE, MIGRATIONS};
 
 /// What app code imports for `defineApp` and `defineEndpoint`.
-const LIBRARY: &str = "script-server";
+const LIBRARY: &str = "loyal-server";
 /// What front ends import to call endpoints.
-const CLIENT_LIBRARY: &str = "script-server/client";
+const CLIENT_LIBRARY: &str = "loyal-server/client";
 /// Its code, for front ends with a build of their own. It needs no others.
 pub const CLIENT_LIBRARY_CODE: &str = include_str!("client_library.js");
 const CONFIG: &str = "app.config.ts";

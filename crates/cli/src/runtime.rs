@@ -12,7 +12,7 @@ use serde::Deserialize;
 use crate::env::Values;
 
 /// A folder with runtimes, if they are not next to this program.
-const RUNTIMES: &str = "SCRIPT_SERVER_RUNTIMES";
+const RUNTIMES: &str = "LOYAL_SERVER_RUNTIMES";
 
 /// What the runtime says about an app. It has checked all of this.
 #[derive(Deserialize)]
@@ -118,9 +118,9 @@ impl std::fmt::Display for App {
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// The runtime that apps ship in.
-pub const PRODUCTION: &str = "script-server-runtime";
+pub const PRODUCTION: &str = "loyal-server-runtime";
 /// The one for this computer only.
-pub const DEVELOPMENT: &str = "script-server-dev-runtime";
+pub const DEVELOPMENT: &str = "loyal-server-dev-runtime";
 
 /// The runtime for our own system has no suffix, as `cargo build` makes it.
 pub fn path(name: &str, target: Option<Target>) -> Result<PathBuf> {

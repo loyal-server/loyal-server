@@ -12,7 +12,7 @@ use app_build::{Files, Mode};
 use app_bundle::{SERVER, pack};
 use tempfile::{NamedTempFile, TempDir};
 
-const RUNTIME: &str = env!("CARGO_BIN_EXE_script-server-runtime");
+const RUNTIME: &str = env!("CARGO_BIN_EXE_loyal-server-runtime");
 
 struct Server {
     child: Child,
@@ -1558,7 +1558,7 @@ fn pages_have_the_public_values() {
     let server = start("</script>\u{e9}");
     let element = |value: &str| {
         format!(
-            "<script type=\"application/json\" id=\"script-server-env\">{{\"PLACE\":\"{value}\"}}</script>"
+            "<script type=\"application/json\" id=\"loyal-server-env\">{{\"PLACE\":\"{value}\"}}</script>"
         )
     };
     let escaped = element("\\u003c/script>\\u00e9");
@@ -1808,7 +1808,7 @@ fn app_with_data(endpoints: &[(&str, &str, &str)]) -> Files {
     );
     for (name, db, body) in endpoints {
         let text = format!(
-            "import {{ schema, sql }} from 'script-server';
+            "import {{ schema, sql }} from 'loyal-server';
 export default {{ name: '{name}', path: '/api/{name}', access: 'public', {db}
   limits: {{ seconds: 2, perMinute: 1000000 }}, input: schema.record(schema.string()), output: schema.string(),
   handler: async ({{ db, input, features }}) => {{

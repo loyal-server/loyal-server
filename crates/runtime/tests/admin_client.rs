@@ -1,9 +1,9 @@
 //! The dashboard's client is built with our own toolchain, and kept in the
 //! repository, so that building the runtime needs no bundler. These tests keep it
-//! up to date. To update it: `UPDATE_ADMIN=1 cargo test -p script-server-runtime --test admin_client`
+//! up to date. To update it: `UPDATE_ADMIN=1 cargo test -p loyal-server-runtime --test admin_client`
 //!
 //! Types are checked with `tsc -p crates/runtime/admin/client`, such as with the
-//! compiler that `script-server dev` downloads.
+//! compiler that `loyal-server dev` downloads.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -53,7 +53,7 @@ async fn the_built_dashboard_is_up_to_date() {
         std::fs::write(folder.join(LIST), list(&files)).unwrap();
         return;
     }
-    let stale = "the built dashboard is out of date. Run: UPDATE_ADMIN=1 cargo test -p script-server-runtime --test admin_client";
+    let stale = "the built dashboard is out of date. Run: UPDATE_ADMIN=1 cargo test -p loyal-server-runtime --test admin_client";
     let listed = std::fs::read_to_string(folder.join(LIST)).unwrap_or_default();
     assert_eq!(listed, list(&files), "{stale}");
     for (path, bytes) in &files {

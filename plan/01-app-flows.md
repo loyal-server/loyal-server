@@ -5,7 +5,7 @@
 **Goal:** agree how people use this product, step by step, before building it. The output is this document and a sample project, not code.
 
 The examples use an ordering app called `my-app`. There are two programs:
-- `script-server` is the developer's CLI (codename).
+- `loyal-server` is the developer's CLI (codename).
 - `my-app` is the finished executable that the CLI builds. It runs on the server with nothing else installed.
 
 | Flow | Person |
@@ -112,7 +112,7 @@ scope: "orders:read",
 mcp: { expose: true, readOnly: true },
 ```
 
-3. Run `script-server dev`. The terminal lists what agents can see:
+3. Run `loyal-server dev`. The terminal lists what agents can see:
 
 ```
   Agent tools   http://localhost:3000/mcp
@@ -129,9 +129,9 @@ Startup fails if an exposed endpoint has no scope or description, or if an endpo
 ## 3. Create and develop
 
 ```
-$ script-server new my-app
+$ loyal-server new my-app
 $ cd my-app
-$ script-server dev
+$ loyal-server dev
 
   App      http://localhost:3000
   Admin    http://localhost:3001
@@ -193,7 +193,7 @@ Some paths belong to the server: `/mcp`, `/auth`, `/.well-known` and `/_app`. An
 ## 4. Test
 
 ```
-$ script-server test
+$ loyal-server test
   orders.create
     ok  places an order for the signed-in user
     ok  rejects quantity 0
@@ -214,7 +214,7 @@ test("refuses an agent without orders:write", async ({ app }) => {
 - Tests can act as a visitor, a user with a role, or a user's agent.
 - Outgoing `fetch` is blocked unless the test supplies a response.
 
-`script-server check` covers types, config, schemas, scopes, migrations and unsupported packages without running the app.
+`loyal-server check` covers types, config, schemas, scopes, migrations and unsupported packages without running the app.
 
 ## 5. Git
 
@@ -229,7 +229,7 @@ Migrations are never edited after they reach `main`; add a new one instead. `che
 ## 6. Release
 
 ```
-$ script-server build --release --target linux-x64
+$ loyal-server build --release --target linux-x64
   dist/my-app-1.4.0-linux-x64
   sha256  9f2c...
   runtime 1.2.0

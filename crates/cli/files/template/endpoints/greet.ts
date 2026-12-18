@@ -1,4 +1,4 @@
-import { defineEndpoint, schema } from "script-server";
+import { defineEndpoint, schema } from "loyal-server";
 
 export default defineEndpoint({
   name: "greet",

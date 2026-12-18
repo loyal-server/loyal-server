@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tempfile::{NamedTempFile, TempDir};
 use url::Url;
 
-const RUNTIME: &str = env!("CARGO_BIN_EXE_script-server-runtime");
+const RUNTIME: &str = env!("CARGO_BIN_EXE_loyal-server-runtime");
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const BACK: &str = "http://127.0.0.1:53682/callback";
 

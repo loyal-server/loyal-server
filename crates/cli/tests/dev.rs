@@ -1,4 +1,4 @@
-//! Runs `script-server dev` and edits the project meanwhile. The development
+//! Runs `loyal-server dev` and edits the project meanwhile. The development
 //! runtime must be next to the CLI, as it is after building the workspace.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -52,7 +52,7 @@ impl Dev {
 
     fn start_in(project: TempDir, arguments: &[&str]) -> Self {
         let port = free_port();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_script-server"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_loyal-server"))
             .args(["dev", "--port", &port.to_string(), "--admin-port", "0"])
             .args(arguments)
             .arg(project.path())
@@ -184,7 +184,7 @@ fn saving_updates_the_app() {
     dev.expect("endpoints/a.ts: ready in");
     assert_eq!(dev.call()[0], 2);
     let list = || {
-        let list = dev.project.path().join(".script-server/endpoints.d.ts");
+        let list = dev.project.path().join(".loyal-server/endpoints.d.ts");
         std::fs::read_to_string(list).unwrap()
     };
     assert!(!list().contains("endpoints/b.js"));
@@ -254,13 +254,13 @@ fn migrations_run_when_they_are_saved() {
     dev.expect("ready in");
     dev.save(file, "CREATE TABLE a (c TEXT) STRICT");
     dev.expect("has changed since it ran");
-    dev.expect("script-server dev --reset");
+    dev.expect("loyal-server dev --reset");
 
     let (empty, other) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let project = std::mem::replace(&mut dev.project, empty);
     let link = other.path().join("project");
     std::os::unix::fs::symlink(project.path(), &link).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_script-server"))
+    let output = Command::new(env!("CARGO_BIN_EXE_loyal-server"))
         .args(["dev", "--reset", "--port", "0", "--admin-port", "0"])
         .arg(&link)
         .output()
@@ -276,12 +276,12 @@ fn migrations_run_when_they_are_saved() {
 
 #[test]
 fn a_seed_fills_only_new_databases() {
-    let endpoint = "import { sql } from 'script-server';
+    let endpoint = "import { sql } from 'loyal-server';
     export default { name: 'a', path: '/a', access: 'public', db: { read: ['a'] }, output: { type: 'array', items: { type: 'number' } },
       handler: async ({ db }) => (await db.all(sql`SELECT n FROM a ORDER BY n`)).map((row) => row.n) };";
     let seed = |body: &str| {
         format!(
-            "import {{ defineSeed, sql }} from 'script-server';
+            "import {{ defineSeed, sql }} from 'loyal-server';
 export default defineSeed(async ({{ db }}) => {{
   await db.run(sql`INSERT INTO a VALUES (1)`);
   {body}
@@ -388,7 +388,7 @@ fn settings_change_without_a_new_build() {
     let dev = Dev::start(&[
         (
             "app.config.ts",
-            "import { schema } from 'script-server';
+            "import { schema } from 'loyal-server';
              export default { name: 'a', version: '1', settings: { text: schema.string().default('one') }, features: { gate: 'Opens it' } }",
         ),
         (
@@ -399,7 +399,7 @@ fn settings_change_without_a_new_build() {
     dev.expect("started: ready in");
     assert_eq!(dev.call(), "onefalse");
     let settings = |arguments: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_script-server"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_loyal-server"));
         command.arg("settings").args(arguments).arg("--project");
         let output = command.arg(dev.project.path()).output().unwrap();
         assert!(output.status.success(), "{output:?}");

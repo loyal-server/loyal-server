@@ -538,7 +538,7 @@ impl Folder {
             } = refused;
             if self.is_development {
                 return format!(
-                    "{problem}\nOr start over with a new database: script-server dev --reset"
+                    "{problem}\nOr start over with a new database: loyal-server dev --reset"
                 );
             }
             if !is_too_new {

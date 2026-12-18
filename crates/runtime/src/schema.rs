@@ -267,7 +267,7 @@ impl Parser {
             place,
         };
         if keywords.map.is_empty() {
-            return Err(keywords.problem("must be made with \"schema\" from script-server"));
+            return Err(keywords.problem("must be made with \"schema\" from loyal-server"));
         }
         self.parts += 1;
         if depth > MAX_DEPTH || self.parts > MAX_PARTS {
@@ -381,7 +381,7 @@ impl Parser {
                     _ => return Err(keywords.problem("an object must list all its fields")),
                 }
             }
-            _ => return Err(keywords.problem("must be made with \"schema\" from script-server")),
+            _ => return Err(keywords.problem("must be made with \"schema\" from loyal-server")),
         })
     }
 

@@ -1,4 +1,4 @@
-// Written by script-server. Changes are lost.
+// Written by loyal-server. Changes are lost.
 // What front-end code can import besides code.
 
 declare module "*.module.css" {

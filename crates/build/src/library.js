@@ -1,4 +1,4 @@
-// What endpoints import from "script-server".
+// What endpoints import from "loyal-server".
 
 export const defineApp = (app) => app;
 export const defineSeed = (seed) => seed;
@@ -87,7 +87,7 @@ class Schema {
 
 /// Where the runtime finds the parts of a query. JSON cannot contain a symbol, so
 /// nothing that a user sends is ever taken for one.
-const parts = Symbol.for("script-server.sql");
+const parts = Symbol.for("loyal-server.sql");
 
 const query = (text, values) =>
   Object.freeze({ [parts]: Object.freeze({ text, values: Object.freeze(values) }) });

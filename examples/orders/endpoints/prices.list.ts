@@ -1,4 +1,4 @@
-import { defineEndpoint, schema, sql } from "script-server";
+import { defineEndpoint, schema, sql } from "loyal-server";
 
 export default defineEndpoint({
   name: "prices.list",

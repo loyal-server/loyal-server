@@ -24,7 +24,7 @@ use crate::{
 const PAGE: &str = "client/index.html";
 const PUBLIC: &str = "client/public";
 
-/// Provides `script-server/client`, which is not a file. The zero byte keeps
+/// Provides `loyal-server/client`, which is not a file. The zero byte keeps
 /// other plugins and the disk out.
 #[derive(Debug)]
 struct Library;

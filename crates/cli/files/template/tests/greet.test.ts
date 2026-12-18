@@ -1,4 +1,4 @@
-import { expect, test } from "script-server/test";
+import { expect, test } from "loyal-server/test";
 
 test("greets by name", async ({ app }) => {
   const { output } = await app.call("greet", { name: " Sam " });

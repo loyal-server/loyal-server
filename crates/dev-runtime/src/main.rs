@@ -1,4 +1,4 @@
-//! The runtime that `script-server dev` and `test` start, with the same engine and limits
+//! The runtime that `loyal-server dev` and `test` start, with the same engine and limits
 //! as the one apps ship in. What it adds is in this crate only, so finished apps
 //! cannot contain it: replacing the app while running, reloading the browser,
 //! and telling it about errors.
@@ -29,7 +29,7 @@ use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
 
-const USAGE: &str = "`script-server` starts this program itself";
+const USAGE: &str = "`loyal-server` starts this program itself";
 
 #[derive(Deserialize)]
 enum Command {
@@ -257,7 +257,7 @@ async fn load(
     let id = seed.map_or(String::new(), |seed| seed.id().into());
     if last_seed.replace(id.clone()).is_some_and(|last| last != id) {
         eprintln!(
-            "seed.ts only fills new databases. To start over with one: script-server dev --reset"
+            "seed.ts only fills new databases. To start over with one: loyal-server dev --reset"
         );
     }
     let endpoints = Endpoints::start(

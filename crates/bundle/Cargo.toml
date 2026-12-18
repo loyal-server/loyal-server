@@ -4,6 +4,7 @@ description = "The file format that carries a built app from the CLI to the runt
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

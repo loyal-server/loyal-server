@@ -13,6 +13,6 @@
     "jsx": "react-jsx",
     "lib": ["esnext", "dom", "dom.iterable", "dom.asynciterable"]
   },
-  "include": ["../client/**/*", "./script-server.d.ts", "./endpoints.d.ts", "./client.d.ts"],
+  "include": ["../client/**/*", "./loyal-server.d.ts", "./endpoints.d.ts", "./client.d.ts"],
   "exclude": ["../client/public", "../**/node_modules"]
 }

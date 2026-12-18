@@ -1,6 +1,6 @@
-# script-server plan
+# loyal-server plan
 
-`script-server` is a working codename and will change before public release (see [11-release.md](11-release.md)).
+The project was called `script-server` until 2026-12-18, when it was renamed to `loyal-server` (see [11-release.md](11-release.md)).
 
 **What it is:** a locked-down, opinionated app server. A developer writes a website and its endpoints in JS/TS. The CLI compiles them into one headless server executable with static file serving, endpoints, SQLite, user management, an admin dashboard and MCP built in.
 

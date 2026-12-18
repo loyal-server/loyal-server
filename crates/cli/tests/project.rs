@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 fn run(command: &str, project: &Path) -> (bool, String) {
-    let output: Output = Command::new(env!("CARGO_BIN_EXE_script-server"))
+    let output: Output = Command::new(env!("CARGO_BIN_EXE_loyal-server"))
         .arg(command)
         .arg(project)
         .output()
@@ -59,7 +59,7 @@ fn the_example_is_in_order() {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/orders");
     let (is_ok, text) = run("check", &project);
     assert!(is_ok, "{text}");
-    let output = Command::new(env!("CARGO_BIN_EXE_script-server"))
+    let output = Command::new(env!("CARGO_BIN_EXE_loyal-server"))
         .args(["check", "--json"])
         .arg(&project)
         .output()
@@ -92,7 +92,7 @@ fn check_finds_every_kind_of_mistake() {
     save(
         &project,
         "endpoints/greet.ts",
-        "import { defineEndpoint } from 'script-server';
+        "import { defineEndpoint } from 'loyal-server';
 export default defineEndpoint({
   name: 'greet', path: '/greet', access: 'private',
   handler: () => document.title,
@@ -125,7 +125,7 @@ fn schemas_give_handlers_their_types() {
     std::fs::remove_dir_all(project.join("client")).unwrap();
     let endpoint = |input: &str, output: &str, handler: &str| {
         let text = format!(
-            "import {{ defineEndpoint, schema }} from 'script-server';
+            "import {{ defineEndpoint, schema }} from 'loyal-server';
 const exact = <T>() => <U>(_: (<V>() => V extends T ? 1 : 2) extends (<V>() => V extends U ? 1 : 2) ? U : never) => {{}};
 export default defineEndpoint({{ name: 'greet', path: '/greet', access: 'public',
   {input}
@@ -204,7 +204,7 @@ export default defineEndpoint({{ name: 'greet', path: '/greet', access: 'public'
 fn callers_get_the_types_of_each_endpoint() {
     let folder = shop();
     let project = folder.path().join("shop");
-    let find = "import { defineEndpoint, schema } from 'script-server';
+    let find = "import { defineEndpoint, schema } from 'loyal-server';
 export default defineEndpoint({ name: 'find', method: 'GET', path: '/find', access: 'public',
   input: schema.object({ id: schema.int(), size: schema.oneOf('s', 'm').default('m') }),
   output: schema.object({ size: schema.string() }), handler: ({ input }) => input });";
@@ -230,7 +230,7 @@ const d: string = (await app.call('greet', {})).text;
     let client = |code: &str| {
         let code = code.replace("app.call", "call");
         let code = format!(
-            "import {{ call }} from 'script-server/client';\nconst {{ signal }} = new AbortController();{code}"
+            "import {{ call }} from 'loyal-server/client';\nconst {{ signal }} = new AbortController();{code}"
         );
         save(&project, "client/main.ts", &code);
         run("check", &project)
@@ -260,7 +260,7 @@ await app.call('any');
     save(
         &project,
         "tests/types.test.ts",
-        "import { test } from 'script-server/test';
+        "import { test } from 'loyal-server/test';
 test('a', async ({ app }) => {
   const { output, error } = await app.call('find', { id: 1 });
   if (error) error.code.length; else output.size.length;
@@ -281,7 +281,7 @@ test('a', async ({ app }) => {
     save(
         &project,
         "client/main.ts",
-        "import { call } from '../.script-server/call.js';
+        "import { call } from '../.loyal-server/call.js';
 const { text } = await call('greet');
 await call('other');
 document.title = text;",
@@ -298,7 +298,7 @@ fn tests_use_the_real_app() {
     save(
         &project,
         "endpoints/a.ts",
-        "import { defineEndpoint, schema } from 'script-server';
+        "import { defineEndpoint, schema } from 'loyal-server';
 const text = schema.string(); let calls = 0;
 export default defineEndpoint({ name: 'a', method: 'PUT', path: '/a', access: 'public', input: text, output: schema.array(text),
   handler: async ({ input, ...rest }) => {
@@ -310,7 +310,7 @@ export default defineEndpoint({ name: 'a', method: 'PUT', path: '/a', access: 'p
     save(
         &project,
         "tests/pass.test.ts",
-        "import { expect, test } from 'script-server/test';
+        "import { expect, test } from 'loyal-server/test';
 test('every call starts fresh', async ({ app }) => {
   const results = await Promise.all(['x', 'y', 'z'].map((n) => app.call('a', n)));
   // What tests use to reach the app is not there for endpoints.
@@ -352,7 +352,7 @@ test('matchers', async () => {
     save(
         &project,
         "tests/fail.test.ts",
-        "import { expect, test } from 'script-server/test';
+        "import { expect, test } from 'loyal-server/test';
 test('wrong', () => {
   expect(1).toBe(2);
 });
@@ -383,14 +383,14 @@ fn tests_answer_what_the_app_fetches() {
     save(
         &project,
         "app.config.ts",
-        "import { defineApp } from 'script-server';
+        "import { defineApp } from 'loyal-server';
 export default defineApp({ name: 'shop', version: '1', fetch: { allow: ['pay.example'] },
   scopes: { 'pay:read': { access: 'read', description: 'See payments' } } });",
     );
     save(
         &project,
         "endpoints/pay.ts",
-        "import { defineEndpoint, schema } from 'script-server';
+        "import { defineEndpoint, schema } from 'loyal-server';
 const text = schema.string();
 export default defineEndpoint({ name: 'pay', path: '/pay', access: 'public', input: schema.object({ n: text }), output: text,
   description: 'Pays', scope: 'pay:read', mcp: { expose: true, readOnly: true },
@@ -404,7 +404,7 @@ export default defineEndpoint({ name: 'pay', path: '/pay', access: 'public', inp
     save(
         &project,
         "tests/pay.test.ts",
-        "import { expect, test } from 'script-server/test';
+        "import { expect, test } from 'loyal-server/test';
 test('answers', async ({ app }) => {
   const seen: string[] = [];
   app.onFetch(async (request) => {
@@ -438,7 +438,7 @@ test('the next test starts without an answer', async ({ app }) => {
     save(
         &project,
         "tests/pay.test.ts",
-        "import { expect, test } from 'script-server/test';
+        "import { expect, test } from 'loyal-server/test';
 test('wrong in the answer', async ({ app }) => {
   app.onFetch(() => { expect(1).toBe(2); return {}; });
   await app.call('pay', { n: 'a' });
@@ -470,11 +470,11 @@ fn front_ends_see_only_public_values() {
     let project = folder.path().join("shop");
     let client = |env: &str, code: &str| {
         let config = format!(
-            "import {{ defineApp }} from 'script-server';
+            "import {{ defineApp }} from 'loyal-server';
 export default defineApp({{ name: 'shop', version: '1'{env} }});"
         );
         save(&project, "app.config.ts", &config);
-        let code = format!("import {{ env }} from 'script-server/client';\n{code}");
+        let code = format!("import {{ env }} from 'loyal-server/client';\n{code}");
         save(&project, "client/main.ts", &code);
         run("check", &project)
     };
@@ -503,10 +503,10 @@ export default defineApp({{ name: 'shop', version: '1'{env} }});"
 fn environment_values_come_from_a_file() {
     let folder = shop();
     let project = folder.path().join("shop");
-    let config = "import { defineApp } from 'script-server';
+    let config = "import { defineApp } from 'loyal-server';
 export default defineApp({ name: 'shop', version: '1', env: { PAY_KEY: { secret: true }, PLACE: { public: true } } });";
     save(&project, "app.config.ts", config);
-    let endpoint = "import { defineEndpoint, schema } from 'script-server';
+    let endpoint = "import { defineEndpoint, schema } from 'loyal-server';
 export default defineEndpoint({ name: 'sign', path: '/sign', access: 'public', input: schema.string(), output: schema.string(),
   handler: ({ input, env, crypto }) => {
     const signed: string = crypto.hmacSha256(env.PAY_KEY, input).toHex();
@@ -517,7 +517,7 @@ export default defineEndpoint({ name: 'sign', path: '/sign', access: 'public', i
     save(
         &project,
         "tests/sign.test.ts",
-        "import { expect, test } from 'script-server/test';
+        "import { expect, test } from 'loyal-server/test';
 test('signs', async ({ app }) => {
   expect((await app.call('sign', 'a')).output).toBe('here819f0e4c');
   expect((await app.call('sign', 'fail')).error?.detail).toContain('[PAY_KEY]');
@@ -582,7 +582,7 @@ fn check_names_what_browsers_refuse() {
     save(
         &project,
         "app.config.ts",
-        "import { defineApp } from 'script-server';
+        "import { defineApp } from 'loyal-server';
 export default defineApp({ name: 'shop', version: '1', browser: { scripts: ['https://cdn.example'], features: ['camera'] } });",
     );
     let (is_ok, text) = run("check", &project);
@@ -600,7 +600,7 @@ fn each_test_file_has_its_own_database() {
     save(
         &project,
         "endpoints/greet.ts",
-        "import { defineEndpoint, schema, sql } from 'script-server';
+        "import { defineEndpoint, schema, sql } from 'loyal-server';
 export default defineEndpoint({ name: 'add', path: '/add', access: 'public', db: { write: ['a'] }, input: schema.int(), output: schema.int(),
   handler: async ({ db, input }) => {
     if (input < 0) await db.run(sql`DELETE FROM hidden`);
@@ -608,7 +608,7 @@ export default defineEndpoint({ name: 'add', path: '/add', access: 'public', db:
     return (await db.first<{ c: number }>(sql`SELECT count(*) AS c FROM a`))!.c;
   } });",
     );
-    let seed = "import { defineSeed, sql } from 'script-server';
+    let seed = "import { defineSeed, sql } from 'loyal-server';
 export default defineSeed(async ({ db, log, crypto }) => {
   log('SEEDED', crypto.randomBytes(2).length);
   await db.transaction(async (tx) => {
@@ -617,8 +617,8 @@ export default defineSeed(async ({ db, log, crypto }) => {
   await db.run(sql`INSERT INTO hidden VALUES (7)`);
 });";
     save(&project, "seed.ts", seed);
-    let file = "import { sql } from 'script-server';
-import { expect, test } from 'script-server/test';
+    let file = "import { sql } from 'loyal-server';
+import { expect, test } from 'loyal-server/test';
 test('the app and the test share a database', async ({ app, db }) => {
   expect((await app.call('add', 11)).output).toBe(11);
   await db.run(sql`INSERT INTO a VALUES (12)`);
@@ -678,7 +678,7 @@ fn migrations_are_tried_on_an_empty_database() {
     let folder = shop();
     let project = folder.path().join("shop");
     let add = |title: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_script-server"))
+        let output = Command::new(env!("CARGO_BIN_EXE_loyal-server"))
             .args(["migration", title])
             .arg(&project)
             .output()
@@ -736,7 +736,7 @@ fn queries_and_rows_have_types() {
     save(&project, "migrations/20260101000000_a.sql", sql);
     let check = |db: &str, body: &str| {
         let text = format!(
-            "import {{ defineEndpoint, sql, type DatabaseError }} from 'script-server';
+            "import {{ defineEndpoint, sql, type DatabaseError }} from 'loyal-server';
 export default defineEndpoint({{ name: 'greet', path: '/greet', access: 'public', {db}
   async handler({{ db }}) {{ {body} }} }});"
         );
@@ -808,12 +808,12 @@ export default defineEndpoint({{ name: 'greet', path: '/greet', access: 'public'
 fn settings_and_features_have_types_and_can_be_set() {
     let folder = shop();
     let project = folder.path().join("shop");
-    let config = "import { defineApp, schema } from 'script-server';
+    let config = "import { defineApp, schema } from 'loyal-server';
 export default defineApp({ name: 'shop', version: '1',
   settings: { most: schema.int().default(3), size: schema.oneOf('s', 'l').nullable().default(null) },
   features: { gate: 'Opens the gate' } });";
     save(&project, "app.config.ts", config);
-    let endpoint = "import { defineEndpoint, schema } from 'script-server';
+    let endpoint = "import { defineEndpoint, schema } from 'loyal-server';
 export default defineEndpoint({ name: 'get', path: '/get', access: 'public', output: schema.string(),
   handler: ({ settings, features }) => {
     const most: number = settings.most;
@@ -822,7 +822,7 @@ export default defineEndpoint({ name: 'get', path: '/get', access: 'public', out
     return [most, size, gate].join();
   } });";
     save(&project, "endpoints/get.ts", endpoint);
-    let test = "import { expect, test } from 'script-server/test';
+    let test = "import { expect, test } from 'loyal-server/test';
 test('sets', async ({ app }) => {
   await app.set({ most: 4 });
   await app.set({ gate: true, size: 'l' });
@@ -870,13 +870,13 @@ test('starts with the defaults', async ({ app }) => {
 fn users_have_types_and_tests_can_be_anyone() {
     let folder = shop();
     let project = folder.path().join("shop");
-    let config = "import { defineApp } from 'script-server';
+    let config = "import { defineApp } from 'loyal-server';
 export default defineApp({ name: 'shop', version: '1', roles: ['customer', 'staff'], signIn: { signUp: 'invited', password: true, tokens: true }, features: { gate: 'Opens the gate' },
   scopes: { 'a:read': { access: 'read', description: 'See it' }, 'a:write': { access: 'write', description: 'Change it' } } });";
     save(&project, "app.config.ts", config);
     let endpoint = |name: &str, access: &str, body: &str| {
         let text = format!(
-            "import {{ defineEndpoint, schema }} from 'script-server';
+            "import {{ defineEndpoint, schema }} from 'loyal-server';
 export default defineEndpoint({{ name: '{name}', path: '/{name}', access: {access}, output: schema.string(),
   handler: ({{ user }}) => {{
     {body}
@@ -893,25 +893,25 @@ export default defineEndpoint({{ name: '{name}', path: '/{name}', access: {acces
     save(
         &project,
         "endpoints/gate.ts",
-        "import { defineEndpoint, schema } from 'script-server';
+        "import { defineEndpoint, schema } from 'loyal-server';
 export default defineEndpoint({ name: 'gate', path: '/gate', access: 'public', output: schema.boolean(), handler: ({ features }) => features.gate });",
     );
     save(
         &project,
         "endpoints/how.ts",
-        "import { defineEndpoint, schema } from 'script-server';
+        "import { defineEndpoint, schema } from 'loyal-server';
 export default defineEndpoint({ name: 'how', path: '/how', access: 'public', scope: 'a:read', output: schema.string(),
   handler: ({ user, via }) => { const how: 'browser' | 'token' | 'agent' | null = via; return `${how} ${user?.id ?? 'visitor'}`; } });",
     );
     save(
         &project,
         "endpoints/look.ts",
-        "import { defineEndpoint, schema } from 'script-server';
+        "import { defineEndpoint, schema } from 'loyal-server';
 export default defineEndpoint({ name: 'look', path: '/look', method: 'GET', access: ['staff'], scope: 'a:read', description: 'Looks around',
   mcp: { expose: true, readOnly: true }, output: schema.object({ via: schema.string(), id: schema.string() }),
   handler: ({ user, via }) => ({ via, id: user.id }) });",
     );
-    let test = "import { expect, test } from 'script-server/test';
+    let test = "import { expect, test } from 'loyal-server/test';
 test('opens for some', async ({ app }) => {
   const open = async () => {
     const callers = [app, app.as('customer'), app.as('staff')];

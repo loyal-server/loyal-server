@@ -11,7 +11,7 @@ use bytes::Bytes;
 use memchr::memmem;
 
 /// Where the bundle is. macOS allows 16 characters.
-const SECTION: &str = "script_server";
+const SECTION: &str = "loyal_server";
 
 /// The systems that apps can run on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +86,7 @@ const OWN: &str = own!();
 /// The runtime contains this, so that its version and system can be read from
 /// the file. It may be for another system, so running it is no option.
 pub const NOTE: &str = concat!(
-    "\0script-server runtime ",
+    "\0loyal-server runtime ",
     env!("CARGO_PKG_VERSION"),
     " for ",
     own!(),
@@ -112,7 +112,7 @@ pub fn find(program: &Bytes) -> Option<Bundle> {
 
 fn check(runtime: &Bytes, target: Target) -> Result<(), String> {
     let expected = format!(
-        "\0script-server runtime {} for {target}\0",
+        "\0loyal-server runtime {} for {target}\0",
         env!("CARGO_PKG_VERSION")
     );
     if memmem::find(runtime, expected.as_bytes()).is_none() {
@@ -121,7 +121,7 @@ fn check(runtime: &Bytes, target: Target) -> Result<(), String> {
                 "it is the {found}, but this needs {}",
                 expected.trim_matches('\0')
             ),
-            None => "it is not a script-server runtime".into(),
+            None => "it is not a loyal-server runtime".into(),
         });
     }
     // macOS would accept the signature of such a program, but not start it.
@@ -133,7 +133,7 @@ fn check(runtime: &Bytes, target: Target) -> Result<(), String> {
 
 /// The note in a runtime of any version and system.
 fn note(runtime: &[u8]) -> Option<&str> {
-    memmem::find_iter(runtime, b"\0script-server runtime ").find_map(|start| {
+    memmem::find_iter(runtime, b"\0loyal-server runtime ").find_map(|start| {
         let text = &runtime[start + 1..];
         let end = text.iter().take(100).position(|byte| *byte == 0)?;
         let text = std::str::from_utf8(&text[..end]).ok()?;
@@ -172,15 +172,15 @@ mod tests {
         let target = Target::LinuxX64;
         let version = env!("CARGO_PKG_VERSION");
         let check = |text: &str| check(&Bytes::copy_from_slice(text.as_bytes()), target);
-        let right = format!("ELF\0script-server runtime {version} for linux-x64\0...");
+        let right = format!("ELF\0loyal-server runtime {version} for linux-x64\0...");
         assert_eq!(check(&right), Ok(()));
         for (wrong, error) in [
             (right.replace("x64", "arm64"), "for linux-arm64, but"),
             (right.replace(version, "9.9.9"), "runtime 9.9.9 for"),
-            ("ELF".into(), "not a script-server runtime"),
+            ("ELF".into(), "not a loyal-server runtime"),
             (
-                "\0script-server runtime ".into(),
-                "not a script-server runtime",
+                "\0loyal-server runtime ".into(),
+                "not a loyal-server runtime",
             ),
         ] {
             let found = check(&wrong).unwrap_err();

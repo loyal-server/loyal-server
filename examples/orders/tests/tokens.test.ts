@@ -1,4 +1,4 @@
-import { expect, test } from "script-server/test";
+import { expect, test } from "loyal-server/test";
 
 test("tokens do what their scopes allow, and nothing else", async ({ app }) => {
   const reader = app.withToken("customer", ["orders:read"], "robin");

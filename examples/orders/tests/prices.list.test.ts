@@ -1,4 +1,4 @@
-import { expect, test } from "script-server/test";
+import { expect, test } from "loyal-server/test";
 
 test("lists everything, or only what is cheap enough", async ({ app }) => {
   expect((await app.call("prices.list")).output).toEqual({ A1: 250, B2: 1200, C3: 4000 });

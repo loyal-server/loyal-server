@@ -1,9 +1,10 @@
 [package]
-name = "script-server-dev-runtime"
-description = "The runtime that `script-server dev` starts. Never part of a finished app"
+name = "loyal-server-dev-runtime"
+description = "The runtime that `loyal-server dev` starts. Never part of a finished app"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

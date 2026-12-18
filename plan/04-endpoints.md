@@ -18,7 +18,7 @@
 ## The format
 
 ```ts
-import { defineEndpoint, schema } from "script-server";
+import { defineEndpoint, schema } from "loyal-server";
 
 export default defineEndpoint({
   name: "orders.create",
@@ -99,18 +99,18 @@ On an M3 Max, a small endpoint answered about 88,700 calls a second with `reuse`
 ## Typed client
 
 ```ts
-import { call } from "script-server/client";
+import { call } from "loyal-server/client";
 const { orderId } = await call("orders.create", { sku: "A1", quantity: 2 });
 ```
 
 - Types come from the endpoint files through `import type`, so editors notice a change at once. No server code reaches the browser. A trial with TypeScript 7 caught wrong names, inputs and outputs.
-- `.script-server/` lists the endpoint files. Every command updates it, and so does `dev` when a file is added.
+- `.loyal-server/` lists the endpoint files. Every command updates it, and so does `dev` when a file is added.
 - The browser sends `POST /_app/call/<name>` with JSON, for every method. The same checks apply as on the endpoint's own path. Pages therefore do not contain a list of all endpoints, which would also name those for admins. Rules in a reverse proxy that block an endpoint's path must block this one too.
 - An endpoint has types for its callers only if it uses `defineEndpoint`.
 - `app.call` in tests gets the same types, but uses the endpoint's own method and path. `// @ts-expect-error` marks input that is wrong on purpose.
 - TypeScript does not notice every extra field that a handler returns, for example from a variable. The server still refuses it.
 - A failed call throws a `CallError` with `code`, `status`, `message` and `problems`. Without a connection, the code is `unreachable`.
-- Front ends with their own build import the same client from `.script-server/call.js`.
+- Front ends with their own build import the same client from `.loyal-server/call.js`.
 
 ## What handlers can use
 
@@ -168,7 +168,7 @@ fetch: {
 Each ends with something that runs:
 
 1. **Schemas.** `schema`, its types, and validation of input and output in the server. `orders` uses them, and a failed check names the field. *Built 2026-12-15. Tested on macOS and Linux arm64.*
-2. **The rest of the format.** Declared errors, scopes, `mcp`, query strings, and `script-server check --json`, which exports the registry. *Built 2026-12-16. Tested on macOS and Linux arm64.*
+2. **The rest of the format.** Declared errors, scopes, `mcp`, query strings, and `loyal-server check --json`, which exports the registry. *Built 2026-12-16. Tested on macOS and Linux arm64.*
 3. **Typed client**, for the front end and tests. *Built 2026-12-16. Tested on macOS, also in Chrome, and on Linux arm64. Not tried in a real Vue or Svelte project.*
 4. **Limits and reuse** per endpoint. *Built 2026-12-16. Tested on macOS and Linux arm64.*
 5. **`fetch`**, with tests that try to get around the list. *Built 2026-12-16. Tested on macOS, also with real sites, and on Linux arm64.*

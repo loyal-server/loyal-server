@@ -21,8 +21,8 @@ const GENERATED: &[(&str, &str)] = &[
         include_str!("../files/generated/client.json"),
     ),
     (
-        "script-server.d.ts",
-        include_str!("../files/generated/script-server.d.ts"),
+        "loyal-server.d.ts",
+        include_str!("../files/generated/loyal-server.d.ts"),
     ),
     (
         "server.d.ts",
@@ -33,7 +33,7 @@ const GENERATED: &[(&str, &str)] = &[
         include_str!("../files/generated/server.json"),
     ),
 ];
-pub const FOLDER: &str = ".script-server";
+pub const FOLDER: &str = ".loyal-server";
 
 /// What `new` starts a project with.
 const TEMPLATE: &[(&str, &str)] = &[
@@ -103,9 +103,9 @@ pub fn prepare(project: &Path) -> Result<()> {
 
 /// Tells TypeScript which files have endpoints. It reads the rest from them.
 fn endpoints(files: &[String]) -> String {
-    let mut text = "// Written by script-server. Changes are lost.
+    let mut text = "// Written by loyal-server. Changes are lost.
 
-declare module \"script-server\" {
+declare module \"loyal-server\" {
   interface ConfigFile {
     config: typeof import(\"../app.config.js\");
   }

@@ -1,4 +1,4 @@
-import { expect, test } from "script-server/test";
+import { expect, test } from "loyal-server/test";
 
 test("agents do what their user allowed, and ask for more", async ({ app }) => {
   const reader = app.agentFor("customer", { scopes: ["orders:read"], name: "robin" });

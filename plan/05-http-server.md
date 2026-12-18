@@ -99,10 +99,10 @@ The server keeps up to 10,000 lines or 16 MB for a reader that is slow, then dro
 
 ### Public environment values
 
-- The server puts values marked `public` into the page as data, not as a script. Front-end code reads them with `import { env } from "script-server/client"`, with types.
+- The server puts values marked `public` into the page as data, not as a script. Front-end code reads them with `import { env } from "loyal-server/client"`, with types.
 - Every HTML file of the front end gets them when the server starts, and its compressed copies are made again. The cache tag covers the values, so a restart with new ones reaches browsers.
 - The types know only the public ones. Using another is a type error, and it is not in the page either.
-- Front ends with their own build import `env` from `.script-server/call.js`. It is empty while their own development server sends the page, such as that of Vite. `script-server dev` fills it in.
+- Front ends with their own build import `env` from `.loyal-server/call.js`. It is empty while their own development server sends the page, such as that of Vite. `loyal-server dev` fills it in.
 - Apps cannot declare names that the server uses itself: `PUBLIC_URL`, `TRUSTED_PROXIES`, `DATA_DIR` and `ENVIRONMENT_NAME`.
 
 ### Health

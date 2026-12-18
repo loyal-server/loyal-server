@@ -1,4 +1,4 @@
-import { call, CallError } from "script-server/client";
+import { call, CallError } from "loyal-server/client";
 
 const form = document.querySelector("form")!;
 const status = document.querySelector("[role=status]")!;

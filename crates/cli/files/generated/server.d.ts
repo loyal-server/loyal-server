@@ -1,4 +1,4 @@
-// Written by script-server. Changes are lost.
+// Written by loyal-server. Changes are lost.
 // Endpoints and tests have the JavaScript language and this, but nothing of
 // browsers or Node.
 

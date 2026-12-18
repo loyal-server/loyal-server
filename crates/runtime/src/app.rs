@@ -607,7 +607,7 @@ impl Problems {
     }
 
     fn settings(&mut self, file: &str, value: Option<&Value>) -> Option<Schema> {
-        let rule = "made with \"schema\" from script-server";
+        let rule = "made with \"schema\" from loyal-server";
         let declared: BTreeMap<String, Value> = self.map(file, "settings", value, rule);
         let mut settings = Vec::new();
         for (name, json) in &declared {

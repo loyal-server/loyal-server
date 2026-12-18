@@ -4,6 +4,7 @@ description = "Turns a project folder into the files of an app bundle, without N
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

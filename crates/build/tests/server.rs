@@ -14,7 +14,7 @@ async fn config_and_endpoints_become_one_module() {
         ),
         (
             "endpoints/admin/a.js",
-            "import { defineEndpoint } from 'script-server'; export default defineEndpoint({ n: 'A-END' });",
+            "import { defineEndpoint } from 'loyal-server'; export default defineEndpoint({ n: 'A-END' });",
         ),
         ("endpoints/a.test.ts", "export default 'TEST';"),
         ("endpoints/types.d.ts", "declare const x: 'TYPES';"),

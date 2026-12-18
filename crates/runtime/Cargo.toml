@@ -1,9 +1,10 @@
 [package]
-name = "script-server-runtime"
+name = "loyal-server-runtime"
 description = "Serves an app bundle, with its endpoints in locked-down worker processes"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true
@@ -12,7 +13,7 @@ workspace = true
 name = "runtime"
 
 [[bin]]
-name = "script-server-runtime"
+name = "loyal-server-runtime"
 path = "src/main.rs"
 
 [dependencies]

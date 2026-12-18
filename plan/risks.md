@@ -33,7 +33,7 @@ As of 2026-12-15:
 Our advantage is having endpoint schemas, users, permissions, consent and activity logs in one product. PocketBase and Convex have not been checked.
 
 ### 7. The name
-`script-server` is taken on npm, and [bugy/script-server](https://github.com/bugy/script-server) is an established GitHub project (about 1,900 stars) that also provides a web UI for running scripts. Rename before anything is public.
+`script-server` is taken on npm, and [bugy/script-server](https://github.com/bugy/script-server) is an established GitHub project (about 1,900 stars) that also provides a web UI for running scripts. *Resolved 2026-12-18:* renamed to `loyal-server`, which was free on npm, crates.io and GitHub. Trademarks are for the owner to check.
 
 ### 8. Claude is untested
 Agent access works with an independent client library, but nobody has connected Claude to it yet. Differences would show up in asking for more access, where Anthropic's own docs disagree. Try it before phase 10 is designed in detail, if registering a test server with Claude becomes acceptable.

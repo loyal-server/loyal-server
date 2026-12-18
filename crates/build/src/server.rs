@@ -16,7 +16,7 @@ use crate::bundler::{self, Importers};
 use crate::{CONFIG, ENDPOINTS, Files, LIBRARY, Mode, Problems, SEED, short};
 
 /// Modules we make up. The zero byte keeps other plugins and the disk out.
-const LIBRARY_TEST: &str = "script-server/test";
+const LIBRARY_TEST: &str = "loyal-server/test";
 const LIBRARY_TEST_ID: &str = "\0library-test";
 const ENTRY: &str = "\0server-entry";
 const LIBRARY_ID: &str = "\0library";

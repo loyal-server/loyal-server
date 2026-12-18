@@ -4,6 +4,7 @@ description = "Attaches an app bundle to a prebuilt runtime, and finds it again"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

@@ -4,6 +4,7 @@ description = "The folder with an app's databases, and the migrations that set t
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

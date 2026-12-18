@@ -13,8 +13,8 @@ use percent_encoding::percent_decode_str;
 
 use crate::log::{log_error, log_warn};
 
-/// The element with the values for `env` in `script-server/client`.
-const ENV_ID: &str = "script-server-env";
+/// The element with the values for `env` in `loyal-server/client`.
+const ENV_ID: &str = "loyal-server-env";
 
 /// The files that browsers get.
 pub struct Site {

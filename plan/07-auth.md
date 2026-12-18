@@ -59,7 +59,7 @@ async handler({ user, db }) {
 - `scope` belongs to the endpoint itself and not to `mcp`, since tokens use it too.
 - IDs are random text and never used again. Apps store them in their own tables. A foreign key to users is not possible, because they are in `system.db`.
 - **The server protects endpoints, not static files.** Anyone can load the front end, so it must not contain secrets.
-- The front end gets `getUser()`, `signIn()` and `signOut()` from `script-server/client`. `signIn()` goes to the server's page and comes back.
+- The front end gets `getUser()`, `signIn()` and `signOut()` from `loyal-server/client`. `signIn()` goes to the server's page and comes back.
 
 ### Every request has a user and a way
 

@@ -4,6 +4,7 @@ description = "Measures how fast the runtime is, and compares two builds of it"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

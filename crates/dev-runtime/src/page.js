@@ -1,4 +1,4 @@
-// Added to every page by `script-server dev`. Never part of a finished app.
+// Added to every page by `loyal-server dev`. Never part of a finished app.
 (() => {
   const version = document.currentScript.dataset.version;
   let events, panel;

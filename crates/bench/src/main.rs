@@ -37,7 +37,7 @@ const APP: &str = "const limits = { perMinute: 10_000_000 };
     export default { config: { name: 'bench', version: '1' }, endpoints: [endpoint('fresh', false), endpoint('reused', true)] };";
 
 /// Apart from the other one, because older runtimes cannot load it.
-const DATA_APP: &str = "const sql = (text, values = []) => ({ [Symbol.for('script-server.sql')]: { text, values } });
+const DATA_APP: &str = "const sql = (text, values = []) => ({ [Symbol.for('loyal-server.sql')]: { text, values } });
     const endpoint = (name, handler) => [name + '.js', {
       name, path: '/api/' + name, access: 'public', limits: { perMinute: 10_000_000 }, output: { type: 'object', properties: {}, additionalProperties: false }, reuse: true,
       db: { read: ['a'], write: ['a'] },

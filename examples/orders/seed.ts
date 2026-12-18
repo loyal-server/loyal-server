@@ -1,4 +1,4 @@
-import { defineSeed, sql } from "script-server";
+import { defineSeed, sql } from "loyal-server";
 
 // Only for `dev` and `test`. A finished app starts with what the migrations make.
 export default defineSeed(async ({ db }) => {

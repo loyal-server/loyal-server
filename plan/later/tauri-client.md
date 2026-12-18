@@ -4,7 +4,7 @@
 
 ## Scope
 
-- `script-server build --client` produces a Tauri app containing the front-end assets.
+- `loyal-server build --client` produces a Tauri app containing the front-end assets.
 - The server address is chosen per release, with an option to switch for staging builds.
 - Sign-in, session storage and sign-out.
 - A check that warns or blocks when the app is too old for the server.

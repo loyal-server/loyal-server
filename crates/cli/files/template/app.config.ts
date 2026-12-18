@@ -1,4 +1,4 @@
-import { defineApp } from "script-server";
+import { defineApp } from "loyal-server";
 
 export default defineApp({
   name: "my-app",

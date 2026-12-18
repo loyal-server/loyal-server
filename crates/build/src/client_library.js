@@ -1,4 +1,4 @@
-// What front ends import from "script-server/client".
+// What front ends import from "loyal-server/client".
 
 /// Why a call gave no result.
 export class CallError extends Error {
@@ -62,7 +62,7 @@ export const signOut = async () => {
 
 const read = () => {
   // Not there in workers, or if another server sent the page.
-  const element = globalThis.document?.querySelector("script#script-server-env");
+  const element = globalThis.document?.querySelector("script#loyal-server-env");
   return Object.freeze({ __proto__: null, ...JSON.parse(element?.textContent ?? "{}") });
 };
 /// The environment values that the app declares as public.

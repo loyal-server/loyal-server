@@ -21,7 +21,7 @@ use crate::runtime::App;
 
 /// Builds an app server from a folder of JavaScript or TypeScript.
 #[derive(Parser)]
-#[command(name = "script-server", version)]
+#[command(name = "loyal-server", version)]
 struct Args {
     #[command(subcommand)]
     command: Command,
@@ -125,7 +125,7 @@ async fn run(command: Command) -> Result<ExitCode> {
             let folder = std::path::absolute(&project)?;
             project::create(&folder)?;
             println!("Created {}. Next:\n", project.display());
-            println!("  cd {}\n  script-server dev", project.display());
+            println!("  cd {}\n  loyal-server dev", project.display());
         }
         Command::Dev {
             project,

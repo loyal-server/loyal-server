@@ -1,4 +1,4 @@
-//! `script-server dev`: builds on every save, and has a development runtime show
+//! `loyal-server dev`: builds on every save, and has a development runtime show
 //! the result.
 
 use std::path::{Path, PathBuf};

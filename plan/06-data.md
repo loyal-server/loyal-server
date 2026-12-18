@@ -47,7 +47,7 @@ CREATE TABLE orders (
 ) STRICT;
 ```
 
-- `script-server migration orders` creates a file with the current time in its name.
+- `loyal-server migration orders` creates a file with the current time in its name.
 - All new migrations run in one transaction. If one fails, or leaves a broken foreign key, nothing has changed, and the server exits with the file and the problem.
 - The database remembers a hash of each. One that was changed after it ran is an error.
 - `check` runs all of them on an empty database, and warns about tables that are not `STRICT`, since those accept any type in any column.
@@ -56,7 +56,7 @@ CREATE TABLE orders (
 ### In endpoints
 
 ```ts
-import { defineEndpoint, schema, sql } from "script-server";
+import { defineEndpoint, schema, sql } from "loyal-server";
 
 export default defineEndpoint({
   name: "orders.create",
@@ -100,7 +100,7 @@ export default defineEndpoint({
 
 ### Development and tests
 
-- `dev` applies a new migration when it is saved. An empty file is an error, so a new one is not applied before something is in it. If one that already ran has changed, it says so, and `script-server dev --reset` starts over.
+- `dev` applies a new migration when it is saved. An empty file is an error, so a new one is not applied before something is in it. If one that already ran has changed, it says so, and `loyal-server dev --reset` starts over.
 - `seed.ts` fills new databases in `dev` and `test`. It can use all tables.
 - Each test file gets a fresh database with migrations and seed data. Tests can use `db` too, with all tables.
 
@@ -178,7 +178,7 @@ Each ends with something that runs:
    - A test kills a restore at 16 moments. Each time, either the old data or the new is there.
 6. **Settings and feature gates.** *Built 2026-12-16. Tested on macOS and Linux arm64.*
    - `my-app settings` lists them with their defaults. `settings set <name> <value>` and `settings reset <name>` change them, and features are `on` or `off`. A running server uses the change within about half a second, for calls that start after that.
-   - `script-server settings` does the same for the data of `dev`.
+   - `loyal-server settings` does the same for the data of `dev`.
    - A setting and a feature cannot have the same name. One value can have at most 16 KB, since all of them go to the worker with each call.
    - A value of a setting that this version does not know is kept, in case an older or newer version is started again. `my-app check` lists those that it knows but would not use.
    - Tests change them with `app.set({ closed: true })`, until the end of that test.

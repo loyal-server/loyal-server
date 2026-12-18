@@ -1,9 +1,10 @@
 [package]
-name = "script-server"
+name = "loyal-server"
 description = "Builds an app server from a folder of JavaScript or TypeScript"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

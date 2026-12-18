@@ -1,4 +1,4 @@
-// What tests import from "script-server/test".
+// What tests import from "loyal-server/test".
 
 export const tests = [];
 let file = "";

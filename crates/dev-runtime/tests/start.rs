@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 #[test]
 fn it_ends_with_its_input() {
     let run = |arguments: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_script-server-dev-runtime"))
+        Command::new(env!("CARGO_BIN_EXE_loyal-server-dev-runtime"))
             .args(arguments)
             .stdin(Stdio::null())
             .output()

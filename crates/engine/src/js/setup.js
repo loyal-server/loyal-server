@@ -198,7 +198,7 @@
   const noFetch = fetchWith(false), fetch = fetchWith(true);
 
   // What `sql` makes has this. Data from outside cannot, so it is never a query.
-  const sqlParts = Symbol.for("script-server.sql");
+  const sqlParts = Symbol.for("loyal-server.sql");
   const toValue = (value) => {
     switch (typeof value) {
       case "string":

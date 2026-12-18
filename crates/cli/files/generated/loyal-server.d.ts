@@ -1,6 +1,6 @@
-// Written by script-server. Changes are lost.
+// Written by loyal-server. Changes are lost.
 
-declare module "script-server" {
+declare module "loyal-server" {
   export interface App<
     Variables extends Record<string, Variable> = Record<string, Variable>,
     Changeable extends Record<string, WithDefault<any, any>> = Record<string, WithDefault<any, any>>,
@@ -520,8 +520,8 @@ declare module "script-server" {
       : [input: Endpoints[Name]["input"]];
 }
 
-declare module "script-server/client" {
-  import type { Endpoints, InputOf, PublicEnv, User } from "script-server";
+declare module "loyal-server/client" {
+  import type { Endpoints, InputOf, PublicEnv, User } from "loyal-server";
 
   /**
    * The values that app.config.ts declares as `public`, as they are on the server
@@ -560,8 +560,8 @@ declare module "script-server/client" {
   }
 }
 
-declare module "script-server/test" {
-  import type { Database, Endpoints, Features, InputOf, Role, Settings } from "script-server";
+declare module "loyal-server/test" {
+  import type { Database, Endpoints, Features, InputOf, Role, Settings } from "loyal-server";
 
   export interface Failure {
     code: string;

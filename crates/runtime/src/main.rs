@@ -29,7 +29,7 @@ use runtime::{
 static NOTE: &str = app_executable::NOTE;
 
 #[derive(Parser)]
-#[command(name = "script-server-runtime", version)]
+#[command(name = "loyal-server-runtime", version)]
 struct Args {
     #[command(subcommand)]
     command: Command,
@@ -516,7 +516,7 @@ fn check_data(data: Option<&Folder>, bundle: &Bundle, app: &App) -> Result<Optio
     let ignored = declared.ignored(&data.settings()?);
     let mut notes: String = ignored.iter().map(|one| format!("\n{one}")).collect();
     if updates_server {
-        notes += "\nThe server's own database will change too. Versions of the app that were built with an older script-server will NOT work afterwards";
+        notes += "\nThe server's own database will change too. Versions of the app that were built with an older loyal-server will NOT work afterwards";
     }
     if pending.is_empty() {
         let text = format!("data folder. New migrations: none{notes}");

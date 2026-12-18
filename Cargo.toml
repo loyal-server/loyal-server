@@ -8,6 +8,7 @@ exclude = ["spikes"]
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 app-build = { path = "crates/build" }
@@ -15,7 +16,7 @@ app-bundle = { path = "crates/bundle" }
 app-data = { path = "crates/data" }
 app-executable = { path = "crates/executable" }
 engine = { path = "crates/engine" }
-runtime = { path = "crates/runtime", package = "script-server-runtime" }
+runtime = { path = "crates/runtime", package = "loyal-server-runtime" }
 sandbox = { path = "crates/sandbox" }
 
 [workspace.lints.rust]

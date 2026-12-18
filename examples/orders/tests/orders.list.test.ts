@@ -1,4 +1,4 @@
-import { expect, test } from "script-server/test";
+import { expect, test } from "loyal-server/test";
 
 test("shows customers only their own orders", async ({ app }) => {
   const sam = app.as("customer", "sam");

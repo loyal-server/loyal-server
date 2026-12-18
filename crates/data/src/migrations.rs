@@ -61,7 +61,7 @@ impl Migration {
         let problem = |problem: &str| format!("{MIGRATIONS}{name}: {problem}");
         if digits(name).is_none() {
             return Err(problem(
-                "the name must be a time and a title, such as 20261231235959_add_orders.sql. `script-server migration add_orders` makes such a file",
+                "the name must be a time and a title, such as 20261231235959_add_orders.sql. `loyal-server migration add_orders` makes such a file",
             ));
         }
         let sql = std::str::from_utf8(sql).map_err(|_| problem("this is not valid text"))?;

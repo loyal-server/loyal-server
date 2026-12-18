@@ -1,4 +1,4 @@
-import { defineApp, schema } from "script-server";
+import { defineApp, schema } from "loyal-server";
 
 export default defineApp({
   name: "orders",

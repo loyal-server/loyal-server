@@ -12,7 +12,7 @@ use bytes::Bytes;
 use tempfile::TempDir;
 
 fn build(project: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_script-server"))
+    Command::new(env!("CARGO_BIN_EXE_loyal-server"))
         .arg("build")
         .arg(project)
         .output()
@@ -238,17 +238,16 @@ fn runtimes_are_checked() {
     let project = folder.path();
     let config = "export default { name: 'a', version: '1' }";
     std::fs::write(project.join("app.config.ts"), config).unwrap();
-    let own =
-        Path::new(env!("CARGO_BIN_EXE_script-server")).with_file_name("script-server-runtime");
+    let own = Path::new(env!("CARGO_BIN_EXE_loyal-server")).with_file_name("loyal-server-runtime");
     let runtimes = TempDir::new().unwrap();
-    std::fs::copy(&own, runtimes.path().join("script-server-runtime")).unwrap();
+    std::fs::copy(&own, runtimes.path().join("loyal-server-runtime")).unwrap();
     let other = Target::ALL
         .into_iter()
         .find(|target| Some(*target) != Target::own());
     let other = other.unwrap().to_string();
     let error = || {
-        let output = Command::new(env!("CARGO_BIN_EXE_script-server"))
-            .env("SCRIPT_SERVER_RUNTIMES", runtimes.path())
+        let output = Command::new(env!("CARGO_BIN_EXE_loyal-server"))
+            .env("LOYAL_SERVER_RUNTIMES", runtimes.path())
             .args(["build", "--target", &other])
             .arg(project)
             .output()
@@ -259,7 +258,7 @@ fn runtimes_are_checked() {
     let missing = format!("the runtime for {other} is missing");
     assert!(error().contains(&missing), "{}", error());
     // Our own system's runtime, under the wrong name.
-    let name = format!("script-server-runtime-{other}");
+    let name = format!("loyal-server-runtime-{other}");
     std::fs::copy(&own, runtimes.path().join(name)).unwrap();
     assert!(error().contains("but this needs"), "{}", error());
     assert!(!project.join("dist").exists());

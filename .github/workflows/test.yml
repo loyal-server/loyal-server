@@ -39,8 +39,8 @@ jobs:
           persist-credentials: false
           # With the commit before.
           fetch-depth: 2
-      - run: cargo build --release --locked -p bench -p script-server-runtime
-      - run: cp target/release/bench target/release/script-server-runtime "$RUNNER_TEMP"
+      - run: cargo build --release --locked -p bench -p loyal-server-runtime
+      - run: cp target/release/bench target/release/loyal-server-runtime "$RUNNER_TEMP"
       - run: git checkout HEAD^1
-      - run: cargo build --release --locked -p script-server-runtime
-      - run: '"$RUNNER_TEMP/bench" "$RUNNER_TEMP/script-server-runtime" target/release/script-server-runtime'
+      - run: cargo build --release --locked -p loyal-server-runtime
+      - run: '"$RUNNER_TEMP/bench" "$RUNNER_TEMP/loyal-server-runtime" target/release/loyal-server-runtime'

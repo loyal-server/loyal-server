@@ -1,4 +1,4 @@
-import { call, CallError, getUser, signIn, signOut } from "script-server/client";
+import { call, CallError, getUser, signIn, signOut } from "loyal-server/client";
 import styles from "./prices.module.css";
 
 const list = document.querySelector("#prices")!;

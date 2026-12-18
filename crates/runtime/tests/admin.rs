@@ -10,7 +10,7 @@ use app_bundle::{SERVER, pack};
 use serde_json::{Value, json};
 use tempfile::{NamedTempFile, TempDir};
 
-const RUNTIME: &str = env!("CARGO_BIN_EXE_script-server-runtime");
+const RUNTIME: &str = env!("CARGO_BIN_EXE_loyal-server-runtime");
 const APP: &str = "export default { config: { name: 'shop', version: '2' }, endpoints: [] };";
 /// With users, settings and a feature.
 const SHOP: &str =

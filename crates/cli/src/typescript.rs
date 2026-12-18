@@ -46,7 +46,7 @@ fn cache() -> Result<PathBuf> {
         _ if cfg!(target_os = "macos") => home()?.join("Library/Caches"),
         _ => home()?.join(".cache"),
     };
-    Ok(folder.join("script-server"))
+    Ok(folder.join("loyal-server"))
 }
 
 /// The compiler, downloaded if it is not there yet.
