@@ -64,6 +64,15 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 58 | **Admin accounts are kept in `admin.db`, outside snapshots** | A restore must not change who can run the server. | 09 |
 | 59 | **Admins sign in only with passkeys**, and the operator's commands make new codes | A passkey is two factors in one; whoever runs commands on the machine is trusted anyway. | 09 |
 | 60 | **Snapshots are restored only with the command** | A restore needs the server stopped. | 09 |
+| 61 | **Agent grants and tokens are kept in `system.db`**, so a restore ends them | Access taken away after a snapshot must not come back. | 10 |
+| 62 | **A refresh token used twice within 60 seconds, before its new pair is used, gets another pair.** Any other second use ends the grant's tokens | A lost reply should not sign an agent out; a stolen token should. | 10 |
+| 63 | **The operator's agent switches are kept in `admin.db`, outside snapshots** | A restore must not turn agents back on. | 10 |
+| 64 | **Agents see every tool their user's role may call.** A missing scope gets HTTP 403; a refusal by role or operator gets a tool error | Only a 403 makes a client ask the user, and asking cannot help with the others. | 10 |
+| 65 | **Exposed endpoints take an object or nothing** | MCP tools must. | 04, 10 |
+| 66 | **Agent calls are limited and logged per grant** | One agent must not use up another's limits, and its activity is shown on its own. | 10 |
+| 67 | **The admin MCP uses tokens that owners make in the dashboard, and cannot query app data** | It is read-only and on a private listener; text in rows could instruct the operator's agent. | 10 |
+| 68 | **The consent screen and Connected agents are the server's own pages** | Apps must not be able to weaken consent. | 10 |
+| 69 | **Tests use agents built on `rmcp`. Claude Code and claude.ai are tried by hand** | Nothing registers servers with them or changes their settings. | 10 |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 

@@ -1,5 +1,7 @@
 # 10: Agent access (MCP)
 
+> **Design approved 2026-12-18.**
+
 **Goal:** a person using an app built on this server can connect their own AI agent to it, decide exactly what the agent may do, see what it did, and cut it off. The developer gets this by describing endpoints well, without writing an MCP server or an OAuth flow.
 
 This is the main reason to choose this project, so earlier phases should protect it when scope is tight.
@@ -42,6 +44,77 @@ A call must pass all three, plus the endpoint's normal `access` rule. An agent c
 - Read and write scopes are separate, and consent defaults to read only.
 - Tool results may contain text written by other users that tries to instruct the agent. We cannot prevent that, so limit the damage: narrow scopes, rate limits per grant, and a visible activity log.
 
+## Main choices
+
+Decision 30 stands: `rmcp` for the protocol, without MCP sessions; the OAuth server is our own; tokens point at a grant that holds the permissions. These are the choices that [spike F](../spikes/RESULTS.md#f-agent-sign-in-works-locally-not-tried-in-claude) left open.
+
+1. **Grants and agent tokens live in `system.db`**, next to users, sessions and API tokens, so they are part of snapshots. A restore ends them all, as it ends sessions and API tokens, so access taken away after the snapshot does not come back.
+2. **Access tokens last 1 hour. Refresh tokens are replaced at each use, and last as long as the grant.** A refresh token used a second time within 60 seconds, while the pair from its first use has not been used yet, gets a new pair, and that unused pair ends: this is a reply lost on the way. Any other second use ends every token of the grant, and the agent must connect again. The grant itself stays, so the user sees what happened.
+3. **The operator's switches live in `admin.db`, outside snapshots**, like admin accounts. Agent access can be off for the whole app, a role or a tool. A restore cannot turn agents back on. Switches are changed by admins in the dashboard, and are in the audit trail.
+4. **An agent sees every tool that its user's role may call and the operator allows, also those outside its scopes.** A call that lacks a scope gets HTTP 403 with `insufficient_scope`, before `rmcp`, so the client sends the user to the consent screen. A call that the role or the operator does not allow gets a tool error that says so, since approving more could not help.
+5. **Exposed endpoints take an object or nothing**, as MCP tools must. The build fails otherwise. Outputs that are objects become `structuredContent` with an `outputSchema`; all outputs also come as JSON text, for clients that read only text.
+6. **Limits count per grant.** An endpoint's calls per minute are counted for each grant, not each network, and one grant can make at most 120 calls a minute in all. Agent calls are in the logs with the way `agent` and the grant, which the activity lists come from.
+7. **The admin MCP is on the admin listener at `/mcp`, with tokens that owners make in the dashboard**, not OAuth. A token is read-only because every admin tool is, lasts 90 days by default, and is listed, revocable and in the audit trail. Its tools are the overview, logs, metrics, audit trail, endpoints, tables and columns, settings and users. It has no queries of app data: text in rows could instruct the operator's agent, and schemas and logs are what an operator's agent needs.
+8. **The consent screen and the Connected agents page are the server's own pages**, styled by the app's `auth.css` like sign-in, as decision 54 says. The consent screen cannot hide the agent's origin, the permissions, or the warning for agents that cannot prove who made them.
+9. **Tests use agents built on `rmcp`'s client**, in Rust tests and in a scripted run with Chrome for the pages. Claude Code and claude.ai are tried by hand, by whoever owns the accounts: nothing here registers a server with them or changes their settings.
+
+## Details
+
+### Addresses
+
+| Path | What |
+|---|---|
+| `/mcp` | The app MCP. POST only, with JSON answers and no SSE |
+| `/.well-known/oauth-protected-resource/mcp` | Names the authorization server and the scopes |
+| `/.well-known/oauth-authorization-server` | Endpoints, PKCE `S256`, and `client_id_metadata_document_supported` |
+| `/oauth/authorize` | Sign in if needed, then the consent screen |
+| `/oauth/token` | Codes and refresh tokens |
+| `/oauth/revoke` | Ends a token, as agents do when they disconnect |
+| `/auth/agents` | Connected agents, for the signed-in user |
+
+Tokens are valid only for this app's `/mcp`, named by `PUBLIC_URL`, as the `resource` parameter says. Without `PUBLIC_URL`, only `localhost` works, for `dev` and agents on the same computer.
+
+### Clients
+
+- A client ID is the HTTPS address of its metadata document. It is fetched only after the user has signed in, with the address checks of endpoint `fetch`, at most 5 seconds and 64 kB, and kept for an hour.
+- The return address must be listed in the document, exactly. A return to `localhost` or `127.0.0.1` with any port is allowed only for documents that say the client runs on the user's computer, and those show "We can't verify who made this agent".
+- "From" is the host of the client ID. Look-alikes and claims in the document's name are shown as the host says, not as the name says.
+
+### One call
+
+1. No token, or one that is unknown, ended or for another app: 401 with `WWW-Authenticate` naming the resource metadata.
+2. The user is disabled: 401, so the agent can tell the user.
+3. Agent access is off for the app: the tool list is empty and calls get a tool error.
+4. `tools/list` lists exposed endpoints that the user's role may call, minus those off for the role or the tool, with descriptions, input schemas and `readOnlyHint`.
+5. `tools/call` without the scope: 403 `insufficient_scope` naming it. Not allowed for the role, or switched off: a tool error. Then the endpoint's own checks, limits and errors, as an HTTP call. Declared errors and invalid input become tool errors with their messages.
+
+### Consent
+
+As in [flow 1](01-app-flows.md#1-connect-an-agent): read scopes ticked, write scopes unticked, and "Access ends after" 7, 30, 90 or 365 days, 90 by default. Asking for more shows what the agent has, ticked, and what it asks for, unticked. Cancel tells the agent `access_denied` and saves nothing. Each grant is in the audit trail as the user's own change: `agent.connect`, `agent.change` and `agent.disconnect`.
+
+### Connected agents
+
+Each agent with its origin, what it can do, when it connected, was last used and ends, and its last 20 calls of the past week, from the logs. Users can remove a permission or disconnect. Changing a password asks whether to disconnect agents too, as it already asks about API tokens.
+
+### For operators
+
+The dashboard gets an **Agents** screen: the switches, every grant of every user with its activity, and disconnecting any of them, for admins. Owners make and end admin MCP tokens there too. `my-app users` shows each user's agents, and `my-app users disconnect EMAIL` ends them.
+
+### For developers
+
+`dev` lists the tools after the address of the app, as [flow 2](01-app-flows.md#2-expose-an-endpoint-to-agents) shows. Tests get `app.agentFor(role, { scopes })`, a caller that goes through the same three gates and returns tool errors as thrown errors with their messages.
+
+## Steps
+
+Each step ends with tests on macOS and Linux, as before.
+
+1. **Grants and the OAuth server.** Tables, metadata, client documents with their checks, codes with PKCE, tokens and their rotation, revocation, and the consent screen. The attacks of spike F become tests.
+2. **The app MCP.** `/mcp` from the endpoint registry, the gates and their answers, limits per grant, logs, `dev`'s list, and `app.agentFor` in tests.
+3. **Connected agents.** The user's page, removing permissions, disconnecting, and what roles, disabled accounts, passwords and restores do to grants.
+4. **The operator's side.** The Agents screen, the switches, disconnecting, and `my-app users`.
+5. **The admin MCP.** Tools, tokens and their screen, and tests that no tool changes anything.
+6. **Done.** [Flow 1](01-app-flows.md#1-connect-an-agent) end to end with the example app and an `rmcp` agent, in Chrome for the pages, then the checks under "Done when". Claude Code and claude.ai are left for a person to try.
+
 ## Not in v1
 
 - Requiring the user's approval for each risky call: [later/agent-approvals.md](later/agent-approvals.md).
@@ -50,7 +123,7 @@ A call must pass all three, plus the endpoint's normal `access` rule. An agent c
 ## Done when
 
 - A non-developer connects a mainstream agent to the example app, grants read access, adds write access later, sees the activity and disconnects it.
-- Claude Code, claude.ai and our own agent harness all work. Other clients are best effort.
+- Our own agent harness works, and Claude Code and claude.ai work when a person tries them by hand. Other clients are best effort.
 - Tests confirm the admin MCP has no tool that changes anything.
 - Tests cover each gate failing on its own, token reuse across services, revocation during a session, and a malicious client metadata URL.
 - A developer exposes an existing endpoint to agents by changing only its definition.
