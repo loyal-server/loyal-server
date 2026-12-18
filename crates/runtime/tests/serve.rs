@@ -1590,12 +1590,12 @@ fn pages_have_the_public_values() {
     let known = format!("if-none-match: {tag}\r\n");
     assert_eq!(server.send("GET /", &known, "").status, 304);
     assert_eq!(other.send("GET /", &known, "").status, 200);
-    // The same, but for the ID of the request.
+    // The same, but for the ID of the request and the time.
     let head = |answer: Answer| {
         let lines = answer
             .head
             .lines()
-            .filter(|line| !line.starts_with("x-request-id:"));
+            .filter(|line| !line.starts_with("x-request-id:") && !line.starts_with("date:"));
         lines.collect::<Vec<_>>().join("\n")
     };
     assert_eq!(head(start("there").get("/")), head(other.get("/")));

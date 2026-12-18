@@ -75,6 +75,14 @@ impl Schema {
             .collect()
     }
 
+    /// Reading everything that migrations have made.
+    pub fn reads_all(&self) -> Rights {
+        Rights {
+            read: self.tables.iter().cloned().collect(),
+            write: Vec::new(),
+        }
+    }
+
     /// Everything that migrations have made.
     pub fn all(&self) -> Rights {
         Rights {

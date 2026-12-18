@@ -24,7 +24,8 @@ const MAX_HELD: usize = 128 * 1024 * 1024;
 const MAX_QUERIES: usize = 1000;
 
 pub struct Queries {
-    /// `None` if no endpoint uses it. Only development ever replaces it.
+    /// `None` if no endpoint uses it and there is none. Only development ever
+    /// replaces it.
     database: RwLock<Option<Arc<Database>>>,
     /// The file of each endpoint, with what it may use.
     users: Vec<(String, Option<Rights>)>,
@@ -68,7 +69,9 @@ impl Queries {
             users: users.collect(),
             room: Arc::new(Semaphore::new(MAX_HELD)),
         };
-        if queries.users.iter().any(|(_, rights)| rights.is_some()) {
+        // The dashboard also shows data that no endpoint uses.
+        let is_used = queries.users.iter().any(|(_, rights)| rights.is_some());
+        if is_used || data.is_some_and(Folder::has_data) {
             let database = data.ok_or_else(needs_data)?.open(&queries.users())?;
             *queries.database.write().unwrap() = Some(database.into());
         }
@@ -90,10 +93,25 @@ impl Queries {
         Ok(())
     }
 
+    /// For the admin dashboard: reads every table, or with `writes`, also writes
+    /// them. Returns a JSON list with a result for each query.
+    pub async fn dashboard(
+        &self,
+        writes: bool,
+        queries: Vec<Query>,
+        until: Instant,
+    ) -> std::result::Result<String, Problem> {
+        let database = self.database.read().unwrap().clone();
+        let database = database.ok_or_else(|| Problem::new("the app has no database"))?;
+        database
+            .run(database.dashboard(writes), queries, until)
+            .await
+    }
+
     /// Like [`Self::answer`], but with all tables. Refuses everything unless
     /// [`Self::switch_to`] was used.
     pub async fn answer_owner(&self, caller: Caller, question: Question, size: usize) -> Given {
-        let handler = self.users.len();
+        let handler = self.users.len() + 2;
         self.answer(Caller { handler, ..caller }, question, size)
             .await
     }

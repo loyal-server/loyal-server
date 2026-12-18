@@ -453,7 +453,7 @@ impl Folder {
         finish().map_err(|error| other.problem(error))
     }
 
-    fn database_problem(&self, error: rusqlite::Error) -> String {
+    pub(crate) fn database_problem(&self, error: rusqlite::Error) -> String {
         format!("{}: {}", self.app().display(), text(error))
     }
 

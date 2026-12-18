@@ -4,6 +4,7 @@ import { type Admin, ApiError, get, post, type State } from "./api.ts";
 import { admins } from "./admins.ts";
 import { audit } from "./audit.ts";
 import { may, setState } from "./change.ts";
+import { data } from "./data.ts";
 import { type Child, fill, h } from "./dom.ts";
 import { endpoints } from "./endpoints.ts";
 import { logs } from "./logs.ts";
@@ -21,6 +22,7 @@ let state: State;
 const screens: { path: string; title: string; show: () => Promise<Node[]>; owners?: boolean }[] = [
   { path: "/", title: "Overview", show: () => overview(state) },
   { path: "/endpoints", title: "Endpoints", show: endpoints },
+  { path: "/data", title: "Data", show: data },
   { path: "/users", title: "Users", show: users },
   { path: "/settings", title: "Settings", show: settings },
   { path: "/logs", title: "Logs", show: logs },

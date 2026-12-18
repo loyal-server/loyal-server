@@ -8,6 +8,7 @@
 
 mod calling;
 mod changing;
+mod data;
 mod reading;
 mod sign_in;
 
@@ -430,6 +431,9 @@ impl Dashboard {
                 .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/"))) =>
             {
                 changing::answer(self, asked).await
+            }
+            path if path == data::PREFIX || path.starts_with("/api/data/") => {
+                data::answer(self, asked).await
             }
             path if path == calling::LIST || path.starts_with("/api/endpoints/") => {
                 calling::answer(self, asked).await

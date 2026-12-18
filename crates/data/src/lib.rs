@@ -3,6 +3,7 @@
 
 pub mod admins;
 pub mod audit;
+mod browse;
 mod database;
 mod folder;
 mod migrations;
@@ -15,8 +16,10 @@ use rusqlite::Connection;
 use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 
+pub use browse::{Column, Ran, Table};
 pub use database::{
-    Database, Problem, Query, Rights, Transaction, starts_like_a_write as looks_like_a_write,
+    Database, Problem, Query, Rights, Transaction, Value as DatabaseValue, Want,
+    starts_like_a_write as looks_like_a_write,
 };
 pub use folder::{ADMINS, AUDIT, Changes, Folder, SYSTEM, Status, TELEMETRY};
 pub use migrations::{Checked, Migration, check, new_name};

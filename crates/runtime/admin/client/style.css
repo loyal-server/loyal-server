@@ -310,3 +310,14 @@ code { font-family: ui-monospace, monospace; font-size: 0.85rem; overflow-wrap: 
 .call textarea.code { width: 100%; max-width: 40rem; }
 .result pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30rem; overflow: auto; }
 details pre { white-space: pre-wrap; }
+
+/* Data: rows, their edits, and queries. */
+td.quiet { color: var(--quiet); font-style: italic; }
+button.small { font-size: 0.8rem; padding: 0.1rem 0.4rem; }
+.pager { display: flex; gap: 1rem; }
+.wide-form { max-width: 48rem; }
+.wide-form textarea { width: 100%; }
+.call .field .check { display: inline-flex; align-items: center; gap: 0.3rem; }
+form.box { margin: 1rem 0; max-width: 40rem; }
+.snapshots th, .snapshots td:nth-child(2) { white-space: nowrap; }
+.snapshots .copy-row label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

@@ -172,8 +172,12 @@ impl Drop for Cancel {
 pub struct Database {
     readers: Arc<Queue<Read>>,
     writer: Arc<Queue<Job>>,
-    /// One for each endpoint, `None` if it has no access.
+    /// One for each endpoint, `None` if it has no access. Then the admin
+    /// dashboard's: one that reads every table, and one that writes them. Then the
+    /// owner, if there is one.
     users: Vec<Option<User>>,
+    /// How many endpoints there are.
+    endpoints: usize,
 }
 
 /// The threads end when they have done what is left.
@@ -199,16 +203,22 @@ fn gone<T>(_: T) -> Problem {
 }
 
 impl Database {
-    /// The first connection is for writing. With `has_owner`, there is one more
-    /// user after all others, who may use every table.
+    /// The first connection is for writing. After `users`, there are the
+    /// dashboard's two. With `has_owner`, there is one more user after all others,
+    /// who may use every table.
     pub(crate) fn start(
         connections: Vec<rusqlite::Connection>,
         users: &[(&str, Option<&Rights>)],
         has_owner: bool,
     ) -> Result<Self> {
         let schema = Schema::read(&connections[0]).map_err(text)?;
-        let all = schema.all();
+        let (all, reads_all) = (schema.all(), schema.reads_all());
+        let endpoints = users.len();
         let mut users = users.to_vec();
+        // Without tables, nothing may be used.
+        let any = |rights| (!all.write.is_empty()).then_some(rights);
+        users.push(("the admin dashboard", any(&reads_all)));
+        users.push(("the admin dashboard", any(&all)));
         if has_owner {
             users.push(("", Some(&all)));
         }
@@ -236,6 +246,7 @@ impl Database {
             users: allowed.collect(),
             readers: Arc::new(Queue::new(users.len())),
             writer: Arc::new(Queue::new(users.len())),
+            endpoints,
         };
         for (index, connection) in connections.into_iter().enumerate() {
             let connection = Connection::new(connection, index == 0).map_err(text)?;
@@ -251,6 +262,17 @@ impl Database {
             }
         }
         Ok(database)
+    }
+
+    /// The admin dashboard's user, for [`Self::run`]: one that only reads, or one
+    /// that also writes. Neither can change tables or use the server's own.
+    pub fn dashboard(&self, writes: bool) -> usize {
+        self.endpoints + usize::from(writes)
+    }
+
+    /// The owner's, for [`Self::run`], if there is one.
+    pub fn owner(&self) -> usize {
+        self.endpoints + 2
     }
 
     fn user(&self, index: usize) -> Answer<&User> {

@@ -70,8 +70,15 @@ impl Server {
     }
 
     fn start_app(data: &Path, environment: &[(&str, &str)], app: &str) -> Self {
+        Self::start_files(
+            data,
+            environment,
+            Files::from([(SERVER.to_string(), app.into())]),
+        )
+    }
+
+    fn start_files(data: &Path, environment: &[(&str, &str)], files: Files) -> Self {
         let mut bundle = NamedTempFile::new().unwrap();
-        let files = Files::from([(SERVER.to_string(), app.into())]);
         bundle.write_all(&pack(&files).unwrap()).unwrap();
         // Read only if it does not start.
         let errors = NamedTempFile::new().unwrap();
@@ -1169,4 +1176,177 @@ fn admins_call_endpoints_as_users() {
     ] {
         assert!(all.contains(&expected), "{expected:?} in {all}");
     }
+}
+
+#[test]
+fn admins_browse_and_edit_data() {
+    let migration = "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL, pic BLOB) STRICT;
+        CREATE TABLE tags (note INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (note, tag)) STRICT, WITHOUT ROWID;
+        CREATE TABLE loose (a TEXT);
+        CREATE VIEW long_notes AS SELECT * FROM notes WHERE length(text) > 3;
+        INSERT INTO notes (text, pic) VALUES ('one', x'00ff'), ('two', NULL);
+        INSERT INTO loose (a) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 150) SELECT 'row ' || i FROM n;";
+    let files = Files::from([
+        (SERVER.to_string(), APP.into()),
+        (
+            "migrations/20261218000000_start.sql".to_string(),
+            migration.into(),
+        ),
+    ]);
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    // Without ENVIRONMENT_NAME, this is production.
+    let server = Server::start_files(data, &[], files);
+    let [rob, ann, sam] = three_admins(data, &server);
+    let error = |answer: Answer| (answer.status, answer.json()["error"]["code"].clone());
+
+    let shown = server.get("/api/data", &sam);
+    assert_eq!(shown.status, 200, "{}", shown.body);
+    let shown = shown.json();
+    let tables: Vec<(&str, bool)> = shown["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| (one["name"].as_str().unwrap(), one["editable"] == true))
+        .collect();
+    assert_eq!(
+        tables,
+        [
+            ("long_notes", false),
+            ("loose", true),
+            ("notes", true),
+            ("tags", true)
+        ]
+    );
+    assert_eq!(shown["tables"][2]["columns"][0]["key"], 1);
+    assert_eq!(shown["migrations"][0]["name"], "20261218000000_start.sql");
+    assert!(
+        shown["restore"]
+            .as_str()
+            .unwrap()
+            .ends_with(" snapshot restore")
+    );
+
+    // Rows in pages, by key.
+    let page = |path: &str| server.get(path, &sam).json();
+    let first = page("/api/data/rows?table=loose");
+    assert_eq!(
+        (&first["key"], &first["columns"]),
+        (&json!(["rowid"]), &json!(["rowid", "a"]))
+    );
+    assert_eq!(
+        (first["rows"].as_array().unwrap().len(), &first["more"]),
+        (100, &json!(true))
+    );
+    assert_eq!(first["rows"][0], json!({ "rowid": 1, "a": "row 1" }));
+    let second = page("/api/data/rows?table=loose&page=1");
+    assert_eq!(
+        (second["rows"].as_array().unwrap().len(), &second["more"]),
+        (50, &json!(false))
+    );
+    let notes = page("/api/data/rows?table=notes");
+    assert_eq!(
+        notes["rows"][0],
+        json!({ "id": 1, "text": "one", "pic": { "base64": "AP8=" } })
+    );
+    assert_eq!(notes["bytes"], json!(["pic"]));
+    assert_eq!(server.get("/api/data/rows?table=nothing", &sam).status, 404);
+    assert_eq!(
+        server.get("/api/data/rows?table=notes&page=x", &sam).status,
+        400
+    );
+
+    // Queries read, unless an owner lets them write.
+    let query = |cookie: &str, body: Value| server.post("/api/data/query", cookie, &body);
+    let counted = query(&sam, json!({ "sql": "SELECT count(*) AS n FROM loose" }));
+    assert_eq!(counted.status, 200, "{}", counted.body);
+    assert_eq!(counted.json()["rows"], json!([{ "n": 150 }]));
+    let many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500) SELECT i FROM n";
+    let many = query(&sam, json!({ "sql": many })).json();
+    assert_eq!(
+        (many["rows"].as_array().unwrap().len(), &many["cut"]),
+        (1000, &json!(true))
+    );
+    assert_eq!(
+        error(query(&sam, json!({ "sql": "DELETE FROM loose" }))),
+        (400, json!("refused"))
+    );
+    let sneaky = "WITH gone AS (SELECT 1) DELETE FROM loose";
+    assert_eq!(
+        error(query(&sam, json!({ "sql": sneaky }))),
+        (400, json!("refused"))
+    );
+    let ours = query(&sam, json!({ "sql": "SELECT * FROM _migrations" }));
+    assert_eq!(error(ours), (400, json!("refused")));
+    let write = json!({ "sql": "UPDATE loose SET a = 'x' WHERE rowid = 1", "write": true, "confirm": true });
+    assert_eq!(query(&ann, write.clone()).status, 403);
+    let mut unconfirmed = write.clone();
+    unconfirmed["confirm"] = json!(false);
+    assert_eq!(error(query(&rob, unconfirmed)), (428, json!("confirm")));
+    let written = query(&rob, write).json();
+    assert_eq!(written["changes"], 1, "{written}");
+    let dropped = json!({ "sql": "DROP TABLE loose", "write": true, "confirm": true });
+    assert_eq!(error(query(&rob, dropped)), (400, json!("refused")));
+
+    // Edits name the row by its key, and check what was shown.
+    let edit = |cookie: &str, action: &str, body: Value| {
+        let mut body = body;
+        body["confirm"] = json!(true);
+        server.post(&format!("/api/data/{action}"), cookie, &body)
+    };
+    let three = json!({ "table": "notes", "after": { "text": "three" } });
+    assert_eq!(edit(&sam, "insert", three.clone()).status, 403);
+    let unconfirmed = server.post("/api/data/insert", &ann, &three);
+    assert_eq!(error(unconfirmed), (428, json!("confirm")));
+    assert_eq!(edit(&ann, "insert", three).json()["changes"], 1);
+    let one = json!({ "id": 1, "text": "one", "pic": { "base64": "AP8=" } });
+    let change =
+        json!({ "table": "notes", "key": { "id": 1 }, "before": one, "after": { "text": "uno" } });
+    let changed = edit(&ann, "update", change.clone());
+    assert_eq!(changed.status, 200, "{}", changed.body);
+    assert_eq!(error(edit(&ann, "update", change)), (409, json!("changed")));
+    let rekey = json!({ "table": "notes", "key": { "id": 1 }, "before": {}, "after": { "id": 9 } });
+    assert_eq!(error(edit(&ann, "update", rekey)), (400, json!("refused")));
+    let unknown = json!({ "table": "notes", "after": { "colour": "red" } });
+    assert_eq!(
+        error(edit(&ann, "insert", unknown)),
+        (400, json!("invalid"))
+    );
+    let view = json!({ "table": "long_notes", "after": { "text": "four" } });
+    assert_eq!(error(edit(&ann, "insert", view)), (400, json!("refused")));
+    let two =
+        json!({ "table": "notes", "key": { "id": 2 }, "before": { "text": "two", "pic": null } });
+    assert_eq!(edit(&ann, "delete", two).status, 200);
+    let notes = page("/api/data/rows?table=notes");
+    let texts: Vec<&str> = (notes["rows"].as_array().unwrap().iter())
+        .map(|row| row["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["uno", "three"]);
+
+    // Snapshots are taken here, and restored with the command.
+    assert_eq!(
+        server.post("/api/data/snapshot", &sam, &json!({})).status,
+        403
+    );
+    let taken = server.post("/api/data/snapshot", &ann, &json!({}));
+    assert_eq!(taken.status, 200, "{}", taken.body);
+    let name = taken.json()["name"].as_str().unwrap().to_string();
+    assert_eq!(
+        server.get("/api/data", &sam).json()["snapshots"][0]["name"],
+        name
+    );
+
+    let all = audit_of(data);
+    for expected in [
+        "admin ann  data.insert  table notes  (columns text)\n".to_string(),
+        "admin ann  data.update  table notes  (id=1; columns text)\n".into(),
+        "admin ann  data.update  table notes  (id=1; columns text)  FAILED\n".into(),
+        "admin ann  data.delete  table notes  (id=2)\n".into(),
+        "admin rob  data.sql  (UPDATE loose SET a = 'x' WHERE rowid = 1)\n".into(),
+        "admin rob  data.sql  (DROP TABLE loose)  FAILED\n".into(),
+        format!("admin ann  snapshot.create  {name}\n"),
+    ] {
+        assert!(all.contains(&expected), "{expected:?} in {all}");
+    }
+    assert!(!all.contains("uno"), "values stay out: {all}");
 }
