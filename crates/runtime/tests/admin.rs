@@ -1499,3 +1499,183 @@ fn admins_turn_agents_off_and_disconnect_them() {
         assert!(all.contains(expected), "{expected} in\n{all}");
     }
 }
+
+/// What every file of the data folder holds, but `admin.db`, where tokens note
+/// their use, and SQLite's shared memory, which reading changes.
+fn contents(data: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut all = Vec::new();
+    let mut folders = vec![data.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(data).unwrap().display().to_string();
+            if path.is_dir() {
+                folders.push(path);
+            } else if !name.starts_with("admin.db") && !name.ends_with("-shm") {
+                all.push((name, sha256(&std::fs::read(&path).unwrap())));
+            }
+        }
+    }
+    all.sort();
+    all
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_operator_s_agent_reads_and_changes_nothing() {
+    use rmcp::ServiceExt;
+    use rmcp::model::CallToolRequestParams;
+    use rmcp::transport::StreamableHttpClientTransport;
+    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let server = Server::start_app(data, &[("ENVIRONMENT_NAME", "staging")], SHOP);
+    let [rob, ann, _sam] = three_admins(data, &server);
+    let invite = json!({ "email": "kim@a.example", "role": "customer" });
+    assert_eq!(server.post("/api/users/invite", &ann, &invite).status, 200);
+
+    // Owners make tokens.
+    assert_eq!(server.get("/api/tokens", &ann).status, 403);
+    let laptop = json!({ "name": "laptop", "days": 30 });
+    assert_eq!(server.post("/api/tokens/make", &ann, &laptop).status, 403);
+    let odd = json!({ "name": "laptop", "days": 2 });
+    assert_eq!(server.post("/api/tokens/make", &rob, &odd).status, 400);
+    let made = server.post("/api/tokens/make", &rob, &laptop);
+    assert_eq!(made.status, 200, "{}", made.body);
+    let made = made.json();
+    let token = made["token"].as_str().unwrap().to_string();
+    let listed = server.get("/api/tokens", &rob).json();
+    assert_eq!(
+        (&listed["tokens"][0]["name"], &listed["tokens"][0]["admin"]),
+        (&json!("laptop"), &json!("rob"))
+    );
+    assert!(!listed.to_string().contains(&token), "shown once only");
+
+    // Only with the token, from no web page, at the dashboard's own names.
+    let send = |headers: &str, body: &str| {
+        let headers = format!(
+            "content-type: application/json\r\naccept: application/json, text/event-stream\r\n{headers}"
+        );
+        server.send("POST /mcp", &headers, body)
+    };
+    let host = format!("host: {}\r\n", server.host());
+    let hello = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let refused = send(&host, hello);
+    assert_eq!(refused.status, 401, "{}", refused.body);
+    assert_eq!(
+        refused.header("www-authenticate"),
+        Some("Bearer realm=\"admin\"")
+    );
+    let wrong = format!("{host}authorization: Bearer {token}x\r\n");
+    assert_eq!(send(&wrong, hello).status, 401);
+    let bearer = format!("authorization: Bearer {token}\r\n");
+    let page = format!("{host}{bearer}origin: https://evil.example\r\n");
+    assert_eq!(send(&page, hello).status, 403);
+    let elsewhere = format!("host: evil.example:{}\r\n{bearer}", server.port);
+    assert_eq!(send(&elsewhere, hello).status, 421);
+    let get = format!("host: {}\r\n{bearer}", server.host());
+    assert_eq!(server.send("GET /mcp", &get, "").status, 405);
+    // The app's own MCP does not know it.
+    let app = server.app.split_once(':').unwrap().1;
+    let mut stream = TcpStream::connect(("127.0.0.1", app.parse::<u16>().unwrap())).unwrap();
+    write!(
+        stream,
+        "POST /mcp HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{bearer}content-length: {}\r\n\r\n{hello}",
+        hello.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(!answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    let address = format!("http://{}/mcp", server.host());
+    let config = StreamableHttpClientTransportConfig::with_uri(address).auth_header(token.clone());
+    let agent = ().serve(StreamableHttpClientTransport::from_config(config)).await.unwrap();
+    let tools = agent.list_all_tools().await.unwrap();
+    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(
+        names,
+        [
+            "overview",
+            "logs",
+            "metrics",
+            "audit",
+            "endpoints",
+            "tables",
+            "settings",
+            "users"
+        ]
+    );
+    for tool in &tools {
+        let hints = tool.annotations.as_ref().unwrap();
+        assert_eq!(
+            (hints.read_only_hint, hints.destructive_hint),
+            (Some(true), Some(false)),
+            "{}",
+            tool.name
+        );
+    }
+
+    // No tool changes anything, whatever it is asked.
+    let before = contents(data);
+    let call = async |name: &str, arguments: Value| {
+        let mut params = CallToolRequestParams::new(name.to_string());
+        if let Value::Object(arguments) = arguments {
+            params = params.with_arguments(arguments);
+        }
+        agent.call_tool(params).await
+    };
+    let text =
+        |result: &rmcp::model::CallToolResult| result.content[0].as_text().unwrap().text.clone();
+    for (name, arguments) in [
+        ("overview", json!({})),
+        ("logs", json!({ "since": "1h", "errors": true, "limit": 5 })),
+        ("metrics", json!({ "since": "1d" })),
+        ("audit", json!({ "since": "1h", "user": "kim@a.example" })),
+        ("endpoints", json!({})),
+        ("tables", json!({})),
+        ("settings", json!({})),
+        ("users", json!({})),
+    ] {
+        let result = call(name, arguments).await.unwrap();
+        assert_ne!(result.is_error, Some(true), "{name}: {result:?}");
+        assert!(result.structured_content.is_some(), "{name}");
+    }
+    let users = call("users", json!({})).await.unwrap();
+    assert!(text(&users).contains("kim@a.example"), "{users:?}");
+    let settings = call("settings", json!({})).await.unwrap();
+    assert!(text(&settings).contains("How many"), "{settings:?}");
+    let wrong = call("logs", json!({ "since": "soon" })).await.unwrap();
+    assert!(text(&wrong).contains("Give a time"), "{wrong:?}");
+    assert!(
+        call("logs", json!({ "sql": "DELETE FROM users" }))
+            .await
+            .is_err()
+    );
+    assert!(call("logs", json!({ "limit": "all" })).await.is_err());
+    assert!(
+        call("query", json!({})).await.is_err(),
+        "there is no such tool"
+    );
+    assert_eq!(contents(data), before);
+    let admins = app_data::Folder::new(data).admins().unwrap();
+    assert_eq!(admins.list().unwrap().len(), 3);
+    let used = server.get("/api/tokens", &rob).json();
+    assert!(used["tokens"][0]["usedMs"].is_number(), "{used}");
+
+    // Ended, it reads no more.
+    let id = json!({ "id": made["id"] });
+    assert_eq!(server.post("/api/tokens/end", &ann, &id).status, 403);
+    let ended = server.post("/api/tokens/end", &rob, &id);
+    assert_eq!(ended.json()["done"], "Ended the token laptop");
+    assert!(call("overview", json!({})).await.is_err());
+    assert_eq!(server.post("/api/tokens/end", &rob, &id).status, 404);
+
+    let all = audit_of(data);
+    for expected in [
+        "  admin rob  admin.token  token laptop  (30 days)\n",
+        "  admin rob  admin.token-end  token laptop\n",
+    ] {
+        assert!(all.contains(expected), "{expected} in\n{all}");
+    }
+}

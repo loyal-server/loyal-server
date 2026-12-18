@@ -263,6 +263,9 @@ try {
   await check("users");
   await go("/agents");
   await check("agents");
+  await run(`document.querySelector("#token-name").value = "laptop"`);
+  await click("Make a token");
+  await check("agents, with a new token");
   await go("/settings");
   await check("settings");
   await go("/logs");

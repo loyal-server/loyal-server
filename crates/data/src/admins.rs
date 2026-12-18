@@ -16,7 +16,7 @@ use serde::Serialize;
 use crate::users::Hash;
 use crate::{Result, text};
 
-const STEPS: [&str; 2] = [
+const STEPS: [&str; 3] = [
     "
     -- role: 0 viewer, 1 admin, 2 owner.
     CREATE TABLE admins (
@@ -58,6 +58,17 @@ const STEPS: [&str; 2] = [
         name TEXT NOT NULL,
         PRIMARY KEY (kind, name)
     ) STRICT, WITHOUT ROWID;",
+    // For the operator's agent, on the admin MCP. Each reads as a viewer.
+    "CREATE TABLE tokens (
+        hash BLOB PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        admin TEXT NOT NULL REFERENCES admins (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        ends INTEGER NOT NULL,
+        used INTEGER
+    ) STRICT;
+    CREATE INDEX tokens_by_admin ON tokens (admin);",
 ];
 
 /// How long a code works.
@@ -114,6 +125,21 @@ impl Role {
         }
     }
 }
+
+/// A token of the admin MCP, as owners see it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AdminToken {
+    pub id: String,
+    pub name: String,
+    /// Who made it, and whom it reads as.
+    pub admin: String,
+    pub created: i64,
+    pub ends: i64,
+    pub used: Option<i64>,
+}
+
+/// For each admin.
+pub const MOST_TOKENS: usize = 10;
 
 /// What operators can turn off for agents.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -282,6 +308,96 @@ impl Admins {
             Ok(result)
         };
         run().map_err(text)
+    }
+
+    /// A token that `admin` makes, named `name`. `None` if the admin has the most
+    /// already, or is no admin.
+    pub fn make_token(
+        &self,
+        admin: &str,
+        id: &str,
+        name: &str,
+        hash: &Hash,
+        ends: i64,
+        now: i64,
+    ) -> Result<Option<()>> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > LONGEST_NAME {
+            return Err(format!(
+                "Give the token a name of at most {LONGEST_NAME} characters"
+            ));
+        }
+        self.write(|write| {
+            let sql = "SELECT count(*) FROM tokens WHERE admin = ? AND ends > ?";
+            let count: i64 = write.query_row(sql, params![admin, now], |row| row.get(0))?;
+            let sql = "SELECT 1 FROM admins WHERE id = ?";
+            let is_admin = write.query_row(sql, [admin], |_| Ok(())).optional()?.is_some();
+            if !is_admin || count as usize >= MOST_TOKENS {
+                return Ok(None);
+            }
+            write.execute("DELETE FROM tokens WHERE ends <= ?", [now])?;
+            write.execute(
+                "INSERT INTO tokens (hash, id, admin, name, created, ends) VALUES (?, ?, ?, ?, ?, ?)",
+                params![hash, id, admin, name, now, ends],
+            )?;
+            Ok(Some(()))
+        })
+    }
+
+    /// Those that have not ended, the newest first, with the names of their admins.
+    pub fn tokens(&self, now: i64) -> Result<Vec<AdminToken>> {
+        self.read(|read| {
+            let mut query = read.prepare(
+                "SELECT tokens.id, tokens.name, admins.name, tokens.created, ends, used
+                 FROM tokens JOIN admins ON admins.id = tokens.admin
+                 WHERE ends > ? ORDER BY tokens.created DESC, tokens.id",
+            )?;
+            let rows = query.query_map([now], |row| {
+                Ok(AdminToken {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    admin: row.get(2)?,
+                    created: row.get(3)?,
+                    ends: row.get(4)?,
+                    used: row.get(5)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// The token's name, if there was such a token.
+    pub fn end_token(&self, id: &str) -> Result<Option<String>> {
+        self.write(|write| {
+            let sql = "DELETE FROM tokens WHERE id = ? RETURNING name";
+            write.query_row(sql, [id], |row| row.get(0)).optional()
+        })
+    }
+
+    /// The admin that the token reads as, if it has not ended. Whatever their
+    /// role, it reads as a viewer.
+    pub fn token_admin(&self, token: &Hash, now: i64) -> Result<Option<Admin>> {
+        let found = self.read(|read| {
+            let sql = "SELECT admins.id, admins.name, admins.role, used FROM tokens
+                 JOIN admins ON admins.id = admin WHERE hash = ? AND ends > ?";
+            let found = read.query_row(sql, params![token, now], |row| {
+                Ok((admin(row)?, row.get::<_, Option<i64>>(3)?))
+            });
+            found.optional()
+        })?;
+        let Some((admin, used)) = found else {
+            return Ok(None);
+        };
+        if used.is_none_or(|used| now - used >= EXACT) {
+            self.write(|write| {
+                let sql = "UPDATE tokens SET used = ? WHERE hash = ?";
+                write.execute(sql, params![now, token])
+            })?;
+        }
+        Ok(Some(Admin {
+            role: Role::Viewer,
+            ..admin
+        }))
     }
 
     pub fn agents_off(&self) -> Result<AgentsOff> {

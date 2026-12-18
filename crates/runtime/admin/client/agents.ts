@@ -1,8 +1,8 @@
 // The agents that users connect, and what operators turn off for them.
 import { get } from "./api.ts";
-import { change, may, said, tell } from "./change.ts";
+import { change, copyable, may, said, signsIn, tell } from "./change.ts";
 import { fill, h, nodes } from "./dom.ts";
-import { table } from "./format.ts";
+import { table, time } from "./format.ts";
 import { problem } from "./passkeys.ts";
 
 interface Switched {
@@ -26,6 +26,97 @@ interface Grant {
   used: string | null;
   calls: number;
   failed: number;
+}
+
+interface AdminToken {
+  id: string;
+  name: string;
+  admin: string;
+  createdMs: number;
+  endsMs: number;
+  usedMs: number | null;
+}
+
+const day = (ms: number) => time(new Date(ms).toISOString()).slice(0, 10);
+
+/// Tokens of the admin MCP, for owners.
+async function adminMcp(): Promise<Node[]> {
+  const address = `${location.origin}/mcp`;
+  const about = h(
+    "p",
+    { class: "hint" },
+    "Your own agent can read this dashboard: the overview, logs, metrics, audit trail, endpoints, tables and columns, settings and users. It cannot change anything, and it never sees rows of the app's data. Each token reads as a viewer.",
+  );
+  if (!signsIn()) return [about, h("p", {}, "Tokens are made on the dashboard of a running server, not in development.")];
+  const status = said();
+  const result = h("div", {});
+  const list = h("div", { class: "wide" });
+  const reload = async () => {
+    const found = await get<{ tokens: AdminToken[] }>("/api/tokens");
+    fill(list, rows(found.tokens));
+  };
+  const act = async (path: string, body: Record<string, unknown>, what: string) => {
+    try {
+      const done = await change<{ done?: string; token?: string }>(path, body, what);
+      if (!done) return;
+      fill(result);
+      if (done.token) {
+        tell(status, "Copy the token now. It is not shown again; whoever has it can read this dashboard.");
+        fill(
+          result,
+          copyable("Token", done.token),
+          h("p", { class: "hint" }, "Agents send it as a header: Authorization: Bearer TOKEN. For Claude Code, for example:"),
+          copyable("Command", `claude mcp add --transport http ${location.hostname}-admin ${address} --header "Authorization: Bearer ${done.token}"`),
+        );
+      } else {
+        tell(status, done.done ?? "Done");
+      }
+    } catch (error) {
+      tell(status, problem(error), true);
+    }
+    await reload();
+  };
+  const rows = (all: AdminToken[]): Node => {
+    if (!all.length) return h("p", {}, "There are no tokens.");
+    return table(
+      "Tokens of the admin MCP",
+      ["Name", "Made by", "Made", "Ends", "Last used", "Change"],
+      all.map((token) => {
+        const end = h("button", { type: "button", "aria-label": `End the token ${token.name}` }, "End");
+        end.addEventListener("click", () => act("/api/tokens/end", { id: token.id }, `End the token ${token.name}`));
+        return h(
+          "tr",
+          {},
+          h("th", { scope: "row" }, token.name),
+          h("td", {}, token.admin),
+          h("td", {}, day(token.createdMs)),
+          h("td", {}, day(token.endsMs)),
+          h("td", {}, token.usedMs ? time(new Date(token.usedMs).toISOString()) : "never"),
+          h("td", { class: "actions" }, end),
+        );
+      }),
+    );
+  };
+  await reload();
+
+  const name = h("input", { id: "token-name", name: "name", required: true, maxlength: 60, autocomplete: "off" });
+  const days = h(
+    "select",
+    { id: "token-days", name: "days" },
+    [7, 30, 90, 365].map((count) => h("option", { value: count, selected: count === 90 }, `${count} days`)),
+  );
+  const form = h(
+    "form",
+    { class: "filters", "aria-label": "Make a token" },
+    h("p", {}, h("label", { for: "token-name" }, "Name"), name),
+    h("p", {}, h("label", { for: "token-days" }, "Ends after"), days),
+    h("p", {}, h("button", {}, "Make a token")),
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    act("/api/tokens/make", { name: name.value.trim(), days: Number(days.value) }, `Make the token ${name.value.trim()}`);
+  });
+  return [about, h("p", {}, "Address: ", h("code", {}, address)), form, status, result, list];
 }
 
 interface Agents {
@@ -128,5 +219,6 @@ export async function agents(): Promise<Node[]> {
     switches,
     h("h2", {}, "Connected agents"),
     list,
+    may("owner") && [h("h2", {}, "Your agent: the admin MCP"), await adminMcp()],
   );
 }

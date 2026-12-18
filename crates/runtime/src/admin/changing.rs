@@ -18,7 +18,13 @@ use crate::http::{error, json_response, not_found, wrong_method};
 use crate::log::log_error;
 
 const DAY: i64 = 24 * 60 * 60;
-pub const PREFIXES: [&str; 4] = ["/api/users", "/api/settings", "/api/admins", "/api/agents"];
+pub const PREFIXES: [&str; 5] = [
+    "/api/users",
+    "/api/settings",
+    "/api/admins",
+    "/api/agents",
+    "/api/tokens",
+];
 
 type Done = std::result::Result<Value, Response<Body>>;
 
@@ -139,10 +145,11 @@ impl Doing<'_> {
 }
 
 mod agents;
+mod tokens;
 
 pub async fn answer(dashboard: &Dashboard, asked: Asked) -> Answer {
     let path = asked.parts.uri.path().to_string();
-    let is_admins = path.starts_with("/api/admins");
+    let is_admins = path.starts_with("/api/admins") || path.starts_with("/api/tokens");
     let admin = dashboard.admin(&asked, if is_admins { Role::Owner } else { Role::Viewer })?;
     let is_change = asked.parts.method == Method::POST;
     if is_change {
@@ -192,6 +199,9 @@ pub async fn answer(dashboard: &Dashboard, asked: Asked) -> Answer {
             ("/api/agents", false) => agents::list(&doing),
             ("/api/agents/switch", true) => agents::switch(&doing, &body),
             ("/api/agents/disconnect", true) => agents::disconnect(&doing, &body),
+            ("/api/tokens", false) => tokens::list(&doing),
+            ("/api/tokens/make", true) => tokens::make(&doing, &body),
+            ("/api/tokens/end", true) => tokens::end(&doing, &body),
             ("/api/admins", false) => admins(&doing),
             (path, true) if path.starts_with("/api/admins/") => {
                 change_admin(&doing, &path["/api/admins/".len()..], &body)

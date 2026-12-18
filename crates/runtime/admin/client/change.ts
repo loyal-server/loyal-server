@@ -13,6 +13,11 @@ export function may(role: Role): boolean {
   return !!current.admin && order.indexOf(current.admin.role) >= order.indexOf(role);
 }
 
+/// Whether admins sign in, as on a running server. Not in development.
+export function signsIn(): boolean {
+  return current.gate.signIn;
+}
+
 /// Sends a change, after asking in production. `null` if the admin did not
 /// confirm it.
 export async function change<T>(path: string, body: Record<string, unknown>, what: string): Promise<T | null> {

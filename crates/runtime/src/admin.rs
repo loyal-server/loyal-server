@@ -9,6 +9,7 @@
 mod calling;
 mod changing;
 mod data;
+mod mcp;
 mod reading;
 mod sign_in;
 
@@ -396,6 +397,14 @@ impl Dashboard {
 
     /// The admin of the request, with at least `role`.
     pub fn admin(&self, asked: &Asked, role: Role) -> std::result::Result<Admin, Response<Body>> {
+        // The operator's agent only reads, whoever made its token.
+        if let Some(mcp::ByToken(admin)) = asked.parts.extensions.get() {
+            if role > Role::Viewer {
+                let message = "Tokens of the admin MCP only read";
+                return Err(error(StatusCode::FORBIDDEN, "not_allowed", message));
+            }
+            return Ok(admin.clone());
+        }
         let Some(admin) = self.gate.admin(asked)? else {
             let message = "Sign in first";
             return Err(error(StatusCode::UNAUTHORIZED, "sign_in_required", message));
@@ -519,9 +528,14 @@ pub async fn serve(listener: tokio::net::TcpListener, dashboard: Arc<Dashboard>)
         crate::http::asked_to_stop().await;
         let _ = stop.send(true);
     });
-    let answer = move |request, _| {
+    let answer = move |request: Request, _| {
         let dashboard = dashboard.clone();
-        async move { dashboard.answer(request).await }
+        async move {
+            match request.uri().path() == mcp::PATH {
+                true => mcp::answer(dashboard, request).await,
+                false => dashboard.answer(request).await,
+            }
+        }
     };
     let mut limits = Limits::for_this_system();
     // A few people at most.

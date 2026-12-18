@@ -296,3 +296,55 @@ fn operators_turn_agents_off_for_the_app_a_role_or_a_tool() {
     }
     assert_eq!(admins.agents_off().unwrap(), AgentsOff::default());
 }
+
+#[test]
+fn tokens_read_as_viewers_until_they_end() {
+    let (_parent, admins) = admins();
+    admins.first_code(&hash("first"), NOW).unwrap();
+    let joined = admins.join(&hash("first"), "rob", "a1", &passkey(1), &hash("s"), NOW);
+    let Joined::In(rob) = joined.unwrap() else {
+        panic!("the first admin joins");
+    };
+    assert_eq!(rob.role, Role::Owner);
+    let make = |id: &str, token: &str| {
+        admins.make_token(&rob.id, id, "laptop", &hash(token), NOW + 90 * 86_400, NOW)
+    };
+    assert_eq!(make("t1", "token").unwrap(), Some(()));
+    assert!(
+        admins
+            .make_token(&rob.id, "t0", " ", &hash("x"), NOW + 60, NOW)
+            .is_err()
+    );
+    assert_eq!(
+        admins
+            .make_token("nobody", "t2", "x", &hash("y"), NOW + 60, NOW)
+            .unwrap(),
+        None
+    );
+
+    let found = admins.token_admin(&hash("token"), NOW).unwrap().unwrap();
+    assert_eq!((found.name.as_str(), found.role), ("rob", Role::Viewer));
+    assert_eq!(admins.token_admin(&hash("other"), NOW).unwrap(), None);
+    assert_eq!(
+        admins
+            .token_admin(&hash("token"), NOW + 90 * 86_400)
+            .unwrap(),
+        None
+    );
+    let listed = admins.tokens(NOW).unwrap();
+    assert_eq!(
+        (listed.len(), listed[0].admin.as_str(), listed[0].used),
+        (1, "rob", Some(NOW))
+    );
+
+    for number in 2..=MOST_TOKENS {
+        make(&format!("t{number}"), &format!("token{number}"))
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(make("t99", "token99").unwrap(), None, "at most ten");
+
+    assert_eq!(admins.end_token("t1").unwrap().as_deref(), Some("laptop"));
+    assert_eq!(admins.end_token("t1").unwrap(), None);
+    assert_eq!(admins.token_admin(&hash("token"), NOW).unwrap(), None);
+}
