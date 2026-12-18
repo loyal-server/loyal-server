@@ -8,6 +8,7 @@ use std::sync::Mutex;
 
 use rusqlite::{Connection, OpenFlags};
 
+use crate::audit::{Actor, Audit, NewEntry, operator};
 use crate::database::{Database, Rights};
 use crate::migrations::{self, Applied, Migration, Refused};
 use crate::snapshots::{self, Snapshot};
@@ -18,9 +19,11 @@ use crate::{Result, set_up, text};
 
 pub const APP: &str = "app.db";
 /// The server's own.
-const SYSTEM: &str = "system.db";
+pub const SYSTEM: &str = "system.db";
 /// What happened, which snapshots and restores leave alone.
 pub const TELEMETRY: &str = "telemetry.db";
+/// Who changed what, which snapshots and restores leave alone too.
+pub const AUDIT: &str = "audit.db";
 /// In the order in which they are copied. What the app stores can refer to
 /// something in the other, so that must be the later state.
 pub const FILES: [&str; 2] = [APP, SYSTEM];
@@ -131,6 +134,11 @@ impl Folder {
             makes_snapshots: false,
             ..self
         }
+    }
+
+    /// Whether the file `name` is here, such as [`AUDIT`].
+    pub fn has(&self, name: &str) -> bool {
+        self.path.join(name).exists()
     }
 
     /// Whether an app has stored something here.
@@ -308,6 +316,15 @@ impl Folder {
         Telemetry::new(connection).map_err(problem)
     }
 
+    /// Who changed what. Made if it is not there, and does not need the lock, since
+    /// the operator's commands write to it while the server runs.
+    pub fn audit(&self) -> Result<Audit> {
+        self.create().map_err(|error| self.problem(error))?;
+        self.check_is_whole()?;
+        let problem = |problem| format!("{}: {problem}", self.path.join(AUDIT).display());
+        Audit::new(self.connect_to(AUDIT)?).map_err(problem)
+    }
+
     /// `None` if nothing was recorded yet. Works while the server writes.
     pub fn telemetry_reader(&self) -> Result<Option<Reader>> {
         let path = self.path.join(TELEMETRY);
@@ -448,19 +465,37 @@ impl Folder {
         let applied = applied.unwrap_or_default();
         let pending = self.pending(migrations, &applied)?;
         let changes_data = !pending.is_empty() && !applied.is_empty();
-        if self.makes_snapshots && (changes_data || is_outdated) {
-            say("making a snapshot");
-            self.snapshot_before(version)?;
+        let change = || {
+            if self.makes_snapshots && (changes_data || is_outdated) {
+                say("making a snapshot");
+                self.snapshot_before(version)?;
+            }
+            if let Some(connection) = connection.filter(|_| !pending.is_empty()) {
+                let before = |name: &str| say(&format!("running the migration {name}"));
+                migrations::run(connection, pending, version, before)?;
+            }
+            if is_outdated {
+                say("updating the server's own database");
+                system::update(&self.connect_to(SYSTEM)?)?;
+            }
+            Ok(pending.len())
+        };
+        // Data that nobody keeps needs no record.
+        if (pending.is_empty() && !is_outdated) || self.is_development || self.is_temporary {
+            return change();
         }
-        if let Some(connection) = connection.filter(|_| !pending.is_empty()) {
-            let before = |name: &str| say(&format!("running the migration {name}"));
-            migrations::run(connection, pending, version, before)?;
-        }
+        let mut names: Vec<_> = pending.iter().map(|one| one.name().to_string()).collect();
         if is_outdated {
-            say("updating the server's own database");
-            system::update(&self.connect_to(SYSTEM)?)?;
+            names.push("the server's own database".into());
         }
-        Ok(pending.len())
+        let entry = NewEntry {
+            actor: Actor::Operator(operator()),
+            action: "migrations.run",
+            subject: Some(format!("version {version}")),
+            detail: Some(names.join(", ")),
+            request: None,
+        };
+        self.audit()?.record(&entry, change)
     }
 
     fn pending<'a>(
@@ -544,7 +579,7 @@ impl Folder {
         self.lock()?;
         // Nothing else, in case somebody keeps other files there. The log goes
         // first: without its database it would be of no use.
-        for file in FILES.into_iter().chain([TELEMETRY]) {
+        for file in FILES.into_iter().chain([TELEMETRY, AUDIT]) {
             for end in ["-wal", "-shm", "", NEW] {
                 let path = self.path.join(format!("{file}{end}"));
                 remove(&path).map_err(|error| format!("{}: {error}", path.display()))?;

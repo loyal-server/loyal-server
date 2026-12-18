@@ -511,6 +511,15 @@ mod tests {
             message: message.into(),
         };
         telemetry.write(&[], &[line("before")]).unwrap();
+        let audit = folder.audit().unwrap();
+        let entry = crate::audit::NewEntry {
+            actor: crate::audit::Actor::Operator("rob".into()),
+            action: "test",
+            subject: None,
+            detail: None,
+            request: None,
+        };
+        audit.record(&entry, || Ok(())).unwrap();
         // Another process has no lock.
         let name = Folder::new(&folder.path).create_snapshot().unwrap();
         let again = folder.create_snapshot().unwrap();
@@ -518,6 +527,8 @@ mod tests {
         open.execute("INSERT INTO a VALUES ('y')", []).unwrap();
         telemetry.write(&[], &[line("after")]).unwrap();
         drop(telemetry);
+        audit.record(&entry, || Ok(())).unwrap();
+        drop(audit);
 
         let path = folder.snapshots_path().join(&name);
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -554,6 +565,13 @@ mod tests {
             .recent(&all)
             .unwrap();
         assert_eq!(found.len(), 2);
+        let all = crate::audit::Filter {
+            limit: 10,
+            ..Default::default()
+        };
+        let entries = folder.audit().unwrap().entries(&all).unwrap();
+        let tests = entries.iter().filter(|one| one.action == "test");
+        assert_eq!(tests.count(), 2);
 
         for wrong in ["no", "", "..", "../snapshots"] {
             let problem = folder.prepare_restore(wrong, &[first()]).err().unwrap();

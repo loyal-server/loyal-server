@@ -1,5 +1,6 @@
 //! The program that apps ship in.
 
+mod audit;
 mod logs;
 mod stats;
 mod users;
@@ -12,6 +13,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use app_bundle::{ABOUT, About, Bundle};
+use app_data::audit::{Actor, NewEntry, operator};
 use app_data::{Folder, Status};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use runtime::{
@@ -83,6 +85,8 @@ enum Command {
     Logs(logs::Asked),
     /// Show calls, errors and times of each endpoint. Also works while the app runs
     Stats(stats::Asked),
+    /// Show who changed what: the operator, and users their own accounts
+    Audit(audit::Asked),
 }
 
 #[derive(Subcommand)]
@@ -159,7 +163,15 @@ fn main_command() -> Result<()> {
         Command::Check { bundle } => run(check(open(attached, bundle)?)),
         Command::Verify { bundle } => verify(&open(attached, bundle)?),
         Command::Snapshot(SnapshotCommand::Create) => {
-            println!("made the snapshot {}", data_folder()?.create_snapshot()?);
+            let data = data_folder()?;
+            let audit = data.audit()?;
+            let id = audit.begin(&by_operator("snapshot.create", None, None), app_data::now())?;
+            let made = data.create_snapshot();
+            let _ = match &made {
+                Ok(name) => audit.end_about(id, true, name),
+                Err(_) => audit.end(id, false),
+            };
+            println!("made the snapshot {}", made?);
             Ok(())
         }
         Command::Snapshot(SnapshotCommand::List) => list_snapshots(&data_folder()?),
@@ -172,6 +184,7 @@ fn main_command() -> Result<()> {
         }
         Command::Logs(asked) => logs::run(&data_folder()?, asked),
         Command::Stats(asked) => stats::run(&data_folder()?, asked),
+        Command::Audit(asked) => audit::run(&data_folder()?, asked),
         Command::Users { bundle, change } => {
             let (bundle, data) = (open(attached, bundle)?, data_folder()?);
             let address = Environment::read()?.public;
@@ -237,6 +250,8 @@ struct Environment {
     data: Option<Folder>,
     mail: Option<Smtp>,
     keep: KeepTelemetry,
+    /// How long audit entries are kept.
+    audit_days: u32,
 }
 
 impl Environment {
@@ -261,6 +276,7 @@ impl Environment {
             proxies: Proxies::parse(value(TRUSTED_PROXIES)?.as_deref())?,
             data,
             mail: Smtp::parse(value(SMTP_URL)?.as_deref(), value(MAIL_FROM)?.as_deref())?,
+            audit_days: audit::days(value(audit::AUDIT_DAYS)?.as_deref())?,
             keep: KeepTelemetry::parse(
                 value(TELEMETRY_DAYS)?.as_deref(),
                 value(TELEMETRY_MB)?.as_deref(),
@@ -307,11 +323,32 @@ async fn settings(bundle: &Bundle, data: &Folder, change: Option<Change>) -> Res
     let declared = Declared::of(&runtime::describe(bundle).await?);
     let text = match change {
         None => declared.list(&data.settings()?),
-        Some(Change::Set { name, value }) => declared.change(data, &name, Some(&value))? + "\n",
-        Some(Change::Reset { name }) => declared.change(data, &name, None)? + "\n",
+        Some(Change::Set { name, value }) => {
+            // Settings are not secret: whoever can read the data folder sees them.
+            let shown = value.chars().take(200).collect();
+            let entry = by_operator("settings.set", Some(name.clone()), Some(shown));
+            let change = || declared.change(data, &name, Some(&value));
+            data.audit()?.record(&entry, change)? + "\n"
+        }
+        Some(Change::Reset { name }) => {
+            let entry = by_operator("settings.reset", Some(name.clone()), None);
+            let change = || declared.change(data, &name, None);
+            data.audit()?.record(&entry, change)? + "\n"
+        }
     };
     print!("{text}");
     Ok(())
+}
+
+/// For the audit trail.
+fn by_operator(action: &'static str, subject: Option<String>, detail: Option<String>) -> NewEntry {
+    NewEntry {
+        actor: Actor::Operator(operator()),
+        action,
+        subject,
+        detail,
+        request: None,
+    }
 }
 
 /// Such as "2 hours 10 minutes".
@@ -353,7 +390,8 @@ The current data will be kept as another snapshot.",
             return Err("\nnothing was changed".into());
         }
     }
-    match restore.run()? {
+    let entry = by_operator("snapshot.restore", Some(name.into()), None);
+    match data.audit()?.record(&entry, || restore.run())? {
         Some(kept) => println!("restored. The data from before is the snapshot {kept}"),
         None => println!("restored"),
     }
@@ -492,6 +530,7 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         proxies,
         data,
         keep,
+        audit_days,
         ..
     } = environment;
     let data = data.map(Arc::new);
@@ -503,6 +542,17 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         if let Err(problem) = runtime::start_telemetry(data, keep) {
             eprintln!("requests are not recorded: {problem}");
         }
+        // Users' changes need it, so it must work from the start.
+        let audit = data.audit()?;
+        std::thread::spawn(move || {
+            loop {
+                let oldest = app_data::now() - i64::from(audit_days) * 86_400_000;
+                if let Err(problem) = audit.trim(oldest) {
+                    eprintln!("old audit entries cannot be deleted: {problem}");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(24 * 60 * 60));
+            }
+        });
     }
     let endpoints = Endpoints::start(
         &bundle,

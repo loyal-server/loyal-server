@@ -12,6 +12,7 @@ use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
+use super::Change;
 use super::pages::escape;
 use super::providers::{Proof, Provider};
 use super::tokens::RECENT;
@@ -349,8 +350,17 @@ impl Server {
                 if user.is_none_or(|user| user.id != id) {
                     return Ok(go_to(&format!("{SIGN_IN}?next={ACCOUNT}")));
                 }
+                let detail = Some(identity.provider.clone());
+                let audited = Change {
+                    user: id.clone(),
+                    action: "linked.add",
+                    detail,
+                };
                 let add = move |users: &Users| users.add_identity(&id, &identity, now());
-                match blocking(users, add).await? {
+                match self
+                    .audited(users, audited, add, |entry| *entry == Entry::In)
+                    .await?
+                {
                     Entry::In => Ok(go_to(&format!("{ACCOUNT}?added"))),
                     Entry::Taken => Err(taken()),
                     _ => Ok(go_to(SIGN_IN)),
@@ -358,14 +368,23 @@ impl Server {
             }
             Purpose::Link(link) => {
                 let (secret, new) = new_session(&request.headers);
+                let (link, id) = (hash(&link), new_id());
+                let who = self.link_user(users, link, id.clone()).await?;
+                let detail = Some(identity.provider.clone());
+                let audited = Change {
+                    user: who,
+                    action: "link.use",
+                    detail,
+                };
                 let use_link = move |users: &Users| {
                     let entering = Entering {
                         identity: Some(&identity),
                         ..Entering::default()
                     };
-                    users.use_link(&hash(&link), &new_id(), &entering, &new, now())
+                    users.use_link(&link, &id, &entering, &new, now())
                 };
-                match blocking(users, use_link).await? {
+                let is_in = |entry: &Entry| *entry == Entry::In;
+                match self.audited(users, audited, use_link, is_in).await? {
                     Entry::In => Ok(self.signed_in("/", &secret)),
                     Entry::Taken => Err(taken()),
                     _ => Err(self.gone()),

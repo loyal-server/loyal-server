@@ -41,6 +41,7 @@ use crate::mail::{Letter, Mail};
 use crate::request::{self, Way as Using};
 use crate::room::Room;
 use crate::{Result, is_email, needs_data};
+use app_data::audit::{Actor, Audit, NewEntry};
 
 pub use pages::escape;
 use pages::{Form, browser, choose_password_form};
@@ -86,6 +87,17 @@ pub fn secret() -> String {
 }
 
 /// Fast is fine here, since nobody can try all secrets.
+/// Names somebody in the audit trail who may have no account yet, without their
+/// address.
+pub fn email_subject(email: &str) -> String {
+    let hash = digest::digest(&digest::SHA256, app_data::normalize_email(email).as_bytes());
+    let hex: String = hash.as_ref()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("email {hex}")
+}
+
 pub fn hash(secret: &str) -> Hash {
     let hash = digest::digest(&digest::SHA256, secret.as_bytes());
     hash.as_ref().try_into().expect("has 32 bytes")
@@ -94,6 +106,8 @@ pub fn hash(secret: &str) -> Hash {
 pub struct Auth {
     /// `None` if the app declares no roles, and so has no users.
     users: Option<Arc<Users>>,
+    /// Where changes of users to their own accounts are written first.
+    audit: Option<Arc<Audit>>,
     roles: Vec<String>,
     sign_up: SignUp,
     /// Whether users can sign in with a password.
@@ -124,12 +138,14 @@ impl Auth {
         more: &HashMap<String, String>,
         need: Need,
     ) -> Result<Self> {
-        let users = match &app.roles[..] {
-            [] => None,
-            _ => Some(data.ok_or_else(needs_data)?.users()?.into()),
+        let (users, audit) = match (&app.roles[..], data) {
+            ([], _) => (None, None),
+            (_, None) => return Err(needs_data()),
+            (_, Some(data)) => (Some(data.users()?.into()), Some(data.audit()?.into())),
         };
         Ok(Self {
             users,
+            audit,
             roles: app.roles.clone(),
             sign_up: app
                 .sign_in
@@ -290,7 +306,7 @@ fn failed(problem: &str) -> Response<Body> {
 }
 
 /// Writes wait for the disk.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     users: &Arc<Users>,
     work: impl FnOnce(&Users) -> Result<T> + Send + 'static,
 ) -> std::result::Result<T, Response<Body>> {
@@ -300,7 +316,47 @@ async fn blocking<T: Send + 'static>(
     done.map_err(|problem| failed(&problem))
 }
 
+/// What a user changes about their own account.
+pub(crate) struct Change {
+    /// The user's ID.
+    pub user: String,
+    /// Such as "password.change".
+    pub action: &'static str,
+    /// Never secrets or email addresses.
+    pub detail: Option<String>,
+}
+
 impl Server {
+    /// Like `blocking`, after an entry in the audit trail. `changed` says whether
+    /// the result means that something changed.
+    pub(crate) async fn audited<T: Send + 'static>(
+        &self,
+        users: &Arc<Users>,
+        change: Change,
+        work: impl FnOnce(&Users) -> Result<T> + Send + 'static,
+        changed: fn(&T) -> bool,
+    ) -> std::result::Result<T, Response<Body>> {
+        let audit = self.auth().audit.clone();
+        let entry = NewEntry {
+            actor: Actor::User(change.user.clone()),
+            action: change.action,
+            subject: Some(change.user),
+            detail: change.detail,
+            request: request::id().map(|id| id.number() as i64),
+        };
+        blocking(users, move |users| {
+            let Some(audit) = audit else {
+                return work(users);
+            };
+            let at = request::milliseconds(std::time::SystemTime::now()) as i64;
+            let id = audit.begin(&entry, at)?;
+            let result = work(users);
+            let _ = audit.end(id, result.as_ref().is_ok_and(changed));
+            result
+        })
+        .await
+    }
+
     pub(crate) fn auth(&self) -> &Auth {
         &self.endpoints.auth
     }
@@ -740,6 +796,15 @@ impl Server {
         let (secret, session) = new_session(&request.headers);
         let id = new_id();
         let ends = ends(&given);
+        let who = self.link_user(users, link, id.clone()).await?;
+        let detail = password
+            .is_some()
+            .then(|| "with a new password".to_string());
+        let audited = Change {
+            user: who,
+            action: "link.use",
+            detail,
+        };
         let use_link = move |users: &Users| {
             let entering = Entering {
                 password: password.as_deref(),
@@ -748,10 +813,29 @@ impl Server {
             };
             users.use_link(&link, &id, &entering, &session, now())
         };
-        match blocking(users, use_link).await? {
+        let is_in = |entry: &Entry| *entry == Entry::In;
+        match self.audited(users, audited, use_link, is_in).await? {
             Entry::In => Ok(self.signed_in("/", &secret)),
             _ => Err(self.gone()),
         }
+    }
+
+    /// Who will use `link`: a user who has an account already, or else `id`.
+    async fn link_user(
+        &self,
+        users: &Arc<Users>,
+        link: Hash,
+        id: String,
+    ) -> std::result::Result<String, Response<Body>> {
+        let find = move |users: &Users| {
+            let email = users.find_link(&link, now())?;
+            let user = match email {
+                Some(email) => users.find(&email)?,
+                None => None,
+            };
+            Ok(user.map_or(id, |user| user.id))
+        };
+        blocking(users, find).await
     }
 }
 

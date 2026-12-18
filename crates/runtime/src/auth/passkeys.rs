@@ -13,6 +13,7 @@ use axum::http::{Method, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::json;
 
+use super::Change;
 use super::pages::{browser, button, escape};
 use super::tokens::RECENT;
 use super::webauthn::{ALGORITHMS, Expected, challenge_of, check_new, check_use, decode, encode};
@@ -397,8 +398,16 @@ impl Server {
                 name => name,
             },
         };
+        let audited = Change {
+            user: user.id.clone(),
+            action: "passkey.add",
+            detail: None,
+        };
         let add = move |users: &Users| users.add_passkey(&user.id, &passkey, now());
-        match blocking(users, add).await? {
+        match self
+            .audited(users, audited, add, |entry| *entry == Entry::In)
+            .await?
+        {
             Entry::In => Ok(json_response(StatusCode::OK, "{}".into())),
             Entry::Taken => {
                 let message = "This passkey belongs to an account already";

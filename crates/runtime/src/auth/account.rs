@@ -10,6 +10,7 @@ use axum::http::{Method, StatusCode};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 
+use super::Change;
 use super::pages::{Form, alert, button, escape, new_password_fields, password_field};
 use super::tokens::{RECENT, ends, named};
 use super::webauthn::decode;
@@ -80,9 +81,14 @@ impl Server {
                 }
                 let password = self.hash_password(form.get("new")).await?;
                 let ends = ends(&form);
+                let audited = Change {
+                    user: user.id.clone(),
+                    action: "password.change",
+                    detail: None,
+                };
                 let change =
                     move |users: &Users| users.set_password(&user.id, &password, &current, ends);
-                blocking(users, change).await?;
+                self.audited(users, audited, change, |_| true).await?;
                 Ok(go_to(&format!("{ACCOUNT}?changed")))
             }
             "sign-out" => {
@@ -101,8 +107,13 @@ impl Server {
             }
             "end-token" => {
                 if let Some(given) = named(&form) {
+                    let audited = Change {
+                        user: user.id.clone(),
+                        action: "token.remove",
+                        detail: None,
+                    };
                     let end = move |users: &Users| users.end_token_of(&user.id, &given);
-                    blocking(users, end).await?;
+                    self.audited(users, audited, end, |_| true).await?;
                 }
                 Ok(go_to(ACCOUNT))
             }
@@ -120,8 +131,13 @@ impl Server {
                     let status = StatusCode::CONFLICT;
                     return self.account_page(users, &user, &current, status, &note);
                 }
+                let audited = Change {
+                    user: user.id.clone(),
+                    action: "linked.remove",
+                    detail: Some(provider.clone()),
+                };
                 let remove = move |users: &Users| users.remove_identity(&user.id, &provider);
-                blocking(users, remove).await?;
+                self.audited(users, audited, remove, |_| true).await?;
                 Ok(go_to(ACCOUNT))
             }
             "remove-passkey" => {
@@ -136,8 +152,13 @@ impl Server {
                     let status = StatusCode::CONFLICT;
                     return self.account_page(users, &user, &current, status, &note);
                 }
+                let audited = Change {
+                    user: user.id.clone(),
+                    action: "passkey.remove",
+                    detail: None,
+                };
                 let remove = move |users: &Users| users.remove_passkey(&user.id, &passkey);
-                blocking(users, remove).await?;
+                self.audited(users, audited, remove, |_| true).await?;
                 Ok(go_to(ACCOUNT))
             }
             "end-others" => {

@@ -1,6 +1,7 @@
 //! `my-app users`, with which operators manage accounts.
 
 use app_bundle::Bundle;
+use app_data::audit::{Actor, NewEntry, operator};
 use app_data::{Folder, Listed, State};
 use clap::Subcommand;
 use runtime::{Address, LINK_TIME, Result};
@@ -56,6 +57,23 @@ pub async fn run(
         )),
     };
     let users = data.users()?;
+    let audit = data.audit()?;
+    // Written before each change, so that none happens without it.
+    let record = |action, subject: String, detail: Option<&str>| NewEntry {
+        actor: Actor::Operator(operator()),
+        action,
+        subject: Some(subject),
+        detail: detail.map(String::from),
+        request: None,
+    };
+    // Users by their ID. Not everyone invited has one, so they are named by a
+    // hash of their address.
+    let subject = |email: &str| -> Result<String> {
+        Ok(match users.find(email)? {
+            Some(user) => user.id,
+            None => runtime::email_subject(email),
+        })
+    };
     let now = runtime::now();
     let found = |is_found, email: &str, done: String| match is_found {
         true => {
@@ -66,7 +84,12 @@ pub async fn run(
     };
     let link = |email: &str, role: Option<&str>, time| {
         let secret = runtime::secret();
-        users.add_link(&runtime::hash(&secret), email, role, now + time)?;
+        let entry = match role {
+            Some(role) => record("users.invite", subject(email)?, Some(role)),
+            None => record("users.link", subject(email)?, None),
+        };
+        let add = || users.add_link(&runtime::hash(&secret), email, role, now + time);
+        audit.record(&entry, add)?;
         println!("{}", address.link(&secret, PORT));
         if *address == Address::Local {
             eprintln!("PUBLIC_URL is not set, so this is for port {PORT} of this computer");
@@ -126,25 +149,40 @@ pub async fn run(
         Some(Change::Role { email, role }) => {
             check(&role)?;
             let done = format!("{email} has the role {role}");
-            found(users.set_role(&email, &role)?, &email, done)
+            let entry = record("users.role", subject(&email)?, Some(&role));
+            let is_found =
+                audit.record_when(&entry, || users.set_role(&email, &role), |found| *found)?;
+            found(is_found, &email, done)
         }
         Some(Change::SignOut { email, tokens }) => {
             let more = if tokens { " and API tokens" } else { "" };
             let done = format!("ended all sessions{more} of {email}");
-            found(users.sign_out(&email, tokens)?, &email, done)
+            let detail = tokens.then_some("and API tokens");
+            let entry = record("users.sign-out", subject(&email)?, detail);
+            let is_found =
+                audit.record_when(&entry, || users.sign_out(&email, tokens), |found| *found)?;
+            found(is_found, &email, done)
         }
         Some(Change::Disable { email }) => {
             let done = format!("{email} is disabled");
-            found(users.set_disabled(&email, true)?, &email, done)
+            let entry = record("users.disable", subject(&email)?, None);
+            let is_found =
+                audit.record_when(&entry, || users.set_disabled(&email, true), |found| *found)?;
+            found(is_found, &email, done)
         }
         Some(Change::Enable { email }) => {
             let done = format!("{email} can sign in again");
-            found(users.set_disabled(&email, false)?, &email, done)
+            let entry = record("users.enable", subject(&email)?, None);
+            let is_found =
+                audit.record_when(&entry, || users.set_disabled(&email, false), |found| *found)?;
+            found(is_found, &email, done)
         }
         Some(Change::Delete { email }) => {
             let done =
                 format!("deleted {email}. What the app has stored about them is still there");
-            found(users.delete(&email)?, &email, done)
+            let entry = record("users.delete", subject(&email)?, None);
+            let is_found = audit.record_when(&entry, || users.delete(&email), |found| *found)?;
+            found(is_found, &email, done)
         }
     }
 }

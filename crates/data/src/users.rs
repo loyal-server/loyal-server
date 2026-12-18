@@ -748,6 +748,11 @@ impl Users {
         self.read(|read| read.query_row(sql, [normalize(email)], user).optional())
     }
 
+    pub fn find_by_id(&self, id: &str) -> Result<Option<User>> {
+        let sql = "SELECT id, email, role FROM users WHERE id = ?";
+        self.read(|read| read.query_row(sql, [id], user).optional())
+    }
+
     pub fn is_disabled(&self, id: &str) -> Result<bool> {
         let sql = "SELECT 1 FROM users WHERE id = ? AND is_disabled";
         self.read(|read| Ok(read.query_row(sql, [id], |_| Ok(())).optional()?.is_some()))

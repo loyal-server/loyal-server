@@ -10,10 +10,11 @@ use axum::http::{Method, StatusCode};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 
+use super::Change;
 use super::pages::{Form, alert, button, escape, password_field};
 use super::{
-    ACCOUNT, Answer, Client, DAY, Identity, NEW_TOKEN, SIGN_IN, Via, admits, blocking, failed,
-    go_to, hash, now, secret, session,
+    ACCOUNT, Answer, Client, DAY, Identity, NEW_TOKEN, SIGN_IN, Via, admits, failed, go_to, hash,
+    now, secret, session,
 };
 use crate::Result;
 use crate::app::App;
@@ -214,8 +215,14 @@ impl Server {
                     return refuse(invalid, "You have 50 tokens already. End one first");
                 }
                 let (token, new) = self.new_token(name, scopes, days);
+                let detail = Some(name.to_string());
+                let audited = Change {
+                    user: user.id.clone(),
+                    action: "token.add",
+                    detail,
+                };
                 let add = move |users: &Users| users.add_token(&new, &user.id, now());
-                if !blocking(users, add).await? {
+                if !self.audited(users, audited, add, |added| *added).await? {
                     return Ok(go_to(SIGN_IN));
                 }
                 let text = format!(

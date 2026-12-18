@@ -2346,6 +2346,26 @@ fn an_upgrade_can_be_undone() {
         assert!(text.contains(name), "{text}");
     }
 
+    // The audit trail has all of it. Restores leave it as it was.
+    let output = Command::new(RUNTIME)
+        .arg("audit")
+        .env("DATA_DIR", path)
+        .output()
+        .unwrap();
+    let all = String::from_utf8(output.stdout).unwrap();
+    let mut at = 0;
+    for expected in [
+        "  snapshot.create  FAILED\n",
+        "  migrations.run  version 1  (20260101000000_a.sql)\n",
+        "  snapshot.create  manual-",
+        "  migrations.run  version 1  (20260102000000_b.sql)\n",
+        "  snapshot.restore  before-1\n",
+        "  snapshot.restore  replaced-",
+    ] {
+        let found = all[at..].find(expected);
+        at += found.unwrap_or_else(|| panic!("no {expected:?} after {at} in:\n{all}"));
+    }
+
     let files = [&old, &new].map(save);
     for value in ["off", "never"] {
         let output = Command::new(RUNTIME)
@@ -2542,6 +2562,30 @@ fn settings_change_while_the_app_runs() {
     assert!(is_ok, "{said}");
     let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
     assert_eq!(text(&server, "gettrue"), last);
+
+    // Each change, also those that failed, and those after the snapshot.
+    let output = Command::new(RUNTIME)
+        .args(["audit", "--since", "1h"])
+        .env("DATA_DIR", path)
+        .output()
+        .unwrap();
+    let all = String::from_utf8(output.stdout).unwrap();
+    let mut at = 0;
+    for expected in [
+        "  settings.set  banner  (Closed)\n",
+        "  settings.set  gate  (on)\n",
+        "  settings.set  many  (-2.5)\n",
+        "  settings.reset  banner\n",
+        "  settings.set  banner  (far too long)  FAILED\n",
+        "  settings.set  gate  (maybe)  FAILED\n",
+        "  settings.set  other  (1)  FAILED\n",
+        "  snapshot.create  manual-",
+        "  settings.reset  gate\n",
+        "  snapshot.restore  manual-",
+    ] {
+        let found = all[at..].find(expected);
+        at += found.unwrap_or_else(|| panic!("no {expected:?} after {at} in:\n{all}"));
+    }
 }
 
 /// Of a form on one of the server's own pages.
@@ -3306,6 +3350,49 @@ fn programs_use_tokens() {
     let log = server.log.lock().unwrap().clone();
     assert!(!log.contains("test_"), "{log}");
 
+    // Each change is in the audit trail, with users' IDs and not their addresses.
+    let audit = |arguments: &[&str]| {
+        let output = Command::new(RUNTIME)
+            .arg("audit")
+            .args(arguments)
+            .env("DATA_DIR", data)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let all = audit(&[]);
+    let mut at = 0;
+    for expected in [
+        "  operator ",
+        "  users.invite  email ",
+        "Z  sam@a.example  link.use  (with a new password)\n",
+        "Z  sam@a.example  token.add  (x)\n",
+        "Z  sam@a.example  password.change\n",
+        "  users.sign-out  sam@a.example\n",
+        "  users.sign-out  sam@a.example  (and API tokens)\n",
+    ] {
+        let found = all[at..].find(expected);
+        at += found.unwrap_or_else(|| panic!("no {expected:?} after {at} in:\n{all}"));
+    }
+    assert!(!all.contains("FAILED") && !all.contains("CUT OFF"), "{all}");
+    let stored = std::fs::read(data.join("audit.db")).unwrap();
+    let stored = String::from_utf8_lossy(&stored);
+    assert!(!stored.to_lowercase().contains("sam@a.example"));
+    let of_sam = audit(&["--user", "SAM@a.example", "--json"]);
+    let of_sam: Vec<serde_json::Value> = of_sam
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(of_sam[0]["action"], "users.invite", "the invitation counts");
+    let changed = of_sam
+        .iter()
+        .find(|one| one["action"] == "password.change")
+        .unwrap();
+    assert_eq!(changed["actor"]["kind"], "user");
+    assert_eq!(changed["request"].as_str().unwrap().len(), 13);
+    assert!(audit(&["--user", "nobody@a.example"]).contains("nothing was recorded"));
+
     // A version of the app without tokens accepts none.
     let new = app_data::NewToken {
         hash: runtime::hash("kept"),
@@ -3671,6 +3758,13 @@ fn people_sign_in_with_other_providers() {
         "",
     );
     assert!(who(&cookie_of(&answer, "__Host-session")).contains("kim@a.example"));
+    let all = audit_of(Path::new(data));
+    for expected in [
+        "  linked.remove  (http://127.0.0.1:",
+        "  linked.add  (http://127.0.0.1:",
+    ] {
+        assert!(all.contains(expected), "{expected} in {all}");
+    }
 }
 
 /// Plays the part of a device with passkeys.
@@ -3953,4 +4047,17 @@ fn people_sign_in_with_passkeys() {
         &device.get(&asked, "https://a.example", &id, 0),
     );
     assert_eq!(refused.status, 401, "{}", refused.body);
+    let all = audit_of(data);
+    assert!(all.contains("Z  sam@a.example  passkey.add\n"), "{all}");
+}
+
+/// What `audit` prints.
+fn audit_of(data: &Path) -> String {
+    let output = Command::new(RUNTIME)
+        .arg("audit")
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
 }
