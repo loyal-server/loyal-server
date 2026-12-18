@@ -163,7 +163,8 @@ impl Server {
             (None, _, false) => String::new(),
         };
         let encoded: String = form_urlencoded::byte_serialize(next.as_bytes()).collect();
-        let buttons = self.provider_buttons(&format!("next={encoded}"));
+        let buttons =
+            self.provider_buttons(&format!("next={encoded}")) + &self.passkey_button(next);
         let password = match auth.password {
             true => format!(
                 "<form method=\"post\" action=\"{SIGN_IN}\">

@@ -90,6 +90,34 @@ pub struct Ends {
     pub tokens: bool,
     /// Accounts at other providers.
     pub identities: bool,
+    pub passkeys: bool,
+}
+
+pub struct NewPasskey {
+    /// What the authenticator calls it.
+    pub id: Vec<u8>,
+    /// Its public key, as COSE.
+    pub key: Vec<u8>,
+    pub count: u32,
+    pub name: String,
+}
+
+/// As its user sees it.
+#[derive(Debug, PartialEq)]
+pub struct Passkey {
+    pub id: Vec<u8>,
+    pub name: String,
+    /// A day.
+    pub created: String,
+    /// To the hour, if it was ever used.
+    pub used: Option<String>,
+}
+
+/// What signing in with a passkey needs to check.
+#[derive(Debug, PartialEq)]
+pub struct StoredPasskey {
+    pub user: User,
+    pub key: Vec<u8>,
 }
 
 /// How somebody who uses a link signs in from now on. With neither, only links work.
@@ -368,6 +396,9 @@ impl Users {
             if entering.ends.identities {
                 write.execute("DELETE FROM identities WHERE user = ?", [&id])?;
             }
+            if entering.ends.passkeys {
+                write.execute("DELETE FROM passkeys WHERE user = ?", [&id])?;
+            }
             if let Some(password) = entering.password {
                 let sql = "UPDATE users SET password = ? WHERE id = ?";
                 write.execute(sql, [password, &id])?;
@@ -465,6 +496,95 @@ impl Users {
         })
     }
 
+    /// Returns `Taken` if an authenticator offers an id that is there already.
+    pub fn add_passkey(&self, id: &str, passkey: &NewPasskey, now: i64) -> Result<Entry> {
+        self.write(|write| {
+            let sql = "SELECT 1 FROM users WHERE id = ? AND NOT is_disabled";
+            if write.query_row(sql, [id], |_| Ok(())).optional()?.is_none() {
+                return Ok(Entry::Refused);
+            }
+            let sql = "SELECT 1 FROM passkeys WHERE id = ?";
+            if write.query_row(sql, [&passkey.id], |_| Ok(())).optional()?.is_some() {
+                return Ok(Entry::Taken);
+            }
+            let sql =
+                "INSERT INTO passkeys (id, user, key, count, name, created) VALUES (?, ?, ?, ?, ?, ?)";
+            let values = params![passkey.id, id, passkey.key, passkey.count, passkey.name, now];
+            write.execute(sql, values)?;
+            Ok(Entry::In)
+        })
+    }
+
+    /// Of a user who may sign in.
+    pub fn find_passkey(&self, passkey: &[u8]) -> Result<Option<StoredPasskey>> {
+        self.read(|read| {
+            let sql =
+                "SELECT users.id, email, role, key FROM passkeys JOIN users ON users.id = user
+                 WHERE passkeys.id = ? AND NOT is_disabled";
+            let found = read.query_row(sql, [passkey], |row| {
+                Ok(StoredPasskey {
+                    user: user(row)?,
+                    key: row.get(3)?,
+                })
+            });
+            found.optional()
+        })
+    }
+
+    /// After its signature was checked. Refuses a count that is not higher than the
+    /// last, which means that the passkey was copied, unless both are 0.
+    pub fn sign_in_with_passkey(
+        &self,
+        passkey: &[u8],
+        count: u32,
+        session: &NewSession,
+        now: i64,
+    ) -> Result<Entry> {
+        self.write(|write| {
+            let sql = "SELECT users.id, count FROM passkeys JOIN users ON users.id = user
+                 WHERE passkeys.id = ? AND NOT is_disabled";
+            let found = write.query_row(sql, [passkey], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+            });
+            let Some((id, last)) = found.optional()? else {
+                return Ok(Entry::Refused);
+            };
+            if (count != 0 || last != 0) && count <= last {
+                return Ok(Entry::Taken);
+            }
+            let sql = "UPDATE passkeys SET count = ?, used = ? WHERE id = ?";
+            write.execute(sql, params![count, now, passkey])?;
+            add_session(write, session, &id, now)?;
+            Ok(Entry::In)
+        })
+    }
+
+    /// The newest first.
+    pub fn passkeys(&self, id: &str) -> Result<Vec<Passkey>> {
+        self.read(|read| {
+            let mut query = read.prepare(
+                "SELECT id, name, strftime('%Y-%m-%d', created, 'unixepoch'),
+                 strftime('%Y-%m-%d %H:00 UTC', used, 'unixepoch') FROM passkeys
+                 WHERE user = ? ORDER BY created DESC, id",
+            )?;
+            let rows = query.query_map([id], |row| {
+                Ok(Passkey {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created: row.get(2)?,
+                    used: row.get(3)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Of this user only.
+    pub fn remove_passkey(&self, id: &str, passkey: &[u8]) -> Result<()> {
+        let sql = "DELETE FROM passkeys WHERE user = ? AND id = ?";
+        self.write(|write| write.execute(sql, params![id, passkey]).map(drop))
+    }
+
     pub fn remove_identity(&self, id: &str, provider: &str) -> Result<()> {
         let sql = "DELETE FROM identities WHERE user = ? AND provider = ?";
         self.write(|write| write.execute(sql, [id, provider]).map(drop))
@@ -516,6 +636,9 @@ impl Users {
             }
             if ends.identities {
                 write.execute("DELETE FROM identities WHERE user = ?", [id])?;
+            }
+            if ends.passkeys {
+                write.execute("DELETE FROM passkeys WHERE user = ?", [id])?;
             }
             let sql = "UPDATE users SET password = ? WHERE id = ?";
             write.execute(sql, [password, id])?;
@@ -839,6 +962,7 @@ mod tests {
         let ends = Ends {
             tokens: true,
             identities: false,
+            passkeys: false,
         };
         users.set_password("a", "hash", &[0; 32], ends).unwrap();
         assert!(find(2, NOW).is_none() && find(3, NOW).is_some());
@@ -1048,12 +1172,86 @@ mod tests {
             ends: Ends {
                 tokens: false,
                 identities: true,
+                passkeys: false,
             },
             ..Entering::default()
         };
         assert_eq!(use_link(4, "x", &entering), Entry::In);
         assert!(users.identities("a").unwrap().is_empty());
         assert_eq!(who(&users, 2, NOW), None, "other sessions end");
+    }
+
+    #[test]
+    fn passkeys_belong_to_one_user_and_are_not_copied() {
+        let (_parent, users) = start();
+        for id in ["a", "b"] {
+            let user = User {
+                id: id.into(),
+                email: format!("{id}@a.example"),
+                role: "staff".into(),
+            };
+            users.put(&user, NOW).unwrap();
+        }
+        let passkey = |id: u8, count| NewPasskey {
+            id: vec![id; 16],
+            key: vec![9],
+            count,
+            name: "Chrome on Mac".into(),
+        };
+        assert_eq!(
+            users.add_passkey("a", &passkey(1, 0), NOW).unwrap(),
+            Entry::In
+        );
+        assert_eq!(
+            users.add_passkey("b", &passkey(1, 0), NOW).unwrap(),
+            Entry::Taken
+        );
+        assert_eq!(
+            users.add_passkey("c", &passkey(2, 0), NOW).unwrap(),
+            Entry::Refused
+        );
+        assert_eq!(
+            users.add_passkey("b", &passkey(3, 5), NOW).unwrap(),
+            Entry::In
+        );
+        let found = users.find_passkey(&[1; 16]).unwrap().unwrap();
+        assert_eq!(
+            (found.user.id.as_str(), found.key.as_slice()),
+            ("a", &[9][..])
+        );
+        let sign_in = |id: u8, count, session: u8| {
+            let entry = users.sign_in_with_passkey(&[id; 16], count, &new(session), NOW);
+            entry.unwrap()
+        };
+        // Many always say 0.
+        assert_eq!(sign_in(1, 0, 1), Entry::In);
+        assert_eq!(sign_in(1, 0, 2), Entry::In);
+        assert_eq!(who(&users, 2, NOW).as_deref(), Some("a"));
+        // Others count, and a lower count means a copy.
+        assert_eq!(sign_in(3, 5, 3), Entry::Taken);
+        assert_eq!(sign_in(3, 6, 3), Entry::In);
+        assert_eq!(sign_in(3, 6, 4), Entry::Taken);
+        assert_eq!(who(&users, 4, NOW), None);
+        let listed = users.passkeys("a").unwrap();
+        assert_eq!(listed[0].used.as_deref(), Some("2027-01-15 08:00 UTC"));
+        assert_eq!(listed[0].created, "2027-01-15");
+        users.remove_passkey("b", &[1; 16]).unwrap();
+        assert!(
+            users.find_passkey(&[1; 16]).unwrap().is_some(),
+            "it is not theirs"
+        );
+        users.set_disabled("a@a.example", true).unwrap();
+        assert!(users.find_passkey(&[1; 16]).unwrap().is_none());
+        assert_eq!(sign_in(1, 0, 5), Entry::Refused);
+        users.set_disabled("a@a.example", false).unwrap();
+        let ends = Ends {
+            passkeys: true,
+            ..Ends::default()
+        };
+        users.set_password("a", "hash", &[0; 32], ends).unwrap();
+        assert!(users.passkeys("a").unwrap().is_empty());
+        users.delete("b@a.example").unwrap();
+        assert!(users.find_passkey(&[3; 16]).unwrap().is_none());
     }
 
     #[test]

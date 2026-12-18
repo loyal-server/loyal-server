@@ -10,7 +10,7 @@ use crate::{Result, text};
 
 /// Each brings the tables to the next version. What is here must never change,
 /// since databases exist that have it.
-const STEPS: [&str; 5] = [
+const STEPS: [&str; 6] = [
     "CREATE TABLE settings (
         name TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -66,6 +66,20 @@ const STEPS: [&str; 5] = [
         PRIMARY KEY (provider, subject),
         UNIQUE (user, provider)
     ) STRICT, WITHOUT ROWID;",
+    // Its id is the one that the authenticator chose.
+    "CREATE TABLE passkeys (
+        id BLOB PRIMARY KEY,
+        user TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+        -- As COSE, the way the authenticator gave it.
+        key BLOB NOT NULL,
+        -- How often the authenticator says it was used. Many say 0 always.
+        count INTEGER NOT NULL,
+        -- Such as the browser in which it was made.
+        name TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        used INTEGER
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX passkeys_of_user ON passkeys (user);",
 ];
 const VERSION: i64 = STEPS.len() as i64;
 

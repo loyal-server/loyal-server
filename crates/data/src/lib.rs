@@ -19,7 +19,8 @@ pub use snapshots::{Restore, Snapshot, now};
 pub use system::{Stored, System};
 pub use users::{
     Ends, Entering, Entry, Hash, LONGEST as LONGEST_SESSION, Linked, Listed, NewIdentity,
-    NewSession, NewToken, Session, State, Token, User, Users, Wanted, normalize as normalize_email,
+    NewPasskey, NewSession, NewToken, Passkey, Session, State, StoredPasskey, Token, User, Users,
+    Wanted, normalize as normalize_email,
 };
 
 pub type Result<T> = std::result::Result<T, String>;

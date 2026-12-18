@@ -40,6 +40,11 @@ declare module "script-server" {
        */
       tokens?: boolean;
       /**
+       * Users add passkeys on /auth/account, and then sign in with their device, such
+       * as with a fingerprint. They belong to the host of PUBLIC_URL, which needs HTTPS.
+       */
+      passkeys?: boolean;
+      /**
        * With a Google account. Whoever runs the app sets GOOGLE_CLIENT_ID and
        * GOOGLE_CLIENT_SECRET, and tells Google the address that `check` shows.
        */

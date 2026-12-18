@@ -247,6 +247,12 @@ impl Server {
                 escape(&providers)
             );
         }
+        let passkeys = users.passkeys(id)?.len();
+        if passkeys > 0 {
+            question += &format!(
+                "<label class=\"choice\"><input type=\"checkbox\" name=\"passkeys\" value=\"remove\"> <span>Also remove my passkeys ({passkeys}). Do this if somebody else may have added one.</span></label>\n"
+            );
+        }
         Ok(question)
     }
 }
@@ -256,6 +262,7 @@ pub fn ends(form: &Form) -> Ends {
     Ends {
         tokens: form.get("tokens") == "end",
         identities: form.get("linked") == "remove",
+        passkeys: form.get("passkeys") == "remove",
     }
 }
 

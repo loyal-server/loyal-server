@@ -12,6 +12,7 @@ use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 
 use super::pages::{Form, alert, button, escape, new_password_fields, password_field};
 use super::tokens::{RECENT, ends, named};
+use super::webauthn::decode;
 use super::with::{WITH, add_check};
 use super::{ACCOUNT, Answer, Client, EMAIL, SIGN_IN, blocking, failed, go_to, now, session};
 use crate::Result;
@@ -35,6 +36,9 @@ impl Server {
                 let note = match request.uri.query() {
                     Some("changed") => {
                         "<p role=\"status\">Your password is changed. You are signed out everywhere else.</p>\n"
+                    }
+                    Some("passkey") => {
+                        "<p role=\"status\">The passkey is added. You can sign in with it from now on.</p>\n"
                     }
                     Some("added") => {
                         "<p role=\"status\">The account is added. You can sign in with it from now on.</p>\n"
@@ -110,13 +114,29 @@ impl Server {
                     let is_offered = providers.iter().any(|known| known.issuer == one.provider);
                     one.provider != provider && is_offered
                 });
-                if others.count() == 0 && !self.has_password(users, &user)? {
+                if others.count() == 0 && !self.has_other_way(users, &user, false)? {
                     let problem = "This is your only way to sign in. Add another one first";
                     let note = alert(Some(problem));
                     let status = StatusCode::CONFLICT;
                     return self.account_page(users, &user, &current, status, &note);
                 }
                 let remove = move |users: &Users| users.remove_identity(&user.id, &provider);
+                blocking(users, remove).await?;
+                Ok(go_to(ACCOUNT))
+            }
+            "remove-passkey" => {
+                let Some(passkey) = decode(form.get("id")) else {
+                    return Ok(go_to(ACCOUNT));
+                };
+                let passkeys = users.passkeys(&user.id).map_err(|e| failed(&e))?;
+                let others = passkeys.iter().filter(|one| one.id != passkey).count();
+                if others == 0 && !self.has_other_way(users, &user, true)? {
+                    let problem = "This is your only way to sign in. Add another one first";
+                    let note = alert(Some(problem));
+                    let status = StatusCode::CONFLICT;
+                    return self.account_page(users, &user, &current, status, &note);
+                }
+                let remove = move |users: &Users| users.remove_passkey(&user.id, &passkey);
                 blocking(users, remove).await?;
                 Ok(go_to(ACCOUNT))
             }
@@ -129,15 +149,28 @@ impl Server {
         }
     }
 
-    /// Whether the user can sign in with one.
-    fn has_password(
+    /// Whether the user can sign in with a password, or else with linked accounts
+    /// if `linked` is true, or else with passkeys.
+    fn has_other_way(
         &self,
         users: &Users,
         user: &User,
+        linked: bool,
     ) -> std::result::Result<bool, axum::http::Response<Body>> {
         let found = users.find_password(&user.email).map_err(|e| failed(&e))?;
-        let has_one = found.is_some_and(|(_, password)| password.is_some());
-        Ok(has_one && self.auth().password)
+        let has_password = found.is_some_and(|(_, password)| password.is_some());
+        if has_password && self.auth().password {
+            return Ok(true);
+        }
+        if linked {
+            let all = users.identities(&user.id).map_err(|e| failed(&e))?;
+            let providers = self.auth().providers.all();
+            let offered =
+                |one: &app_data::Linked| providers.iter().any(|known| known.issuer == one.provider);
+            return Ok(all.iter().any(offered));
+        }
+        let passkeys = users.passkeys(&user.id).map_err(|e| failed(&e))?;
+        Ok(self.auth().passkeys && !passkeys.is_empty())
     }
 
     /// A part of the account page. Empty if the app has no other providers.
@@ -240,11 +273,15 @@ impl Server {
         };
         let linked = self.linked_list(users, user, current);
         let linked = linked.map_err(|e| failed(&e))?;
+        let is_recent = users.is_newer(current, now() - RECENT);
+        let is_recent = is_recent.map_err(|e| failed(&e))?;
+        let passkeys = self.passkey_list(users, user, is_recent);
+        let passkeys = passkeys.map_err(|e| failed(&e))?;
         let tokens = self.token_list(users, user).map_err(|e| failed(&e))?;
         let body = format!(
             "{note}<p>You are signed in as <strong>{}</strong>.</p>
 {}
-{password}{linked}<h2>Where you are signed in</h2>
+{password}{passkeys}{linked}<h2>Where you are signed in</h2>
 <ul>
 {rows}</ul>
 {end_others}

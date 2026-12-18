@@ -188,11 +188,20 @@ Each ends with something that runs:
    - If the address belongs to a user already, the page says to sign in as before and add the provider on the account page. Adding needs a sign-in in the last 10 minutes. The last way in cannot be removed.
    - Choosing a new password can also remove all linked accounts, in case somebody else added one.
    - Pages of other sites cannot start adding an account or using a link: adding needs a value from the account page, and a link needs the browser to say that it comes from our page.
-   - Open sign-up needs email in production only with passwords or providers other than Google and GitHub.
+   - Open sign-up needs email in production only with passwords, passkeys, or providers other than Google and GitHub. New users of the last two start with a link by email.
    - Each client can come back from providers 30 times in 10 minutes, and 100 sign-ins can wait for providers at once.
    - The example app has `google: true` and `github: true`.
    - Scripts in the app's pages could start a sign-in with Google or GitHub on their own, which asks the person to choose an account. Generic providers are not asked to do that, since not all support it.
-6. **Passkeys.**
+6. **Passkeys.** *Built 2026-12-18. Tested on macOS, also in Chrome with its virtual authenticator. Not tried with Safari, Firefox, phones or security keys.*
+   - `signIn: { passkeys: true }`. Users add them on the account page, after a sign-in in the last 10 minutes, and then use "Sign in with a passkey" without typing an address.
+   - Our own code checks them, with `aws-lc-rs`, instead of `webauthn-rs`. That library would add about 150 crates and a second set of crypto code, mostly for attestation, which we do not ask for.
+   - Keys can be ES256, Ed25519 or RSA of at least 2048 bits. The device must check who uses it, such as with a fingerprint or a PIN.
+   - Each challenge works once, for 5 minutes, and stays in memory. A restart ends those that wait.
+   - The browser must name the app's own address as the page. Passkeys belong to the host of `PUBLIC_URL`, which needs HTTPS, or to `localhost` while trying an app.
+   - A count that does not go up means a copied passkey, and is refused, unless the device always says 0, as most do.
+   - Each user can have 20. The last way in cannot be removed. Choosing a new password can also remove all passkeys.
+   - The sign-in page needs a script for this, served by the server itself. Without it, the button stays hidden.
+   - The example app has `passkeys: true`.
 
 If v1 takes too long, step 6 goes first, then step 5. Nothing depends on them.
 

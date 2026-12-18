@@ -56,6 +56,9 @@ pub struct SignIn {
     /// Whether users can make API tokens.
     #[serde(default)]
     pub tokens: bool,
+    /// Which users add on their account page.
+    #[serde(default)]
+    pub passkeys: bool,
     #[serde(default)]
     pub google: bool,
     #[serde(default)]
@@ -560,7 +563,7 @@ impl Problems {
                     return None;
                 };
                 let names = rules.provider_names();
-                if !rules.password && names.is_empty() {
+                if !rules.password && !rules.passkeys && names.is_empty() {
                     self.add(
                         file,
                         "signIn: nobody could sign in. Add password: true, or a provider such as google: true",
@@ -1480,7 +1483,7 @@ mod tests {
                 "\"signIn\" must be {",
             ),
             (
-                json!({ "signUp": "open", "passkeys": true }),
+                json!({ "signUp": "open", "magicLinks": true }),
                 "\"signIn\" must be {",
             ),
             (json!({ "signUp": "open" }), "signIn: nobody could sign in"),

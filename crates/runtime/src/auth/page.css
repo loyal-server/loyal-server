@@ -10,6 +10,7 @@
   --radius: .375rem;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--background); color: var(--text); font: 1rem/1.5 var(--font); }
 main { max-width: 24rem; margin: 12vh auto 4rem; padding: 0 1rem; }
 h1 { margin: 0 0 1rem; font-size: 1.5rem; line-height: 1.2; }

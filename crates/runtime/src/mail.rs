@@ -50,7 +50,7 @@ impl Mail {
     pub fn check(&self, app: &App) -> Result<Option<String>> {
         // Google and GitHub vouch for the addresses of most people who sign up.
         let is_open = (app.sign_in.as_ref()).is_some_and(|rules| {
-            let needs_proof = rules.password || !rules.providers.is_empty();
+            let needs_proof = rules.password || rules.passkeys || !rules.providers.is_empty();
             rules.sign_up == SignUp::Open && needs_proof
         });
         if !is_open || self.post.is_some() {

@@ -17,6 +17,7 @@ enum Key<'a> {
     LinksOfClient(u64),
     LinksOfAccount(&'a str),
     Providers(u64),
+    Passkeys(u64),
 }
 
 #[derive(Debug, PartialEq)]
@@ -73,6 +74,17 @@ impl Tries {
             self.0.count(Key::LinksOfClient(client), 10, HOUR)?;
         }
         self.0.count(Key::LinksOfAccount(email), 3, HOUR).map(drop)
+    }
+
+    /// Of everything for passkeys. Or says how long to wait.
+    pub fn passkey(&self, client: Option<IpAddr>) -> Result<(), Duration> {
+        match client.map(network) {
+            Some(client) => self
+                .0
+                .count(Key::Passkeys(client), 60, 10 * MINUTE)
+                .map(drop),
+            None => Ok(()),
+        }
     }
 
     /// Of those who come back from other providers, each of which costs requests to

@@ -3366,3 +3366,285 @@ fn people_sign_in_with_other_providers() {
     );
     assert!(who(&cookie_of(&answer, "__Host-session")).contains("kim@a.example"));
 }
+
+/// Plays the part of a device with passkeys.
+struct Authenticator {
+    key: aws_lc_rs::signature::EcdsaKeyPair,
+    id: Vec<u8>,
+}
+
+fn base64url(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::prelude::BASE64_URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn sha256(bytes: &[u8]) -> Vec<u8> {
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
+        .as_ref()
+        .to_vec()
+}
+
+/// CBOR for a byte string or text of fewer than 256 bytes.
+fn cbor(kind: u8, bytes: &[u8]) -> Vec<u8> {
+    let head = match bytes.len() {
+        length @ 0..=23 => vec![kind << 5 | length as u8],
+        length => vec![kind << 5 | 24, length as u8],
+    };
+    [head, bytes.to_vec()].concat()
+}
+
+impl Authenticator {
+    fn new(id: u8) -> Self {
+        let signing = &aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1_SIGNING;
+        Self {
+            key: aws_lc_rs::signature::EcdsaKeyPair::generate(signing).unwrap(),
+            id: vec![id; 16],
+        }
+    }
+
+    fn auth_data(rp: &str, count: u32, attested: &[u8]) -> Vec<u8> {
+        let flags = if attested.is_empty() { 0x05 } else { 0x45 };
+        [
+            sha256(rp.as_bytes()),
+            vec![flags],
+            count.to_be_bytes().to_vec(),
+            attested.to_vec(),
+        ]
+        .concat()
+    }
+
+    fn client_data(kind: &str, challenge: &str, origin: &str) -> Vec<u8> {
+        let data = serde_json::json!({ "type": kind, "challenge": challenge, "origin": origin });
+        data.to_string().into_bytes()
+    }
+
+    /// What `navigator.credentials.create` gives, as our script sends it.
+    fn create(&self, challenge: &str, origin: &str) -> String {
+        use aws_lc_rs::signature::KeyPair;
+        let point = self.key.public_key().as_ref().to_vec();
+        // {1: 2, 3: -7, -1: 1, -2: x, -3: y}
+        let cose = [
+            vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21],
+            cbor(2, &point[1..33]),
+            vec![0x22],
+            cbor(2, &point[33..]),
+        ]
+        .concat();
+        let attested = [vec![0; 16], vec![0, 16], self.id.clone(), cose].concat();
+        let auth = Self::auth_data("a.example", 0, &attested);
+        let attestation = [
+            vec![0xa3],
+            cbor(3, b"fmt"),
+            cbor(3, b"none"),
+            cbor(3, b"attStmt"),
+            vec![0xa0],
+            cbor(3, b"authData"),
+            [vec![0x59], (auth.len() as u16).to_be_bytes().to_vec(), auth].concat(),
+        ]
+        .concat();
+        let data = Self::client_data("webauthn.create", challenge, origin);
+        serde_json::json!({
+            "clientDataJson": base64url(&data),
+            "attestationObject": base64url(&attestation),
+        })
+        .to_string()
+    }
+
+    /// What `navigator.credentials.get` gives.
+    fn get(&self, challenge: &str, origin: &str, user: &str, count: u32) -> String {
+        let data = Self::client_data("webauthn.get", challenge, origin);
+        let auth = Self::auth_data("a.example", count, &[]);
+        let message = [auth.clone(), sha256(&data)].concat();
+        let random = aws_lc_rs::rand::SystemRandom::new();
+        let signature = self.key.sign(&random, &message).unwrap();
+        serde_json::json!({
+            "id": base64url(&self.id),
+            "clientDataJson": base64url(&data),
+            "authenticatorData": base64url(&auth),
+            "signature": base64url(signature.as_ref()),
+            "userHandle": base64url(user.as_bytes()),
+            "next": "/orders",
+        })
+        .to_string()
+    }
+}
+
+#[test]
+fn people_sign_in_with_passkeys() {
+    let files = module(
+        "export default { config: { name: 'test', version: '1', roles: ['customer'], signIn: { signUp: 'invited', password: true, passkeys: true } }, endpoints: [] };",
+    );
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let values = [
+        ("DATA_DIR", data.to_str().unwrap()),
+        ("PUBLIC_URL", "https://a.example"),
+    ];
+    let server = Server::start_with(&files, &[], &values);
+    let (is_ok, link) = users(&files, data, &["invite", "sam@a.example"]);
+    assert!(is_ok, "{link}");
+    let link = link.trim().strip_prefix("https://a.example").unwrap();
+    let password = "new=kettle-lamp-orbit&again=kettle-lamp-orbit";
+    let answer = raw(&server, &format!("POST {link}"), FORM, password);
+    let sam = answer
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let id = {
+        let headers = format!("host: a.example\r\ncookie: {sam}\r\n");
+        let who = raw(&server, "GET /auth/user", &headers, "").body;
+        let who: serde_json::Value = serde_json::from_str(&who).unwrap();
+        who["id"].as_str().unwrap().to_string()
+    };
+
+    const JSON: &str = "host: a.example\r\norigin: https://a.example\r\ncontent-type: application/json\r\nuser-agent: Mozilla/5.0 (Macintosh) Chrome/150.0 Safari/537.36\r\n";
+    let post = |path: &str, cookie: &str, body: &str| {
+        let headers = format!("{JSON}cookie: {cookie}\r\n");
+        raw(&server, &format!("POST {path}"), &headers, body)
+    };
+    let challenge = |purpose: &str, cookie: &str| {
+        let answer = post(
+            "/auth/passkey/options",
+            cookie,
+            &format!("{{\"for\":\"{purpose}\"}}"),
+        );
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let options: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+        options["publicKey"]["challenge"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let page = raw(&server, "GET /auth/sign-in", "host: a.example\r\n", "");
+    assert!(
+        page.body.contains("data-passkey=\"sign-in\""),
+        "{}",
+        page.body
+    );
+    let script = raw(&server, "GET /auth/passkey.js", "host: a.example\r\n", "");
+    assert!(script.status == 200 && script.body.contains("navigator.credentials.get"));
+
+    // Adding one needs a user who has just signed in.
+    let device = Authenticator::new(1);
+    let refused = post("/auth/passkey/options", "", "{\"for\":\"add\"}");
+    assert_eq!(refused.status, 401, "{}", refused.body);
+    let asked = challenge("add", &sam);
+    let wrong = post(
+        "/auth/passkey/add",
+        &sam,
+        &device.create(&asked, "https://evil.example"),
+    );
+    assert_eq!(wrong.status, 400, "{}", wrong.body);
+    // Each challenge works once.
+    let again = post(
+        "/auth/passkey/add",
+        &sam,
+        &device.create(&asked, "https://a.example"),
+    );
+    assert_eq!(again.status, 400, "{}", again.body);
+    let asked = challenge("add", &sam);
+    let added = post(
+        "/auth/passkey/add",
+        &sam,
+        &device.create(&asked, "https://a.example"),
+    );
+    assert_eq!(added.status, 200, "{}", added.body);
+    let account = raw(
+        &server,
+        "GET /auth/account",
+        &format!("host: a.example\r\ncookie: {sam}\r\n"),
+        "",
+    );
+    assert!(
+        account.body.contains("Chrome on Mac<br><small>Added"),
+        "{}",
+        account.body
+    );
+    let asked = challenge("add", &sam);
+    let twice = post(
+        "/auth/passkey/add",
+        &sam,
+        &device.create(&asked, "https://a.example"),
+    );
+    assert_eq!(twice.status, 409, "{}", twice.body);
+
+    // Signing in.
+    let asked = challenge("sign-in", "");
+    let answer = post(
+        "/auth/passkey/sign-in",
+        "",
+        &device.get(&asked, "https://a.example", &id, 0),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.body, "{\"next\":\"/orders\"}");
+    let session = answer
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let who = raw(
+        &server,
+        "GET /auth/user",
+        &format!("host: a.example\r\ncookie: {session}\r\n"),
+        "",
+    );
+    assert!(who.body.contains("sam@a.example"), "{}", who.body);
+    let replayed = post(
+        "/auth/passkey/sign-in",
+        "",
+        &device.get(&asked, "https://a.example", &id, 0),
+    );
+    assert_eq!(replayed.status, 400, "{}", replayed.body);
+    for (answer, status) in [
+        (
+            device.get(&challenge("sign-in", ""), "https://evil.example", &id, 0),
+            401,
+        ),
+        (
+            device.get(&challenge("sign-in", ""), "https://a.example", "other", 0),
+            401,
+        ),
+        (
+            Authenticator::new(2).get(&challenge("sign-in", ""), "https://a.example", &id, 0),
+            401,
+        ),
+        (device.get("made-up", "https://a.example", &id, 0), 400),
+    ] {
+        let refused = post("/auth/passkey/sign-in", "", &answer);
+        assert_eq!(refused.status, status, "{}", refused.body);
+    }
+    // A challenge for adding does not sign in.
+    let asked = challenge("add", &sam);
+    let refused = post(
+        "/auth/passkey/sign-in",
+        "",
+        &device.get(&asked, "https://a.example", &id, 0),
+    );
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    // Other sites cannot use them for their visitors.
+    let headers =
+        "host: a.example\r\norigin: https://evil.example\r\ncontent-type: application/json\r\n";
+    let foreign = raw(
+        &server,
+        "POST /auth/passkey/options",
+        headers,
+        "{\"for\":\"sign-in\"}",
+    );
+    assert_eq!(foreign.status, 403, "{}", foreign.body);
+
+    // A disabled user's passkey does not work, and a removed one neither.
+    let (is_ok, said) = users(&files, data, &["disable", "sam@a.example"]);
+    assert!(is_ok, "{said}");
+    let asked = challenge("sign-in", "");
+    let refused = post(
+        "/auth/passkey/sign-in",
+        "",
+        &device.get(&asked, "https://a.example", &id, 0),
+    );
+    assert_eq!(refused.status, 401, "{}", refused.body);
+}

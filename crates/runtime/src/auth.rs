@@ -2,10 +2,12 @@
 
 mod account;
 mod pages;
+mod passkeys;
 mod password;
 mod providers;
 mod tokens;
 mod tries;
+mod webauthn;
 mod with;
 
 use std::net::IpAddr;
@@ -57,6 +59,8 @@ const ACCOUNT: &str = "/auth/account";
 const NEW_TOKEN: &str = "/auth/account/token";
 const SIGN_OUT: &str = "/auth/sign-out";
 const USER: &str = "/auth/user";
+/// Where everything for passkeys begins.
+const PASSKEY: &str = "/auth/passkey";
 
 const HOUR: i64 = 60 * 60;
 const DAY: i64 = 24 * HOUR;
@@ -96,6 +100,8 @@ pub struct Auth {
     /// Whether users can make API tokens.
     tokens: bool,
     providers: Providers,
+    passkeys: bool,
+    challenges: passkeys::Challenges,
     /// CSS of the app, for our pages.
     style: String,
     mail: Mail,
@@ -131,6 +137,8 @@ impl Auth {
             password: app.sign_in.as_ref().is_some_and(|rules| rules.password),
             tokens: app.sign_in.as_ref().is_some_and(|rules| rules.tokens),
             providers: Providers::start(app, more, need, Outside::network())?,
+            passkeys: app.sign_in.as_ref().is_some_and(|rules| rules.passkeys),
+            challenges: passkeys::Challenges::default(),
             // This means the same in CSS, and cannot end the part of the page.
             style: style.replace("</", "<\\/"),
             mail,
@@ -396,6 +404,7 @@ impl Server {
             EMAIL => self.email(users, request, body, client).await,
             ACCOUNT => self.account(users, request, body, client).await,
             NEW_TOKEN => self.token_page(users, request, body, client).await,
+            path if path.starts_with(PASSKEY) => self.passkey(users, request, body, client).await,
             path => match (path.strip_prefix(LINK), path.strip_prefix(WITH)) {
                 (Some(secret), _) => self.link(users, request, body, secret).await,
                 (_, Some(rest)) => self.with(users, request, rest, client).await,
