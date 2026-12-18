@@ -20,8 +20,8 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use runtime::{
     ADMIN_ADDRESS, ADMIN_URL, Address, AdminAbout, AdminPlace, App, DATA_DIR, Dashboard, Declared,
     ENVIRONMENT_NAME, Endpoints, KeepTelemetry, LOG_FORMAT, LOG_LEVEL, LogStyle, MAIL_FROM, Mail,
-    Need, Options, Outside, PUBLIC_URL, Passkeys, Proxies, Result, SMTP_URL, SNAPSHOTS, Server,
-    Smtp, TELEMETRY_DAYS, TELEMETRY_MB, TRUSTED_PROXIES,
+    Need, Options, Outside, PUBLIC_URL, Passkeys, Proxies, Result, RunningApp, SMTP_URL, SNAPSHOTS,
+    Server, Smtp, TELEMETRY_DAYS, TELEMETRY_MB, TRUSTED_PROXIES,
 };
 
 /// Lets the CLI read our version and system from the file.
@@ -602,7 +602,14 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         ),
         Address::Public(url) => (format!("  {url} at"), String::new()),
     };
-    let server = Server::new(endpoints.into(), bundle.into(), public.into(), proxies);
+    let declared = Declared::of(endpoints.app());
+    let roles = endpoints.app().roles.clone();
+    let server = Server::new(
+        endpoints.into(),
+        bundle.into(),
+        public.clone().into(),
+        proxies,
+    );
     let listener = runtime::listen(socket)?;
     if let Some(data) = &data {
         runtime::snapshot_daily(data.clone());
@@ -614,6 +621,12 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         let first = passkeys.first_code()?;
         let dashboard =
             Dashboard::new(about, admin.url.clone(), Box::new(passkeys)).with_data(data.clone());
+        dashboard.set_running(RunningApp {
+            declared,
+            roles,
+            address: public,
+            port: address.port(),
+        });
         let listener = runtime::listen(socket)?;
         let address = listener.local_addr().map_err(|error| error.to_string())?;
         text += &admin_lines(address, admin.url.as_ref(), first.as_deref());

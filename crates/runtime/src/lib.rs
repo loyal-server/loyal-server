@@ -43,8 +43,8 @@ use tokio::net::{TcpListener, TcpSocket};
 pub use address::{Address, PUBLIC_URL};
 pub use admin::{
     ADMIN_ADDRESS, ADMIN_URL, About as AdminAbout, Asked as AdminAsked, Boxed, Dashboard,
-    ENVIRONMENT_NAME, Gate, Passkeys, Place as AdminPlace, new_code as admin_code,
-    serve as serve_admin,
+    ENVIRONMENT_NAME, Gate, Passkeys, Place as AdminPlace, Running as RunningApp,
+    new_code as admin_code, serve as serve_admin,
 };
 pub use app::{App, Client, Endpoint, credentials};
 pub use auth::{

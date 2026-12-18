@@ -266,3 +266,27 @@ select {
 .hint { color: var(--quiet); font-size: 0.9rem; }
 
 tbody td:first-child { white-space: nowrap; }
+
+.block { display: block; }
+
+td.actions { white-space: nowrap; }
+td.actions button + button { margin-left: 0.3rem; }
+
+.said:empty { display: none; }
+.said { padding: 0.4rem 0.6rem; border-left: 3px solid var(--accent); background: var(--panel); }
+.said.problem { border-color: var(--danger); }
+
+.copy-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+input.copy { font-family: ui-monospace, monospace; font-size: 0.85rem; }
+
+textarea {
+  font: 0.85rem ui-monospace, monospace;
+  color: inherit;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--quiet);
+  border-radius: 0.3rem;
+  background: var(--back);
+  max-width: 100%;
+}
+
+code { font-family: ui-monospace, monospace; font-size: 0.85rem; overflow-wrap: anywhere; }

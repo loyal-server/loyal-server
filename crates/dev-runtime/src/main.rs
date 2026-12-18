@@ -22,8 +22,8 @@ use app_bundle::Bundle;
 use app_data::Folder;
 use fresh::Fresh;
 use runtime::{
-    Address, AdminAbout, Dashboard, Endpoints, KeepTelemetry, Letter, LogLevel, LogStyle, Mail,
-    Need, Options, Outside, Proxies, Result, Server,
+    Address, AdminAbout, Dashboard, Declared, Endpoints, KeepTelemetry, Letter, LogLevel, LogStyle,
+    Mail, Need, Options, Outside, Proxies, Result, RunningApp, Server,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -148,6 +148,12 @@ async fn run(port: &str, admin: &str, data: Arc<Folder>) -> Result<()> {
                             }
                         }
                         let app = endpoints.app().clone();
+                        dashboard.set_running(RunningApp {
+                            declared: Declared::of(&app),
+                            roles: app.roles.clone(),
+                            address: Address::Local,
+                            port: address.port(),
+                        });
                         dashboard.set_about(AdminAbout {
                             app: app.name.clone(),
                             version: app.version.clone(),

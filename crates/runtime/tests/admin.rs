@@ -12,6 +12,12 @@ use tempfile::{NamedTempFile, TempDir};
 
 const RUNTIME: &str = env!("CARGO_BIN_EXE_script-server-runtime");
 const APP: &str = "export default { config: { name: 'shop', version: '2' }, endpoints: [] };";
+/// With users, settings and a feature.
+const SHOP: &str =
+    "export default { config: { name: 'shop', version: '2', roles: ['customer', 'staff'],
+    signIn: { signUp: 'invited', password: true },
+    settings: { many: { type: 'number', minimum: 0, default: 3, description: 'How many' } },
+    features: { gate: 'Opens the gate' } }, endpoints: [] };";
 
 struct Server {
     child: Child,
@@ -60,8 +66,12 @@ impl Answer {
 
 impl Server {
     fn start(data: &Path, environment: &[(&str, &str)]) -> Self {
+        Self::start_app(data, environment, APP)
+    }
+
+    fn start_app(data: &Path, environment: &[(&str, &str)], app: &str) -> Self {
         let mut bundle = NamedTempFile::new().unwrap();
-        let files = Files::from([(SERVER.to_string(), APP.into())]);
+        let files = Files::from([(SERVER.to_string(), app.into())]);
         bundle.write_all(&pack(&files).unwrap()).unwrap();
         let mut child = Command::new(RUNTIME)
             .args(["serve", "--port", "0"])
@@ -453,8 +463,9 @@ fn the_first_admin_comes_with_the_code_from_the_start() {
         (Some("rob"), Some("owner"))
     );
     let id = admin["id"].as_str().unwrap().to_string();
-    // Signed in, the rest of the API is there, though nothing yet.
-    assert_eq!(server.get("/api/users", &rob).status, 404);
+    // Signed in, the rest of the API is there.
+    assert_eq!(server.get("/api/users", &rob).status, 200);
+    assert_eq!(server.get("/api/nothing", &rob).status, 404);
 
     // The code works once, and the first code no more once there is an admin.
     let again = server.post("/api/sign-in/code", "", &json!({ "code": code }));
@@ -747,4 +758,254 @@ fn admins_read_what_happened() {
     assert_eq!(audit["entries"][0]["subjectShown"], "admin sam");
     let all = server.get("/api/audit?since=1h&limit=2", &sam).json();
     assert_eq!(all["entries"].as_array().unwrap().len(), 2);
+}
+
+/// Signs in rob (owner), ann (admin) and sam (viewer).
+fn three_admins(data: &Path, server: &Server) -> [String; 3] {
+    let rob = server.join(&Authenticator::new(1), server.code.as_ref().unwrap(), "rob");
+    let mut joined = Vec::new();
+    for (id, name, role) in [(2, "ann", "admin"), (3, "sam", "viewer")] {
+        let (is_ok, said) = admin(data, &["invite", name, "--role", role]);
+        assert!(is_ok, "{said}");
+        joined.push(server.join(&Authenticator::new(id), said.lines().next().unwrap(), ""));
+    }
+    let [ann, sam] = <[String; 2]>::try_from(joined).unwrap();
+    [rob, ann, sam]
+}
+
+#[test]
+fn admins_change_users_settings_and_admins() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let server = Server::start_app(data, &[("ENVIRONMENT_NAME", "staging")], SHOP);
+    let [rob, ann, sam] = three_admins(data, &server);
+    let error = |answer: Answer| (answer.status, answer.json()["error"]["code"].clone());
+
+    // Viewers look; admins also change; owners also manage admins.
+    assert_eq!(server.get("/api/users", "").status, 401);
+    assert_eq!(server.get("/api/users", &sam).status, 200);
+    assert_eq!(server.get("/api/settings", &sam).status, 200);
+    assert_eq!(server.get("/api/admins", &ann).status, 403);
+    assert_eq!(server.get("/api/admins", &rob).status, 200);
+    let invite = json!({ "email": "Kim@A.example", "role": "staff" });
+    assert_eq!(server.post("/api/users/invite", &sam, &invite).status, 403);
+    let kim = json!({ "name": "kim" });
+    assert_eq!(server.post("/api/admins/invite", &ann, &kim).status, 403);
+    assert_eq!(server.post("/api/nothing", &ann, &json!({})).status, 404);
+    // Not what the page sends.
+    let odd = json!({ "email": "kim@a.example", "extra": 1 });
+    assert_eq!(error(server.post("/api/users/invite", &ann, &odd)).0, 400);
+
+    // Users.
+    let invited = server.post("/api/users/invite", &ann, &invite);
+    assert_eq!(invited.status, 200, "{}", invited.body);
+    let link = invited.json()["link"].as_str().unwrap().to_string();
+    let port = server.app.rsplit(':').next().unwrap();
+    let start = format!("http://localhost:{port}/auth/link/");
+    assert!(link.starts_with(&start), "{link}");
+    let users = server.get("/api/users", &sam).json();
+    assert_eq!(users["roles"], json!(["customer", "staff"]));
+    let kim_user = &users["users"][0];
+    assert_eq!(
+        (&kim_user["email"], &kim_user["role"], &kim_user["state"]),
+        (&json!("kim@a.example"), &json!("staff"), &json!("invited"))
+    );
+    let role = json!({ "email": "kim@a.example", "role": "customer" });
+    assert_eq!(server.post("/api/users/role", &ann, &role).status, 200);
+    assert_eq!(
+        server.get("/api/users", &ann).json()["users"][0]["role"],
+        "customer"
+    );
+    let wrong = json!({ "email": "kim@a.example", "role": "chef" });
+    assert_eq!(
+        error(server.post("/api/users/role", &ann, &wrong)),
+        (400, json!("refused"))
+    );
+    let nobody = json!({ "email": "nobody@a.example", "role": "staff" });
+    assert_eq!(server.post("/api/users/role", &ann, &nobody).status, 404);
+    let again = server.post(
+        "/api/users/invite",
+        &ann,
+        &json!({ "email": "not an address" }),
+    );
+    assert_eq!(again.status, 400);
+    let delete = json!({ "email": "kim@a.example" });
+    assert_eq!(server.post("/api/users/delete", &ann, &delete).status, 200);
+    assert_eq!(server.get("/api/users", &ann).json()["users"], json!([]));
+    assert_eq!(server.post("/api/users/delete", &ann, &delete).status, 404);
+
+    // Settings and features.
+    let described = server.get("/api/settings", &sam).json();
+    let many = &described["settings"][0];
+    assert_eq!(
+        (&many["name"], &many["value"], &many["isDefault"]),
+        (&json!("many"), &json!(3), &json!(true)),
+        "{described}"
+    );
+    assert_eq!(described["features"][0]["name"], "gate");
+    let set = |name: &str, value: Value| {
+        let body = json!({ "name": name, "value": value });
+        server.post("/api/settings/set", &ann, &body)
+    };
+    assert_eq!(set("many", json!(7)).status, 200);
+    assert_eq!(error(set("many", json!(-1))), (400, json!("refused")));
+    assert_eq!(error(set("much", json!(1))), (400, json!("refused")));
+    assert_eq!(set("gate", json!("staff")).status, 200);
+    assert_eq!(error(set("gate", json!("chef"))), (400, json!("refused")));
+    let described = server.get("/api/settings", &sam).json();
+    assert_eq!(described["settings"][0]["value"], 7, "{described}");
+    let exported = server.get("/api/settings/export", &sam).json();
+    let values = exported["values"].clone();
+    assert_eq!(values["many"], 7, "{exported}");
+    let reset = |name: &str| server.post("/api/settings/reset", &ann, &json!({ "name": name }));
+    assert_eq!(reset("many").status, 200);
+    assert_eq!(reset("gate").status, 200);
+    assert_eq!(
+        server.get("/api/settings", &sam).json()["settings"][0]["isDefault"],
+        true
+    );
+
+    // Importing shows what changes first.
+    let import = |values: &Value, apply: bool| {
+        let body = json!({ "values": values, "apply": apply });
+        server.post("/api/settings/import", &ann, &body)
+    };
+    let mut with_problem = values.clone();
+    with_problem["much"] = json!(1);
+    let review = import(&with_problem, false).json();
+    assert_eq!(review["problems"][0]["name"], "much", "{review}");
+    assert_eq!(review["changes"].as_array().unwrap().len(), 2, "{review}");
+    assert_eq!(
+        review["changes"][1],
+        json!({ "name": "many", "before": null, "after": 7 })
+    );
+    assert_eq!(error(import(&with_problem, true)), (400, json!("refused")));
+    assert_eq!(
+        server.get("/api/settings/export", &sam).json()["values"],
+        json!({})
+    );
+    let applied = import(&values, true).json();
+    assert_eq!(applied["applied"], true, "{applied}");
+    assert_eq!(
+        server.get("/api/settings/export", &sam).json()["values"],
+        values
+    );
+    assert_eq!(import(&values, false).json()["changes"], json!([]));
+
+    // Admins.
+    let admins = server.get("/api/admins", &rob).json();
+    let names: Vec<(&str, &str, bool)> = admins["admins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| {
+            let text = |key: &str| one[key].as_str().unwrap();
+            (text("name"), text("role"), one["isYou"] == true)
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("ann", "admin", false),
+            ("rob", "owner", true),
+            ("sam", "viewer", false)
+        ]
+    );
+    let made = server.post(
+        "/api/admins/invite",
+        &rob,
+        &json!({ "name": "kim", "role": "viewer" }),
+    );
+    assert_eq!(made.status, 200, "{}", made.body);
+    let code = made.json()["code"].as_str().unwrap().to_string();
+    let kim = server.join(&Authenticator::new(4), &code, "");
+    assert_eq!(server.state(&kim)["admin"]["role"], "viewer");
+    let bad = json!({ "name": "kim", "role": "king" });
+    assert_eq!(
+        error(server.post("/api/admins/role", &rob, &bad)),
+        (400, json!("refused"))
+    );
+    let named = |name: &str, role: &str| json!({ "name": name, "role": role });
+    assert_eq!(
+        server
+            .post("/api/admins/role", &rob, &named("kim", "admin"))
+            .status,
+        200
+    );
+    assert_eq!(server.state(&kim)["admin"]["role"], "admin");
+    let last = server.post("/api/admins/role", &rob, &named("rob", "admin"));
+    assert_eq!(error(last), (400, json!("refused")));
+    assert_eq!(
+        server
+            .post("/api/admins/sign-out", &rob, &json!({ "name": "kim" }))
+            .status,
+        200
+    );
+    assert_eq!(server.state(&kim)["admin"], Value::Null);
+    assert_eq!(
+        server
+            .post("/api/admins/remove", &rob, &json!({ "name": "kim" }))
+            .status,
+        200
+    );
+    assert_eq!(
+        server
+            .post("/api/admins/remove", &rob, &json!({ "name": "kim" }))
+            .status,
+        404
+    );
+
+    let all = audit_of(data);
+    for expected in [
+        "admin ann  users.invite  email ",
+        "admin ann  users.role  email ",
+        "admin ann  users.delete  email ",
+        "admin ann  settings.set  many  (7)\n",
+        "admin ann  settings.set  many  (-1)  FAILED\n",
+        "admin ann  settings.reset  many\n",
+        "admin ann  settings.import  2 values  (gate, many)\n",
+        "admin rob  admin.invite  admin kim  (viewer)\n",
+        "admin rob  admin.role  admin rob  (admin)  FAILED\n",
+        "admin rob  admin.remove  admin kim\n",
+    ] {
+        assert!(all.contains(expected), "{expected:?} in {all}");
+    }
+}
+
+#[test]
+fn production_asks_before_changing() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    // Without a name, an environment is production.
+    let server = Server::start_app(data, &[], SHOP);
+    let rob = server.join(&Authenticator::new(1), server.code.as_ref().unwrap(), "rob");
+    assert_eq!(server.state(&rob)["production"], true);
+    let set = |body: Value| server.post("/api/settings/set", &rob, &body);
+    let unconfirmed = set(json!({ "name": "many", "value": 7 }));
+    assert_eq!(
+        (
+            unconfirmed.status,
+            unconfirmed.json()["error"]["code"].as_str()
+        ),
+        (428, Some("confirm"))
+    );
+    assert_eq!(
+        set(json!({ "name": "many", "value": 7, "confirm": false })).status,
+        428
+    );
+    assert_eq!(
+        server.get("/api/settings/export", &rob).json()["values"],
+        json!({})
+    );
+    assert_eq!(
+        set(json!({ "name": "many", "value": 7, "confirm": true })).status,
+        200
+    );
+    assert_eq!(
+        server.get("/api/settings/export", &rob).json()["values"],
+        json!({ "many": 7 })
+    );
+    // Looking needs no confirmation.
+    assert_eq!(server.get("/api/users", &rob).status, 200);
+    assert!(!audit_of(data).contains("FAILED"));
 }

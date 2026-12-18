@@ -1,28 +1,39 @@
 // The admin dashboard of one server instance. It shows the environment's name on
 // every screen, so that staging is hard to mistake for production.
 import { type Admin, ApiError, get, post, type State } from "./api.ts";
+import { admins } from "./admins.ts";
 import { audit } from "./audit.ts";
+import { may, setState } from "./change.ts";
 import { type Child, fill, h } from "./dom.ts";
 import { logs } from "./logs.ts";
 import { metrics } from "./metrics.ts";
 import { overview } from "./overview.ts";
 import { hasPasskeys, join, problem, signIn } from "./passkeys.ts";
 import { link } from "./router.ts";
+import { settings } from "./settings.ts";
+import { users } from "./users.ts";
 
 const app = document.querySelector("#app")!;
 let state: State;
 
 /// Screens by path. Later steps add more.
-const screens: { path: string; title: string; show: () => Promise<Node[]> }[] = [
+const screens: { path: string; title: string; show: () => Promise<Node[]>; owners?: boolean }[] = [
   { path: "/", title: "Overview", show: () => overview(state) },
+  { path: "/users", title: "Users", show: users },
+  { path: "/settings", title: "Settings", show: settings },
   { path: "/logs", title: "Logs", show: logs },
   { path: "/metrics", title: "Metrics", show: metrics },
   { path: "/audit", title: "Audit trail", show: audit },
+  { path: "/admins", title: "Admins", show: admins, owners: true },
 ];
+
+/// The screens that this admin may open.
+const open = () => screens.filter((screen) => !screen.owners || may("owner"));
 
 async function start(): Promise<void> {
   try {
     state = await get<State>("/api/state");
+    setState(state);
   } catch (error) {
     fill(app, h("main", { id: "main", tabindex: -1 }, h("h1", {}, "Admin"), h("p", { role: "alert" }, problem(error))));
     return;
@@ -64,7 +75,7 @@ function nav(current: string): Node {
     h(
       "ul",
       {},
-      screens.map((screen) =>
+      open().map((screen) =>
         h(
           "li",
           {},
@@ -90,7 +101,7 @@ async function render(): Promise<void> {
     fill(main, ...signInScreen());
     return;
   }
-  const screen = screens.find((screen) => screen.path === location.pathname) ?? null;
+  const screen = open().find((screen) => screen.path === location.pathname) ?? null;
   document.title = `${screen?.title ?? "Not found"} · ${state.app} ${state.environment ?? ""} admin`;
   fill(app, header(state.admin), nav(location.pathname), main);
   if (!screen) {

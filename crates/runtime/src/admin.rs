@@ -6,6 +6,7 @@
 //! the server that apps ship in. The development runtime has a gate of its own,
 //! which lets the developer in.
 
+mod changing;
 mod reading;
 mod sign_in;
 
@@ -26,8 +27,10 @@ use url::Url;
 use axum::extract::Request;
 
 use crate::Result;
+use crate::address::Address;
 use crate::connection::{self, Limits};
 use crate::http::{error, json_response, not_found, wrong_method};
+use crate::settings::Declared;
 
 pub use sign_in::{Passkeys, new_code};
 
@@ -67,6 +70,17 @@ impl About {
             .as_deref()
             .is_none_or(|name| name == "production")
     }
+}
+
+/// What changes need of the running app.
+#[derive(Clone)]
+pub struct Running {
+    pub declared: Declared,
+    pub roles: Vec<String>,
+    /// For links to sign in.
+    pub address: Address,
+    /// Of the app, for links without `PUBLIC_URL`.
+    pub port: u16,
 }
 
 /// Where the dashboard listens, and its public address, if it has one.
@@ -222,6 +236,8 @@ pub struct Dashboard {
     gate: Box<dyn Gate>,
     /// Where the server records what happened.
     data: Option<Arc<Folder>>,
+    /// Changes with each version of the app in development.
+    running: Mutex<Option<Arc<Running>>>,
     /// In milliseconds since 1970.
     started: i64,
 }
@@ -233,6 +249,7 @@ impl Dashboard {
             url,
             gate,
             data: None,
+            running: Mutex::default(),
             started: crate::report::now(),
         }
     }
@@ -241,6 +258,14 @@ impl Dashboard {
     pub fn with_data(mut self, data: Arc<Folder>) -> Self {
         self.data = Some(data);
         self
+    }
+
+    pub fn set_running(&self, running: Running) {
+        *self.running.lock().expect("nothing panics with it") = Some(running.into());
+    }
+
+    fn running(&self) -> Option<Arc<Running>> {
+        self.running.lock().expect("nothing panics with it").clone()
     }
 
     pub fn about(&self) -> About {
@@ -391,6 +416,12 @@ impl Dashboard {
                     "gate": self.gate.state(),
                 });
                 Ok(json_response(StatusCode::OK, state.to_string()))
+            }
+            path if changing::PREFIXES
+                .iter()
+                .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/"))) =>
+            {
+                changing::answer(self, asked).await
             }
             path if reading::PATHS.contains(&path) => {
                 self.admin(&asked, Role::Viewer)?;

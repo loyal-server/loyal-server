@@ -798,9 +798,16 @@ impl Users {
 
     /// This and the next ones return whether there is such a user. Each applies to
     /// the next request.
+    /// Also changes the role a pending invitation gives.
     pub fn set_role(&self, email: &str, role: &str) -> Result<bool> {
-        let sql = "UPDATE users SET role = ? WHERE email = ?";
-        self.write(|write| Ok(write.execute(sql, [role, &normalize(email)])? > 0))
+        self.write(|write| {
+            let email = normalize(email);
+            let sql = "UPDATE users SET role = ? WHERE email = ?";
+            let users = write.execute(sql, [role, &email])?;
+            let sql = "UPDATE links SET role = ? WHERE email = ? AND is_invitation";
+            let links = write.execute(sql, [role, &email])?;
+            Ok(users + links > 0)
+        })
     }
 
     /// Also ends links, which would let the person in again.
@@ -893,6 +900,8 @@ mod tests {
         assert!(users.find_link(&[1; 32], NOW + 1).unwrap().is_none());
         let invited = &users.list(NOW).unwrap()[0];
         assert!(matches!(&invited.state, State::Invited(ends) if ends == "2027-01-15 08:00 UTC"));
+        assert!(users.set_role(&invited.email, "manager").unwrap());
+        assert_eq!(users.list(NOW).unwrap()[0].role, "manager");
         // Another one takes its place.
         link(2, Some("staff"), NOW + 1);
         assert!(!use_link(1, "x", 1));

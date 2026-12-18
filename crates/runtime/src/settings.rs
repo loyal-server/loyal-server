@@ -69,6 +69,16 @@ impl Gate {
         }
     }
 
+    /// As somebody would type it.
+    fn typed(&self) -> String {
+        match self {
+            Self::Off => "off".into(),
+            Self::On => "on".into(),
+            Self::Role(role) => role.clone(),
+            Self::Share(share) => format!("{share}%"),
+        }
+    }
+
     /// Visitors have no role, and nothing by which to know them again.
     fn is_on(&self, feature: &str, user: Option<&User>) -> bool {
         match self {
@@ -170,6 +180,10 @@ impl Declared {
             features: app.features.clone(),
             roles: app.roles.clone(),
         }
+    }
+
+    pub fn is_feature(&self, name: &str) -> bool {
+        self.features.contains_key(name)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -295,6 +309,69 @@ impl Declared {
             text += &format!("\n{problem}\n");
         }
         text
+    }
+
+    /// For the dashboard: each setting with its schema and value, each feature
+    /// with its state, and what is stored but not used.
+    pub fn describe(&self, stored: &[Stored]) -> Value {
+        let find = |name: &str| {
+            let stored = stored.iter().find(|one| one.name == name)?;
+            self.check(name, &stored.value).ok()
+        };
+        let json = |text: &str| serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+        let settings = self
+            .settings
+            .iter()
+            .flat_map(Schema::fields)
+            .map(|(name, schema)| {
+                let default = schema.default().unwrap_or("null");
+                let value = find(name);
+                serde_json::json!({
+                    "name": name,
+                    "value": json(value.as_deref().unwrap_or(default)),
+                    "default": json(default),
+                    "isDefault": value.as_deref().is_none_or(|value| value == default),
+                    "description": schema.description(),
+                    "schema": schema,
+                })
+            });
+        let features = self.features.iter().map(|(name, description)| {
+            let gate = find(name).and_then(|value| Gate::read(&value, &self.roles));
+            let gate = gate.unwrap_or(Gate::Off);
+            serde_json::json!({
+                "name": name,
+                "description": description,
+                "state": gate.to_string(),
+                "typed": gate.typed(),
+            })
+        });
+        serde_json::json!({
+            "settings": settings.collect::<Vec<_>>(),
+            "features": features.collect::<Vec<_>>(),
+            "roles": self.roles,
+            "ignored": self.current(stored).ignored,
+        })
+    }
+
+    /// What is stored and valid, as JSON values, to carry to another environment.
+    pub fn export(&self, stored: &[Stored]) -> BTreeMap<String, Value> {
+        let valid = stored.iter().filter_map(|one| {
+            let value = self.check(&one.name, &one.value).ok()?;
+            Some((one.name.clone(), serde_json::from_str(&value).ok()?))
+        });
+        valid.collect()
+    }
+
+    /// Checks a value as [`Self::export`] gives it. Returns a clean copy.
+    pub fn check_json(&self, name: &str, value: &Value) -> Result<String> {
+        self.check(name, &value.to_string())
+    }
+
+    /// Stores a value as [`Self::export`] gives it, after checking it.
+    pub fn set_json(&self, data: &Folder, name: &str, value: &Value) -> Result<String> {
+        let checked = self.check_json(name, value)?;
+        data.system()?.set(name, Some(&checked))?;
+        Ok(format!("{name} is now {}", printable(&checked)))
     }
 
     /// What this version would not use of what is stored.
