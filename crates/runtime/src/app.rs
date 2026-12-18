@@ -18,7 +18,7 @@ use crate::{DATA_DIR, MAIL_FROM, Result, SMTP_URL, SNAPSHOTS, query};
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
 /// Paths that the server answers itself.
-const RESERVED: &[&str] = &["_app", "auth", "mcp", ".well-known"];
+const RESERVED: &[&str] = &["_app", "auth", "mcp", "oauth", ".well-known"];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct App {

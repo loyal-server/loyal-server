@@ -1,6 +1,7 @@
 //! Who is signed in, and the server's own pages below `/auth/`.
 
 mod account;
+pub(crate) mod agents;
 pub(crate) mod pages;
 mod passkeys;
 mod password;
@@ -32,7 +33,7 @@ use url::{Position, Url};
 
 use crate::address::{Address, names_its_page};
 use crate::app::{App, Audience, SignUp};
-use crate::fetch::Outside;
+use crate::fetch::{Fetcher, Outside};
 use crate::http::{
     Server, busy, error, json_response, not_found, read, wrong_method, wrong_origin,
 };
@@ -125,6 +126,9 @@ pub struct Auth {
     tries: Tries,
     /// When the log last said that somebody guesses passwords.
     warned: Mutex<Option<Instant>>,
+    /// The documents of agents that users connect.
+    clients: agents::Clients,
+    consents: agents::Consents,
 }
 
 impl Auth {
@@ -142,6 +146,7 @@ impl Auth {
         mail: Mail,
         more: &HashMap<String, String>,
         need: Need,
+        fetcher: Arc<Fetcher>,
     ) -> Result<Self> {
         let (users, audit) = match (&app.roles[..], data) {
             ([], _) => (None, None),
@@ -168,6 +173,8 @@ impl Auth {
             passwords: Passwords::new(),
             tries: Tries::new(),
             warned: Mutex::default(),
+            clients: agents::Clients::new(fetcher),
+            consents: agents::Consents::default(),
         })
     }
 }

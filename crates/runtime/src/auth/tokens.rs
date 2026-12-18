@@ -25,13 +25,13 @@ use crate::log::log_warn;
 const MOST: usize = 50;
 const LONGEST_NAME: usize = 100;
 /// Days until a token ends, and what people see.
-const TIMES: [(i64, &str); 4] = [
+pub(super) const TIMES: [(i64, &str); 4] = [
     (7, "7 days"),
     (30, "30 days"),
     (90, "90 days"),
     (365, "1 year"),
 ];
-const USUAL: i64 = 90;
+pub(super) const USUAL: i64 = 90;
 /// Seconds after signing in without being asked for the password again.
 pub(super) const RECENT: i64 = 10 * 60;
 

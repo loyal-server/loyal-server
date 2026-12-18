@@ -22,6 +22,7 @@ use tokio::sync::Semaphore;
 
 use crate::address::{Address, Foreign};
 use crate::app::{App, Endpoint};
+use crate::auth::agents::is_agent_path;
 use crate::auth::{Auth, Identity, Need, admit};
 use crate::client::Proxies;
 use crate::connection::{self, Limits};
@@ -109,12 +110,14 @@ impl Endpoints {
             if let Some(data) = data.filter(|_| !declared.is_empty() || !app.roles.is_empty()) {
                 data.claim()?;
             }
-            own_auth = Some(Auth::start(app, &style, data, mail, more, need)?);
+            let agent = format!("{}/{}", app.name, app.version);
+            let fetcher = Arc::new(Fetcher::new(app.fetch.allow.clone(), agent, outside));
+            // Documents of agents come from the same place as what endpoints fetch.
+            let auth = Auth::start(app, &style, data, mail, more, need, fetcher.clone())?;
+            own_auth = Some(auth);
             let settings = Settings::start(declared, &env.json, data)?;
             let values = settings.values().clone();
             own_settings = Some(settings);
-            let agent = format!("{}/{}", app.name, app.version);
-            let fetcher = Arc::new(Fetcher::new(app.fetch.allow.clone(), agent, outside));
             let queries = Arc::new(Queries::start(data, &app.endpoints)?);
             own_queries = Some(queries.clone());
             let answer: Answer = Arc::new(move |caller, question| {
@@ -206,8 +209,8 @@ pub struct Server {
     site: Arc<Site>,
     pub(crate) address: Arc<Address>,
     proxies: Proxies,
-    /// Part of every answer.
-    headers: Arc<HeaderMap>,
+    /// Part of every answer, unless it has its own.
+    pub(crate) headers: Arc<HeaderMap>,
 }
 
 /// Comes with a response when a call failed, and says why. It is not part of
@@ -330,9 +333,12 @@ impl Server {
             }
             Err(foreign) => refuse(&self.address, foreign),
         };
-        let headers = self.headers.iter();
-        let headers = headers.map(|(name, value)| (name.clone(), value.clone()));
-        response.headers_mut().extend(headers);
+        let headers = response.headers_mut();
+        for (name, value) in self.headers.iter() {
+            if !headers.contains_key(name) {
+                headers.insert(name, value.clone());
+            }
+        }
         response
     }
 
@@ -446,7 +452,7 @@ fn refuse(address: &Address, foreign: Foreign) -> Response<Body> {
 async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Response<Body> {
     let path = request.uri().path();
     // Changed below for endpoints.
-    let kind = match path.starts_with("/auth/") {
+    let kind = match path.starts_with("/auth/") || is_agent_path(path) {
         true => Kind::Page,
         false => Kind::File,
     };
@@ -454,6 +460,10 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
     if path.starts_with("/auth/") {
         let (request, body) = request.into_parts();
         return server.auth_page(&request, body, client).await;
+    }
+    if is_agent_path(path) {
+        let (request, body) = request.into_parts();
+        return server.agent_page(&request, body).await;
     }
     if let Some(name) = path.strip_prefix(CALL) {
         let endpoints = &server.endpoints;

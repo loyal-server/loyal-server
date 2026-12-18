@@ -10,7 +10,7 @@ use crate::{Result, text};
 
 /// Each brings the tables to the next version. What is here must never change,
 /// since databases exist that have it.
-const STEPS: [&str; 6] = [
+const STEPS: [&str; 7] = [
     "CREATE TABLE settings (
         name TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -80,6 +80,45 @@ const STEPS: [&str; 6] = [
         used INTEGER
     ) STRICT, WITHOUT ROWID;
     CREATE INDEX passkeys_of_user ON passkeys (user);",
+    // What a user lets one agent do. An agent is known by the address of its
+    // metadata document.
+    "CREATE TABLE grants (
+        id TEXT PRIMARY KEY,
+        user TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+        client TEXT NOT NULL,
+        -- What the document called it when the user agreed.
+        name TEXT NOT NULL,
+        -- With spaces in between.
+        scopes TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        changed INTEGER NOT NULL,
+        ends INTEGER NOT NULL,
+        used INTEGER,
+        UNIQUE (user, client)
+    ) STRICT;
+    CREATE TABLE agent_codes (
+        hash BLOB PRIMARY KEY,
+        grant_id TEXT NOT NULL REFERENCES grants ON DELETE CASCADE,
+        -- PKCE's, made with S256.
+        challenge TEXT NOT NULL,
+        redirect TEXT NOT NULL,
+        ends INTEGER NOT NULL,
+        is_used INTEGER NOT NULL DEFAULT 0
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX agent_codes_of_grant ON agent_codes (grant_id);
+    -- An access token and a refresh token are made together, as a pair.
+    CREATE TABLE agent_tokens (
+        hash BLOB PRIMARY KEY,
+        grant_id TEXT NOT NULL REFERENCES grants ON DELETE CASCADE,
+        pair INTEGER NOT NULL,
+        is_refresh INTEGER NOT NULL,
+        ends INTEGER NOT NULL,
+        -- For a refresh token, its only use.
+        used INTEGER,
+        -- For a refresh token that was used, the pair that it got.
+        gave INTEGER
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX agent_tokens_of_grant ON agent_tokens (grant_id, pair);",
 ];
 const VERSION: i64 = STEPS.len() as i64;
 
@@ -138,7 +177,11 @@ pub fn revoke(path: &Path) -> Result<()> {
         let tables = match version(&connection)? {
             ..2 => return Ok(()),
             2 | 3 => "DELETE FROM sessions; DELETE FROM links;",
-            _ => "DELETE FROM sessions; DELETE FROM links; DELETE FROM tokens;",
+            4..=6 => "DELETE FROM sessions; DELETE FROM links; DELETE FROM tokens;",
+            _ => {
+                "DELETE FROM sessions; DELETE FROM links; DELETE FROM tokens;
+                 DELETE FROM agent_tokens; DELETE FROM agent_codes; DELETE FROM grants;"
+            }
         };
         // Another file could be left behind, and then be used for the next copy.
         connection.query_row("PRAGMA journal_mode = MEMORY", [], |_| Ok(()))?;
@@ -213,7 +256,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{Entering, Entry, Folder, NewSession, NewToken};
+    use crate::{
+        Entering, Entry, Exchanged, Folder, NewCode, NewGrant, NewPair, NewSession, NewToken,
+    };
 
     #[test]
     fn an_older_database_is_updated_after_a_snapshot() {
@@ -285,6 +330,26 @@ mod tests {
             ends: 10,
         };
         assert!(users.add_token(&token, "a", 1).unwrap());
+        let grant = NewGrant {
+            id: "g",
+            client: "https://agent.example/c.json",
+            name: "Agent",
+            scopes: &["a:read".into()],
+            ends: 10,
+        };
+        let code = NewCode {
+            hash: [5; 32],
+            challenge: "c".into(),
+            redirect: "http://127.0.0.1/".into(),
+            ends: 10,
+        };
+        assert!(users.connect("a", &grant, &code, 1).unwrap().is_some());
+        let pair = NewPair {
+            access: [6; 32],
+            refresh: [7; 32],
+        };
+        let used = users.use_code(&[5; 32], grant.client, |_| true, &pair, 1);
+        assert!(matches!(used.unwrap(), Exchanged::Pair(_)));
         drop(users);
         let name = folder.create_snapshot().unwrap();
         folder.prepare_restore(&name, &[]).unwrap().run().unwrap();
@@ -293,5 +358,7 @@ mod tests {
         assert!(users.find_session(&[2; 32], 1).unwrap().is_none());
         assert!(users.find_link(&[3; 32], 1).unwrap().is_none());
         assert!(users.find_token(&[4; 32], 1).unwrap().is_none());
+        assert!(users.find_agent(&[6; 32], 1).unwrap().is_none());
+        assert!(users.find_grant("a", grant.client, 1).unwrap().is_none());
     }
 }

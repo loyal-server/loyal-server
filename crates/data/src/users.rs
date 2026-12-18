@@ -9,6 +9,13 @@ use serde::Serialize;
 
 use crate::{Result, text};
 
+mod agents;
+
+pub use agents::{
+    ACCESS as AGENT_ACCESS, Agent, Code, Connected, Exchanged, GRACE as REFRESH_GRACE, Grant,
+    Issued, NewCode, NewGrant, NewPair, Revoked,
+};
+
 pub type Hash = [u8; 32];
 
 const HOUR: i64 = 60 * 60;

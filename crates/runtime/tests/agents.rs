@@ -1,0 +1,649 @@
+//! Agents connect through the OAuth server of the real program, with a document
+//! on this computer, as an agent there would have.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app_build::Files;
+use app_bundle::{SERVER, pack};
+use aws_lc_rs::digest;
+use base64::Engine;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use serde_json::{Value, json};
+use tempfile::{NamedTempFile, TempDir};
+use url::Url;
+
+const RUNTIME: &str = env!("CARGO_BIN_EXE_script-server-runtime");
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const BACK: &str = "http://127.0.0.1:53682/callback";
+
+struct Server {
+    child: Child,
+    port: u16,
+    log: Arc<Mutex<String>>,
+    _bundle: NamedTempFile,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Answer {
+    status: u16,
+    head: String,
+    body: String,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.head.lines().find_map(|line| {
+            let (found, value) = line.split_once(": ")?;
+            found.eq_ignore_ascii_case(name).then_some(value)
+        })
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("{}", self.body))
+    }
+
+    /// The query of where it leads.
+    fn back(&self) -> HashMap<String, String> {
+        assert_eq!(self.status, 303, "{}\n{}", self.head, self.body);
+        let location = Url::parse(self.header("location").unwrap()).unwrap();
+        assert!(location.as_str().starts_with(BACK), "{location}");
+        location.query_pairs().into_owned().collect()
+    }
+}
+
+fn save(files: &Files) -> NamedTempFile {
+    let mut file = NamedTempFile::new().unwrap();
+    file.write_all(&pack(files).unwrap()).unwrap();
+    file
+}
+
+fn runtime() -> Command {
+    let mut command = Command::new(RUNTIME);
+    command.env("ADMIN_ADDRESS", "127.0.0.1:0");
+    command
+}
+
+impl Server {
+    fn start(files: &Files, data: &str) -> Self {
+        let bundle = save(files);
+        let mut child = runtime()
+            .args(["serve", "--port", "0"])
+            .arg(bundle.path())
+            .env("LOG_FORMAT", "text")
+            .env("DATA_DIR", data)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let log = Arc::new(Mutex::new(String::new()));
+        let (copy, stderr) = (log.clone(), child.stderr.take().unwrap());
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                *copy.lock().unwrap() += &format!("{line}\n");
+            }
+        });
+        let mut line = String::new();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        stdout.read_line(&mut line).unwrap();
+        let address = line.trim().rsplit_once(':');
+        let port = address.and_then(|(_, port)| port.parse().ok());
+        let port = port.unwrap_or_else(|| panic!("{line}{}", log.lock().unwrap()));
+        Self {
+            child,
+            port,
+            log,
+            _bundle: bundle,
+        }
+    }
+
+    fn base(&self) -> String {
+        format!("http://localhost:{}", self.port)
+    }
+
+    fn send(&self, request: &str, headers: &str, body: &str) -> Answer {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        write!(
+            stream,
+            "{request} HTTP/1.1\r\nhost: localhost:{}\r\nconnection: close\r\ncontent-length: {}\r\n{headers}\r\n{body}",
+            self.port,
+            body.len()
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").expect("an answer");
+        Answer {
+            status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+            head: head.into(),
+            body: body.into(),
+        }
+    }
+
+    fn get(&self, path: &str, cookie: &str) -> Answer {
+        self.send(&format!("GET {path}"), &format!("cookie: {cookie}\r\n"), "")
+    }
+
+    /// As the browser sends a form of the app's page.
+    fn post_form(&self, path: &str, cookie: &str, body: &str) -> Answer {
+        let headers = format!(
+            "origin: {}\r\ncookie: {cookie}\r\ncontent-type: application/x-www-form-urlencoded\r\n",
+            self.base()
+        );
+        self.send(&format!("POST {path}"), &headers, body)
+    }
+
+    /// As an agent sends it, from outside any browser.
+    fn agent_post(&self, path: &str, fields: &[(&str, &str)]) -> Answer {
+        let body: String = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields)
+            .finish();
+        let headers = "content-type: application/x-www-form-urlencoded\r\n";
+        self.send(&format!("POST {path}"), headers, &body)
+    }
+}
+
+/// Serves agents' documents, and counts how often it is asked.
+fn documents() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (asked, count) = (Arc::new(AtomicUsize::new(0)), base.clone());
+    let counter = asked.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            let mut first = String::new();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            reader.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            counter.fetch_add(1, Ordering::SeqCst);
+            let path = first.split(' ').nth(1).unwrap_or_default();
+            let (status, body) = match path {
+                "/client.json" => (
+                    200,
+                    json!({
+                        "client_id": format!("{count}/client.json"),
+                        "client_name": "Example <Agent>",
+                        "redirect_uris": ["http://127.0.0.1/callback"],
+                        "token_endpoint_auth_method": "none",
+                    })
+                    .to_string(),
+                ),
+                "/other.json" => (
+                    200,
+                    json!({
+                        "client_id": format!("{count}/somebody-else.json"),
+                        "client_name": "Other",
+                        "redirect_uris": ["http://127.0.0.1/callback"],
+                    })
+                    .to_string(),
+                ),
+                _ => (404, String::new()),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} x\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (base, asked)
+}
+
+fn app() -> Files {
+    let endpoint = |name: &str, more: &str| {
+        format!(
+            "['{name}.js', {{ name: '{name}', path: '/api/{name}', {more}, description: 'Does {name}', output: {{ type: 'string' }}, handler: () => 'ok' }}],"
+        )
+    };
+    let endpoints = [
+        endpoint(
+            "orders",
+            "access: 'user', scope: 'orders:read', mcp: { expose: true, readOnly: true }",
+        ),
+        endpoint(
+            "order",
+            "access: 'user', scope: 'orders:write', mcp: { expose: true }",
+        ),
+        endpoint(
+            "everything",
+            "access: ['staff'], scope: 'staff:read', mcp: { expose: true, readOnly: true }",
+        ),
+        endpoint("hidden", "access: 'user', scope: 'hidden:read'"),
+    ];
+    let code = format!(
+        "export default {{ config: {{ name: 'shop', version: '1', roles: ['customer', 'staff'],
+         signIn: {{ signUp: 'invited', password: true }},
+         scopes: {{
+           'orders:read': {{ access: 'read', description: 'See your orders' }},
+           'orders:write': {{ access: 'write', description: 'Place <orders>' }},
+           'staff:read': {{ access: 'read', description: 'See everything' }},
+           'hidden:read': {{ access: 'read', description: 'Hidden' }},
+         }} }},
+         endpoints: [{}] }};",
+        endpoints.concat()
+    );
+    Files::from([(SERVER.to_string(), code.into())])
+}
+
+fn challenge(verifier: &str) -> String {
+    let hash = digest::digest(&digest::SHA256, verifier.as_bytes());
+    BASE64_URL_SAFE_NO_PAD.encode(hash.as_ref())
+}
+
+/// Signs a new user in, and returns the cookie.
+fn sign_in(files: &Files, data: &str, server: &Server, email: &str) -> String {
+    let output = runtime()
+        .args(["users", "--bundle"])
+        .arg(save(files).path())
+        .args(["invite", email])
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    let link = &said[said.find("/auth/link/").expect("a link")..];
+    let password = "new=kettle-lamp-orbit&again=kettle-lamp-orbit";
+    let answer = server.post_form(link.trim(), "", password);
+    let cookie = answer.header("set-cookie").expect("a cookie");
+    cookie.split(';').next().unwrap().to_string()
+}
+
+#[test]
+fn agents_connect_with_what_their_users_allow() {
+    let (documents, asked) = documents();
+    let client = format!("{documents}/client.json");
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().to_str().unwrap();
+    let files = app();
+    let server = Server::start(&files, data);
+    let base = server.base();
+    let resource = format!("{base}/mcp");
+
+    // What agents find first.
+    let found = server
+        .get("/.well-known/oauth-protected-resource/mcp", "")
+        .json();
+    assert_eq!(found["resource"], json!(resource));
+    assert_eq!(found["authorization_servers"], json!([base]));
+    let scopes = json!(["orders:read", "orders:write", "staff:read"]);
+    assert_eq!(found["scopes_supported"], scopes);
+    let found = server
+        .get("/.well-known/oauth-authorization-server", "")
+        .json();
+    assert_eq!(found["issuer"], json!(base));
+    assert_eq!(
+        found["token_endpoint"],
+        json!(format!("{base}/oauth/token"))
+    );
+    assert_eq!(found["code_challenge_methods_supported"], json!(["S256"]));
+    assert_eq!(found["client_id_metadata_document_supported"], json!(true));
+
+    let query = |pairs: &[(&str, &str)]| {
+        let mut all = vec![
+            ("response_type", "code"),
+            ("client_id", client.as_str()),
+            ("redirect_uri", BACK),
+            ("state", "s1"),
+            ("code_challenge_method", "S256"),
+            ("resource", resource.as_str()),
+        ];
+        all.retain(|(name, _)| pairs.iter().all(|(other, _)| other != name));
+        all.extend(pairs.iter().filter(|(_, value)| !value.is_empty()));
+        let query: String = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(all)
+            .finish();
+        format!("/oauth/authorize?{query}")
+    };
+    let pkce = challenge(VERIFIER);
+    let good = query(&[("code_challenge", &pkce)]);
+
+    // Nothing is fetched for somebody who has not signed in.
+    let answer = server.get(&good, "");
+    let location = answer.header("location").unwrap();
+    assert!(
+        location.starts_with("/auth/sign-in?next=%2Foauth%2Fauthorize%3F"),
+        "{location}"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    let cookie = sign_in(&files, data, &server, "sam@a.example");
+
+    // Until the agent and its address are known, problems stay on our page.
+    for (pairs, problem) in [
+        (vec![("client_id", "")], "did not say who it is"),
+        (
+            vec![("client_id", &format!("{documents}/missing.json") as &str)],
+            "answered 404",
+        ),
+        (
+            vec![("client_id", &format!("{documents}/other.json") as &str)],
+            "belongs to another address",
+        ),
+        (
+            vec![("client_id", "https://agent.example:9/c.json")],
+            "not a plain https address",
+        ),
+        (
+            vec![("redirect_uri", "https://evil.example/callback")],
+            "not published",
+        ),
+        (
+            vec![("redirect_uri", "http://127.0.0.1:9/other")],
+            "not published",
+        ),
+    ] {
+        let answer = server.get(&query(&pairs), &cookie);
+        assert_eq!(answer.status, 400, "{pairs:?}: {}", answer.body);
+        assert!(answer.header("location").is_none());
+        assert!(answer.body.contains(problem), "{pairs:?}: {}", answer.body);
+    }
+    // Then they go back to the agent.
+    for (pairs, error) in [
+        (
+            vec![
+                ("response_type", "token"),
+                ("code_challenge", &pkce as &str),
+            ],
+            "unsupported_response_type",
+        ),
+        (vec![], "invalid_request"),
+        (
+            vec![
+                ("code_challenge", &pkce),
+                ("code_challenge_method", "plain"),
+            ],
+            "invalid_request",
+        ),
+        (vec![("code_challenge", "short")], "invalid_request"),
+        (
+            vec![
+                ("code_challenge", &pkce),
+                ("resource", "http://localhost:1/mcp"),
+            ],
+            "invalid_target",
+        ),
+        (
+            vec![("code_challenge", &pkce), ("resource", "")],
+            "invalid_target",
+        ),
+        (
+            vec![
+                ("code_challenge", &pkce),
+                ("scope", "hidden:read staff:read"),
+            ],
+            "invalid_scope",
+        ),
+    ] {
+        let back = server.get(&query(&pairs), &cookie).back();
+        assert_eq!(back["error"], error, "{pairs:?}");
+        assert_eq!(
+            (back["state"].as_str(), back["iss"].as_str()),
+            ("s1", base.as_str())
+        );
+    }
+
+    // The consent screen offers only what the user's role allows.
+    let consent = |query: &str| {
+        let answer = server.get(query, &cookie);
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let key = answer.body.split("name=\"key\" value=\"").nth(1).unwrap();
+        (key.split('"').next().unwrap().to_string(), answer)
+    };
+    let (key, page) = consent(&good);
+    let body = &page.body;
+    assert!(
+        body.contains("Connect \u{201c}Example &lt;Agent&gt;\u{201d} to shop?"),
+        "{body}"
+    );
+    assert!(body.contains("From: <strong>127.0.0.1</strong>"), "{body}");
+    assert!(
+        body.contains("We can't verify who made this agent"),
+        "{body}"
+    );
+    assert!(body.contains("value=\"orders:read\" checked"), "{body}");
+    assert!(body.contains("value=\"orders:write\">"), "{body}");
+    assert!(body.contains("Place &lt;orders&gt;") && body.contains("without asking you"));
+    assert!(
+        !body.contains("staff:read") && !body.contains("hidden:read"),
+        "{body}"
+    );
+    assert!(body.contains("<option value=\"90\" selected>"), "{body}");
+    let policy = page.header("content-security-policy").unwrap();
+    assert!(
+        policy.contains("form-action 'self' http://127.0.0.1:53682;"),
+        "{policy}"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 3, "the document is kept");
+
+    // Other sites cannot answer it, and nobody else can use its key.
+    let headers = format!(
+        "origin: https://evil.example\r\ncookie: {cookie}\r\ncontent-type: application/x-www-form-urlencoded\r\n"
+    );
+    let answer = server.send(
+        "POST /oauth/authorize",
+        &headers,
+        &format!("key={key}&choice=connect&scope=orders:read&days=90"),
+    );
+    assert_eq!(answer.status, 403, "{}", answer.body);
+    let ann = sign_in(&files, data, &server, "ann@a.example");
+    let answer = server.post_form(
+        "/oauth/authorize",
+        &ann,
+        &format!("key={key}&choice=connect&scope=orders:read&days=90"),
+    );
+    assert!(
+        answer.status == 400 && answer.body.contains("expired"),
+        "{}",
+        answer.body
+    );
+    // It still works for Sam, once.
+    let back = server
+        .post_form(
+            "/oauth/authorize",
+            &cookie,
+            &format!("key={key}&choice=cancel"),
+        )
+        .back();
+    assert_eq!(
+        (back["error"].as_str(), back["state"].as_str()),
+        ("access_denied", "s1")
+    );
+    let answer = server.post_form(
+        "/oauth/authorize",
+        &cookie,
+        &format!("key={key}&choice=cancel"),
+    );
+    assert!(
+        answer.status == 400 && answer.body.contains("expired"),
+        "{}",
+        answer.body
+    );
+
+    // Nothing chosen asks again, with the same key.
+    let (key, _) = consent(&good);
+    let answer = server.post_form(
+        "/oauth/authorize",
+        &cookie,
+        &format!("key={key}&choice=connect&days=90"),
+    );
+    assert!(
+        answer.status == 422 && answer.body.contains("Choose what the agent can do"),
+        "{}",
+        answer.body
+    );
+
+    // What the screen did not offer is not granted.
+    let connect = |scopes: &str| {
+        let (key, _) = consent(&good);
+        let body = format!("key={key}&choice=connect&days=30&{scopes}");
+        let back = server.post_form("/oauth/authorize", &cookie, &body).back();
+        assert_eq!(
+            (back["state"].as_str(), back["iss"].as_str()),
+            ("s1", base.as_str())
+        );
+        back["code"].clone()
+    };
+    let exchange = |code: &str, verifier: &str, redirect: &str| {
+        server.agent_post(
+            "/oauth/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("client_id", &client),
+                ("redirect_uri", redirect),
+                ("code_verifier", verifier),
+                ("resource", &resource),
+            ],
+        )
+    };
+    let refused = |answer: Answer| {
+        assert_eq!(answer.status, 400, "{}", answer.body);
+        assert_eq!(answer.json()["error"], "invalid_grant");
+    };
+
+    // A stolen code is useless without the verifier, and works only once.
+    let code = connect("scope=orders:read&scope=staff:read");
+    refused(exchange(&code, &"x".repeat(43), BACK));
+    refused(exchange(&code, VERIFIER, BACK));
+    let code = connect("scope=orders:read");
+    refused(exchange(&code, VERIFIER, "http://127.0.0.1:1/callback"));
+    let code = connect("scope=orders:read");
+    let other = server.agent_post(
+        "/oauth/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("client_id", "https://agent.example/c.json"),
+            ("redirect_uri", BACK),
+            ("code_verifier", VERIFIER),
+        ],
+    );
+    refused(other);
+    let answer = server.agent_post(
+        "/oauth/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("resource", "http://localhost:1/mcp"),
+        ],
+    );
+    assert_eq!(answer.json()["error"], "invalid_target");
+    let tokens = exchange(&code, VERIFIER, BACK);
+    assert_eq!(tokens.status, 200, "{}", tokens.body);
+    assert_eq!(tokens.header("cache-control"), Some("no-store"));
+    let tokens = tokens.json();
+    assert_eq!(tokens["scope"], "orders:read");
+    assert_eq!(tokens["token_type"], "Bearer");
+    assert_eq!(tokens["expires_in"], 3600);
+    refused(exchange(&code, VERIFIER, BACK));
+    server_logs(&server, "was used a second time");
+
+    // Refresh tokens are replaced at each use.
+    let code = connect("scope=orders:read");
+    let first = exchange(&code, VERIFIER, BACK).json();
+    let refresh = |token: &Value, client: &str| {
+        server.agent_post(
+            "/oauth/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", token.as_str().unwrap()),
+                ("client_id", client),
+            ],
+        )
+    };
+    refused(refresh(
+        &first["refresh_token"],
+        "https://agent.example/c.json",
+    ));
+    let second = refresh(&first["refresh_token"], &client).json();
+    assert_ne!(second["refresh_token"], first["refresh_token"]);
+    // A lost answer: the same token once more, while the new pair is unused.
+    let third = refresh(&first["refresh_token"], &client).json();
+    refused(refresh(&second["refresh_token"], &client));
+    let fourth = refresh(&third["refresh_token"], &client).json();
+    assert_eq!(fourth["scope"], "orders:read");
+
+    // Asking for more shows what it has, and what it asks for, unticked.
+    let (_, page) = consent(&good);
+    let body = &page.body;
+    assert!(
+        body.contains("It can already:") && body.contains("value=\"orders:read\" checked"),
+        "{body}"
+    );
+    assert!(
+        body.contains("It is also asking to:") && body.contains("value=\"orders:write\">"),
+        "{body}"
+    );
+
+    // Disconnecting ends the grant; nobody learns which tokens exist.
+    let revoke = |token: &str| {
+        server.agent_post("/oauth/revoke", &[("token", token), ("client_id", &client)])
+    };
+    assert_eq!(revoke("nothing").status, 200);
+    assert_eq!(
+        revoke(fourth["refresh_token"].as_str().unwrap()).status,
+        200
+    );
+    refused(refresh(&fourth["refresh_token"], &client));
+    let (_, page) = consent(&good);
+    assert!(page.body.contains("It will be able to:"), "{}", page.body);
+
+    let output = runtime()
+        .args(["audit", "--since", "1h"])
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    let all = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        all.contains("sam@a.example  agent.connect  (127.0.0.1 orders:read)"),
+        "{all}"
+    );
+    assert!(all.contains("agent.change"), "{all}");
+    assert!(
+        all.contains("sam@a.example  agent.disconnect  (127.0.0.1)"),
+        "{all}"
+    );
+    drop(server);
+}
+
+fn server_logs(server: &Server, text: &str) {
+    for _ in 0..500 {
+        if server.log.lock().unwrap().contains(text) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("no {text:?} in:\n{}", server.log.lock().unwrap());
+}
+
+#[test]
+fn apps_without_agents_have_no_oauth_server() {
+    let folder = TempDir::new().unwrap();
+    let code = "export default { config: { name: 'shop', version: '1', roles: ['customer'], signIn: { signUp: 'invited', password: true } }, endpoints: [] };";
+    let files = Files::from([(SERVER.to_string(), code.into())]);
+    let server = Server::start(&files, folder.path().to_str().unwrap());
+    for path in [
+        "/.well-known/oauth-authorization-server",
+        "/oauth/authorize",
+    ] {
+        assert_eq!(server.get(path, "").status, 404, "{path}");
+    }
+}
