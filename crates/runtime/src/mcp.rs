@@ -22,6 +22,8 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Map, Value, json};
 use tower_service::Service;
 
+use app_data::admins::AgentsOff;
+
 use crate::app::Endpoint;
 use crate::auth::agents::{RESOURCE_METADATA, agent_scopes};
 use crate::auth::{Identity, Via, admits, bearer, hash, now};
@@ -39,6 +41,8 @@ struct Agent {
     caller: Identity,
     /// Why a call is refused before it runs, as a tool error.
     refusal: Option<String>,
+    /// What operators turned off, which the list leaves out.
+    off: AgentsOff,
     id: Option<RequestId>,
     writing: Option<Writing>,
     /// What the call adds to the request's row in the telemetry. `rmcp` runs
@@ -115,8 +119,11 @@ impl ServerHandler for Tools {
         let agent = agent(&context)?;
         let app = self.endpoints.app();
         // Also those that the grant lacks the scope for, so that the agent can ask.
+        let role = &agent.caller.user.role;
         let tools = app.endpoints.iter().filter(|endpoint| {
-            endpoint.mcp.is_some() && admits(&endpoint.access, &app.roles, &agent.caller.user.role)
+            endpoint.mcp.is_some()
+                && admits(&endpoint.access, &app.roles, role)
+                && agent.off.refusal(role, &endpoint.name).is_none()
         });
         Ok(ListToolsResult::with_all_items(tools.map(tool).collect()))
     }
@@ -282,6 +289,7 @@ impl Server {
             let text = "Send one message at a time";
             return error(StatusCode::BAD_REQUEST, "invalid_request", text);
         }
+        let off = self.auth().agents_off();
         let mut refusal = None;
         let called = (message["method"] == "tools/call")
             .then(|| message["params"]["name"].as_str())
@@ -303,6 +311,9 @@ impl Server {
                 refusal = Some(
                     "The user's account cannot do this, so more access would not help.".to_string(),
                 );
+            } else if let Some(off) = off.refusal(&found.user.role, &endpoint.name) {
+                request::note(|facts| facts.error = Some("turned_off".into()));
+                refusal = Some(off.to_string());
             } else if !found.scopes.contains(&scope) {
                 // Everything that the user should end up with: clients do not
                 // always remember what they were given earlier.
@@ -331,6 +342,7 @@ impl Server {
                 via,
             },
             refusal,
+            off,
             id: request::id(),
             writing: request::writing(),
             facts: Arc::clone(&slot),

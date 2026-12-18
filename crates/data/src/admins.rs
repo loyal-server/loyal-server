@@ -7,6 +7,7 @@
 //!
 //! Times are in seconds since 1970.
 
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -15,7 +16,8 @@ use serde::Serialize;
 use crate::users::Hash;
 use crate::{Result, text};
 
-const STEPS: [&str; 1] = ["
+const STEPS: [&str; 2] = [
+    "
     -- role: 0 viewer, 1 admin, 2 owner.
     CREATE TABLE admins (
         id TEXT PRIMARY KEY,
@@ -47,7 +49,16 @@ const STEPS: [&str; 1] = ["
         name TEXT,
         role INTEGER NOT NULL,
         until INTEGER NOT NULL
-    ) STRICT;"];
+    ) STRICT;",
+    // What operators turned off for agents. kind: 0 the whole app, with the name
+    // '', 1 a role, 2 a tool. Here and not in system.db, so that a restore cannot
+    // turn agents on again.
+    "CREATE TABLE agents_off (
+        kind INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        PRIMARY KEY (kind, name)
+    ) STRICT, WITHOUT ROWID;",
+];
 
 /// How long a code works.
 pub const CODE_TIME: i64 = 60 * 60;
@@ -100,6 +111,51 @@ impl Role {
             // Never more than asked for.
             2 => Role::Owner,
             _ => Role::Viewer,
+        }
+    }
+}
+
+/// What operators can turn off for agents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Switch {
+    App,
+    Role(String),
+    Tool(String),
+}
+
+impl Switch {
+    fn key(&self) -> (i64, &str) {
+        match self {
+            Switch::App => (0, ""),
+            Switch::Role(name) => (1, name),
+            Switch::Tool(name) => (2, name),
+        }
+    }
+}
+
+/// What is off for agents. Anything not named is on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentsOff {
+    pub app: bool,
+    pub roles: BTreeSet<String>,
+    pub tools: BTreeSet<String>,
+}
+
+impl AgentsOff {
+    /// Why agents of a user with `role` cannot have `tool`, if they cannot.
+    pub fn refusal(&self, role: &str, tool: &str) -> Option<&'static str> {
+        if self.app {
+            Some("The app's operators have turned off agent access, so more access would not help.")
+        } else if self.roles.contains(role) {
+            Some(
+                "The app's operators have turned off agent access for the user's role, so more access would not help.",
+            )
+        } else if self.tools.contains(tool) {
+            Some(
+                "The app's operators have turned off this tool for agents, so more access would not help.",
+            )
+        } else {
+            None
         }
     }
 }
@@ -226,6 +282,42 @@ impl Admins {
             Ok(result)
         };
         run().map_err(text)
+    }
+
+    pub fn agents_off(&self) -> Result<AgentsOff> {
+        self.read(|read| {
+            let mut query = read.prepare_cached("SELECT kind, name FROM agents_off")?;
+            let mut off = AgentsOff::default();
+            let rows = query.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)))?;
+            for row in rows {
+                match row? {
+                    (0, _) => off.app = true,
+                    (1, name) => drop(off.roles.insert(name)),
+                    (2, name) => drop(off.tools.insert(name)),
+                    // From a later version: when unsure, off.
+                    _ => off.app = true,
+                }
+            }
+            Ok(off)
+        })
+    }
+
+    /// Whether anything changed.
+    pub fn set_agents(&self, switch: &Switch, is_on: bool) -> Result<bool> {
+        let (kind, name) = switch.key();
+        self.write(|write| {
+            let changed = match is_on {
+                true => write.execute(
+                    "DELETE FROM agents_off WHERE kind = ? AND name = ?",
+                    params![kind, name],
+                )?,
+                false => write.execute(
+                    "INSERT OR IGNORE INTO agents_off (kind, name) VALUES (?, ?)",
+                    params![kind, name],
+                )?,
+            };
+            Ok(changed > 0)
+        })
     }
 
     pub fn has_any(&self) -> Result<bool> {

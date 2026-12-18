@@ -260,3 +260,39 @@ fn names_are_plain() {
     assert_eq!(Role::parse("owner"), Ok(Role::Owner));
     assert!(Role::parse("root").is_err());
 }
+
+#[test]
+fn operators_turn_agents_off_for_the_app_a_role_or_a_tool() {
+    let (_parent, admins) = admins();
+    assert_eq!(admins.agents_off().unwrap(), AgentsOff::default());
+    assert_eq!(admins.agents_off().unwrap().refusal("buyer", "look"), None);
+
+    let tool = Switch::Tool("look".into());
+    assert!(admins.set_agents(&tool, false).unwrap());
+    assert!(!admins.set_agents(&tool, false).unwrap());
+    let off = admins.agents_off().unwrap();
+    assert!(off.refusal("buyer", "look").unwrap().contains("this tool"));
+    assert_eq!(off.refusal("buyer", "order"), None);
+
+    assert!(
+        admins
+            .set_agents(&Switch::Role("buyer".into()), false)
+            .unwrap()
+    );
+    let off = admins.agents_off().unwrap();
+    assert!(off.refusal("buyer", "order").unwrap().contains("role"));
+    assert_eq!(off.refusal("seller", "order"), None);
+
+    assert!(admins.set_agents(&Switch::App, false).unwrap());
+    let off = admins.agents_off().unwrap();
+    assert!(
+        off.refusal("seller", "order")
+            .unwrap()
+            .contains("turned off agent access,")
+    );
+
+    for switch in [Switch::App, Switch::Role("buyer".into()), tool] {
+        assert!(admins.set_agents(&switch, true).unwrap());
+    }
+    assert_eq!(admins.agents_off().unwrap(), AgentsOff::default());
+}

@@ -13,7 +13,7 @@ mod agents;
 
 pub use agents::{
     ACCESS as AGENT_ACCESS, Agent, Code, Connected, ConnectedAgent, Exchanged,
-    GRACE as REFRESH_GRACE, Grant, Issued, NewCode, NewGrant, NewPair, Revoked,
+    GRACE as REFRESH_GRACE, Grant, Issued, NewCode, NewGrant, NewPair, Revoked, UserAgent,
 };
 
 pub type Hash = [u8; 32];

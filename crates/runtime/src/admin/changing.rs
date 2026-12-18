@@ -18,7 +18,7 @@ use crate::http::{error, json_response, not_found, wrong_method};
 use crate::log::log_error;
 
 const DAY: i64 = 24 * 60 * 60;
-pub const PREFIXES: [&str; 3] = ["/api/users", "/api/settings", "/api/admins"];
+pub const PREFIXES: [&str; 4] = ["/api/users", "/api/settings", "/api/admins", "/api/agents"];
 
 type Done = std::result::Result<Value, Response<Body>>;
 
@@ -138,6 +138,8 @@ impl Doing<'_> {
     }
 }
 
+mod agents;
+
 pub async fn answer(dashboard: &Dashboard, asked: Asked) -> Answer {
     let path = asked.parts.uri.path().to_string();
     let is_admins = path.starts_with("/api/admins");
@@ -187,6 +189,9 @@ pub async fn answer(dashboard: &Dashboard, asked: Asked) -> Answer {
             ("/api/settings/set" | "/api/settings/reset", true) => {
                 change_setting(&doing, &path, &body)
             }
+            ("/api/agents", false) => agents::list(&doing),
+            ("/api/agents/switch", true) => agents::switch(&doing, &body),
+            ("/api/agents/disconnect", true) => agents::disconnect(&doing, &body),
             ("/api/admins", false) => admins(&doing),
             (path, true) if path.starts_with("/api/admins/") => {
                 change_admin(&doing, &path["/api/admins/".len()..], &body)

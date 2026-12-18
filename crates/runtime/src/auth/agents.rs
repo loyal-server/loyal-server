@@ -20,8 +20,8 @@ use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use serde_json::json;
 use url::Url;
 
-pub use clients::Clients;
-use clients::{Client, host};
+use clients::Client;
+pub use clients::{Clients, host};
 pub use connected::reading;
 
 use super::pages::{Form, alert, escape};

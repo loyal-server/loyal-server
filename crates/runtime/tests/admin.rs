@@ -1363,3 +1363,139 @@ fn admins_browse_and_edit_data() {
     }
     assert!(!all.contains("uno"), "values stay out: {all}");
 }
+
+#[test]
+fn admins_turn_agents_off_and_disconnect_them() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let app = "export default { config: { name: 'shop', version: '2', roles: ['customer', 'staff'],
+        signIn: { signUp: 'invited', password: true },
+        scopes: { 'orders:read': { access: 'read', description: 'See your orders' } } },
+        endpoints: [['orders.js', { name: 'orders.list', path: '/api/orders', method: 'GET',
+          access: 'user', scope: 'orders:read', mcp: { expose: true, readOnly: true },
+          description: 'Lists your orders', output: { type: 'string' }, handler: () => 'none' }]] };";
+    let server = Server::start_app(data, &[("ENVIRONMENT_NAME", "staging")], app);
+    let [_rob, ann, sam] = three_admins(data, &server);
+
+    // A user with an agent, as the consent screen leaves them.
+    let users = app_data::Folder::new(data).users().unwrap();
+    let user = app_data::User {
+        id: "u1".into(),
+        email: "kim@a.example".into(),
+        role: "customer".into(),
+    };
+    // In seconds, as the server keeps grants.
+    let now = app_data::now() / 1000;
+    users.put(&user, now).unwrap();
+    let scopes = ["orders:read".to_string()];
+    let grant = app_data::NewGrant {
+        id: "g1",
+        client: "https://agent.example/client.json",
+        name: "Helper",
+        scopes: &scopes,
+        ends: now + 30 * 24 * 60 * 60,
+    };
+    let code = app_data::NewCode {
+        hash: [7; 32],
+        challenge: "challenge".into(),
+        redirect: "https://agent.example/back".into(),
+        ends: now + 60,
+    };
+    users.connect("u1", &grant, &code, now).unwrap().unwrap();
+
+    let agents = server.get("/api/agents", &sam);
+    assert_eq!(agents.status, 200, "{}", agents.body);
+    let agents = agents.json();
+    assert_eq!(agents["app"], true);
+    assert_eq!(
+        agents["roles"],
+        json!([
+            { "name": "customer", "on": true, "known": true },
+            { "name": "staff", "on": true, "known": true },
+        ])
+    );
+    assert_eq!(
+        agents["tools"],
+        json!([{ "name": "orders.list", "on": true, "known": true,
+                 "scope": "orders:read", "readOnly": true }])
+    );
+    let listed = &agents["grants"][0];
+    assert_eq!(
+        (
+            &listed["email"],
+            &listed["name"],
+            &listed["from"],
+            &listed["calls"]
+        ),
+        (
+            &json!("kim@a.example"),
+            &json!("Helper"),
+            &json!("agent.example"),
+            &json!(0)
+        )
+    );
+
+    // Viewers only look.
+    let off = json!({ "kind": "tool", "name": "orders.list", "on": false });
+    assert_eq!(server.post("/api/agents/switch", &sam, &off).status, 403);
+    let answer = server.post("/api/agents/switch", &ann, &off);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.json()["done"], "The tool orders.list is off");
+    let again = server.post("/api/agents/switch", &ann, &off).json();
+    assert_eq!(again["done"], "The tool orders.list was off already");
+    let role = json!({ "kind": "role", "name": "staff", "on": false });
+    assert_eq!(server.post("/api/agents/switch", &ann, &role).status, 200);
+    let app_off = json!({ "kind": "app", "on": false });
+    assert_eq!(
+        server.post("/api/agents/switch", &ann, &app_off).status,
+        200
+    );
+    let nothing = json!({ "kind": "role", "name": "nobody", "on": false });
+    assert_eq!(
+        server.post("/api/agents/switch", &ann, &nothing).status,
+        400
+    );
+    let agents = server.get("/api/agents", &sam).json();
+    assert_eq!(
+        (
+            &agents["app"],
+            &agents["roles"][1]["on"],
+            &agents["tools"][0]["on"]
+        ),
+        (&json!(false), &json!(false), &json!(false))
+    );
+    // In admin.db, so that a restore cannot turn agents on again.
+    let off = app_data::Folder::new(data)
+        .admins()
+        .unwrap()
+        .agents_off()
+        .unwrap();
+    assert!(off.app && off.roles.contains("staff") && off.tools.contains("orders.list"));
+
+    let gone = json!({ "grant": "g1" });
+    assert_eq!(
+        server.post("/api/agents/disconnect", &sam, &gone).status,
+        403
+    );
+    let answer = server.post("/api/agents/disconnect", &ann, &gone);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(
+        answer.json()["done"],
+        "Disconnected Helper from agent.example of kim@a.example"
+    );
+    assert_eq!(
+        server.post("/api/agents/disconnect", &ann, &gone).status,
+        404
+    );
+    assert_eq!(server.get("/api/agents", &sam).json()["grants"], json!([]));
+
+    let all = audit_of(data);
+    for expected in [
+        "  agents.switch  tool orders.list  (off)\n",
+        "  agents.switch  role staff  (off)\n",
+        "  agents.switch  app  (off)\n",
+        "  agents.disconnect  kim@a.example  (agent.example)\n",
+    ] {
+        assert!(all.contains(expected), "{expected} in\n{all}");
+    }
+}

@@ -2,6 +2,7 @@
 // every screen, so that staging is hard to mistake for production.
 import { type Admin, ApiError, get, post, type State } from "./api.ts";
 import { admins } from "./admins.ts";
+import { agents } from "./agents.ts";
 import { audit } from "./audit.ts";
 import { may, setState } from "./change.ts";
 import { data } from "./data.ts";
@@ -24,6 +25,7 @@ const screens: { path: string; title: string; show: () => Promise<Node[]>; owner
   { path: "/endpoints", title: "Endpoints", show: endpoints },
   { path: "/data", title: "Data", show: data },
   { path: "/users", title: "Users", show: users },
+  { path: "/agents", title: "Agents", show: agents },
   { path: "/settings", title: "Settings", show: settings },
   { path: "/logs", title: "Logs", show: logs },
   { path: "/metrics", title: "Metrics", show: metrics },

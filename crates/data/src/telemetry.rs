@@ -508,7 +508,6 @@ impl Reader {
         rows.map(|row| row.map_err(text)).collect()
     }
 
-    /// Entries that could not be stored since `since_ms`.
     /// The calls of an agent with this grant, the newest first.
     pub fn of_grant(&self, grant: &str, since_ms: i64, limit: usize) -> Result<Vec<Request>> {
         let sql = format!(
@@ -521,6 +520,20 @@ impl Reader {
         rows.and_then(Iterator::collect).map_err(text)
     }
 
+    /// How many calls an agent with this grant made since `since_ms`, and how
+    /// many of them failed.
+    pub fn grant_activity(&self, grant: &str, since_ms: i64) -> Result<(u64, u64)> {
+        let sql = "SELECT count(*), count(error) FROM requests
+             WHERE grant_id = ?1 AND id >= ?2 AND kind = 0";
+        let mut query = self.connection.prepare_cached(sql).map_err(text)?;
+        let since = since_ms << TIME_SHIFT;
+        let counts = query.query_row(params![grant, since], |row| {
+            Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64))
+        });
+        counts.map_err(text)
+    }
+
+    /// Entries that could not be stored since `since_ms`.
     pub fn dropped(&self, since_ms: i64) -> Result<u64> {
         let query = "SELECT coalesce(sum(count), 0) FROM dropped WHERE minute >= ?1";
         let count: i64 = self

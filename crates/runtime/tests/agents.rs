@@ -1121,3 +1121,96 @@ async fn users_see_and_change_what_their_agents_do() {
         "{all}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn operators_turn_agents_off_and_disconnect_them() {
+    use app_data::admins::Switch;
+
+    let (documents, _) = documents();
+    let client = format!("{documents}/client.json");
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().to_str().unwrap();
+    let files = shop();
+    let server = Server::start(&files, data);
+    let cookie = sign_in(&files, data, &server, "sam@a.example");
+    let agent = agent::Agent::connect(&server, &cookie, &client, &["orders:read"]).await;
+    assert_eq!(agent.tools().await, ["orders.list", "orders.place"]);
+
+    // As the dashboard turns them off, which the next call sees.
+    let admins = app_data::Folder::new(data).admins().unwrap();
+    let refused = async |tool: &str, arguments| {
+        let result = agent.call(tool, arguments).await.unwrap();
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        agent::text(&result)
+    };
+    admins
+        .set_agents(&Switch::Tool("orders.list".into()), false)
+        .unwrap();
+    assert_eq!(agent.tools().await, ["orders.place"]);
+    let text = refused("orders.list", json!({})).await;
+    assert!(text.contains("turned off this tool"), "{text}");
+    // Other tools still ask for the scope they lack.
+    let error = agent
+        .call("orders.place", json!({ "sku": "tea" }))
+        .await
+        .unwrap_err();
+    assert!(error.auth_challenge().is_some(), "{error:?}");
+    // Off, asking for more would not help, so it is no 403.
+    admins
+        .set_agents(&Switch::Role("customer".into()), false)
+        .unwrap();
+    assert!(agent.tools().await.is_empty());
+    let text = refused("orders.place", json!({ "sku": "tea" })).await;
+    assert!(text.contains("for the user's role"), "{text}");
+    admins.set_agents(&Switch::App, false).unwrap();
+    let text = refused("orders.place", json!({ "sku": "tea" })).await;
+    assert!(text.contains("turned off agent access,"), "{text}");
+    for switch in [
+        Switch::App,
+        Switch::Role("customer".into()),
+        Switch::Tool("orders.list".into()),
+    ] {
+        admins.set_agents(&switch, true).unwrap();
+    }
+    assert!(agent.call("orders.list", json!({})).await.is_ok());
+
+    // `my-app users` shows each user's agents, and can end them.
+    let users = |arguments: &[&str]| {
+        let output = runtime()
+            .args(["users", "--bundle"])
+            .arg(save(&files).path())
+            .args(arguments)
+            .env("DATA_DIR", data)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let listed = users(&[]);
+    assert!(
+        listed.contains("\n  agent Example <Agent> from 127.0.0.1: orders:read. Until "),
+        "{listed}"
+    );
+    assert!(listed.contains(", last used "), "{listed}");
+    assert_eq!(
+        users(&["disconnect", "sam@a.example"]),
+        "disconnected the agent of sam@a.example\n"
+    );
+    assert!(agent.call("orders.list", json!({})).await.is_err());
+    assert_eq!(
+        users(&["disconnect", "sam@a.example"]),
+        "sam@a.example has no agents\n"
+    );
+    assert!(!users(&[]).contains("  agent "));
+    let output = runtime()
+        .args(["audit", "--since", "1h"])
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    let all = String::from_utf8(output.stdout).unwrap();
+    assert!(all.contains("  users.disconnect  sam@a.example\n"), "{all}");
+}

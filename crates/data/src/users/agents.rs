@@ -74,6 +74,14 @@ pub struct ConnectedAgent {
     pub used: Option<String>,
 }
 
+/// A grant with its user, as operators see it.
+#[derive(Debug, PartialEq)]
+pub struct UserAgent {
+    pub email: String,
+    pub role: String,
+    pub agent: ConnectedAgent,
+}
+
 /// What a code holds, to check before it is exchanged.
 pub struct Code {
     pub challenge: String,
@@ -263,6 +271,61 @@ impl Users {
                 })
             })?;
             rows.collect()
+        })
+    }
+
+    /// Of every user, for operators: by email, then the newest first.
+    pub fn every_connection(&self, now: i64) -> Result<Vec<UserAgent>> {
+        self.read(|read| {
+            let mut query = read.prepare(
+                "SELECT grants.id, client, name, scopes,
+                 strftime('%Y-%m-%d', grants.created, 'unixepoch'),
+                 strftime('%Y-%m-%d', ends, 'unixepoch'),
+                 strftime('%Y-%m-%d %H:00 UTC', used, 'unixepoch'), email, role
+                 FROM grants JOIN users ON users.id = grants.user
+                 WHERE ends > ? ORDER BY email, grants.created DESC, grants.id",
+            )?;
+            let rows = query.query_map([now], |row| {
+                Ok(UserAgent {
+                    email: row.get(7)?,
+                    role: row.get(8)?,
+                    agent: ConnectedAgent {
+                        id: row.get(0)?,
+                        client: row.get(1)?,
+                        name: row.get(2)?,
+                        scopes: scopes(&row.get::<_, String>(3)?),
+                        created: row.get(4)?,
+                        ends: row.get(5)?,
+                        used: row.get(6)?,
+                    },
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// For operators: any user's. Returns the user's ID and the agent's address,
+    /// if there was such a grant.
+    pub fn end_grant(&self, grant: &str) -> Result<Option<(String, String)>> {
+        self.write(|write| {
+            let sql = "DELETE FROM grants WHERE id = ? RETURNING user, client";
+            let found = write.query_row(sql, [grant], |row| Ok((row.get(0)?, row.get(1)?)));
+            found.optional()
+        })
+    }
+
+    /// Every agent of the user, by email. `None` if there is no such user.
+    pub fn disconnect_all(&self, email: &str) -> Result<Option<usize>> {
+        self.write(|write| {
+            let sql = "SELECT id FROM users WHERE email = ?";
+            let found: Option<String> =
+                write.query_row(sql, [email], |row| row.get(0)).optional()?;
+            let Some(id) = found else {
+                return Ok(None);
+            };
+            Ok(Some(
+                write.execute("DELETE FROM grants WHERE user = ?", [id])?,
+            ))
         })
     }
 
@@ -710,5 +773,46 @@ mod tests {
         ends.agents = true;
         users.set_password("a", "hash", &[9; 32], ends).unwrap();
         assert!(!is_valid(&users, 3, NOW) && users.connections("a", NOW).unwrap().is_empty());
+    }
+
+    #[test]
+    fn operators_see_and_end_every_grant() {
+        let (_parent, users) = start();
+        let theirs = connect(&users, "b", &["shop:read"], 2).unwrap().id;
+        connect(&users, "a", &["shop:read", "shop:write"], 1).unwrap();
+        assert!(matches!(use_code(&users, 1, 1), Exchanged::Pair(_)));
+        let every = users.every_connection(NOW).unwrap();
+        let shown: Vec<_> = every
+            .iter()
+            .map(|one| {
+                (
+                    one.email.as_str(),
+                    one.role.as_str(),
+                    one.agent.scopes.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [("a@a.example", "staff", 2), ("b@a.example", "staff", 1)]
+        );
+        assert!(
+            users
+                .every_connection(NOW + 91 * 24 * HOUR)
+                .unwrap()
+                .is_empty()
+        );
+
+        assert_eq!(
+            users.end_grant(&theirs).unwrap(),
+            Some(("b".to_string(), CLIENT.to_string()))
+        );
+        assert_eq!(users.end_grant(&theirs).unwrap(), None);
+
+        assert_eq!(users.disconnect_all("c@a.example").unwrap(), None);
+        assert_eq!(users.disconnect_all("a@a.example").unwrap(), Some(1));
+        assert!(!is_valid(&users, 1, NOW));
+        assert_eq!(users.disconnect_all("a@a.example").unwrap(), Some(0));
+        assert!(users.every_connection(NOW).unwrap().is_empty());
     }
 }

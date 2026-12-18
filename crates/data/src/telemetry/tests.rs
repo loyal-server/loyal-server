@@ -375,7 +375,10 @@ fn an_agent_s_calls_are_found_by_its_grant() {
     };
     let requests = [
         with(NOW - 10 * MINUTE, "old", Some("g1"), Kind::Endpoint),
-        with(NOW - 5 * MINUTE, "a", Some("g1"), Kind::Endpoint),
+        Request {
+            error: Some("not_found".into()),
+            ..with(NOW - 5 * MINUTE, "a", Some("g1"), Kind::Endpoint)
+        },
         with(NOW - 4 * MINUTE, "/mcp", Some("g1"), Kind::Page),
         with(NOW - 3 * MINUTE, "b", Some("g2"), Kind::Endpoint),
         with(NOW - 2 * MINUTE, "c", None, Kind::Endpoint),
@@ -397,4 +400,8 @@ fn an_agent_s_calls_are_found_by_its_grant() {
         (found[0].way, found[0].grant.as_deref()),
         (Some(Way::Agent), Some("g1"))
     );
+    let activity = |grant| reader.grant_activity(grant, NOW - 6 * MINUTE).unwrap();
+    assert_eq!(activity("g1"), (2, 1));
+    assert_eq!(activity("g2"), (1, 0));
+    assert_eq!(activity("g3"), (0, 0));
 }

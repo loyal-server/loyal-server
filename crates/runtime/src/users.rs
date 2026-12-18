@@ -34,6 +34,8 @@ pub enum Change {
     Disable { email: String },
     /// Let a disabled user in again
     Enable { email: String },
+    /// End every agent that a user connected
+    Disconnect { email: String },
     /// Delete an account or an invitation. What the app has stored about the user
     /// stays
     Delete { email: String },
@@ -99,6 +101,7 @@ pub async fn run(
     match change {
         None => {
             let all = users.list(now)?;
+            let agents = users.every_connection(now)?;
             if all.is_empty() {
                 println!("there are no users yet");
             }
@@ -123,6 +126,20 @@ pub async fn run(
                     }
                 };
                 println!("{email:<emails$}  {role:<names$}  {state}{unknown}");
+                for agent in agents.iter().filter(|one| one.email == *email) {
+                    let agent = &agent.agent;
+                    let from = runtime::agent_host(&agent.client);
+                    let used = agent
+                        .used
+                        .as_ref()
+                        .map_or("never used".to_string(), |used| format!("last used {used}"));
+                    println!(
+                        "  agent {} from {from}: {}. Until {}, {used}",
+                        agent.name,
+                        agent.scopes.join(" "),
+                        agent.ends
+                    );
+                }
             }
             Ok(())
         }
@@ -176,6 +193,24 @@ pub async fn run(
             let is_found =
                 audit.record_when(&entry, || users.set_disabled(&email, false), |found| *found)?;
             found(is_found, &email, done)
+        }
+        Some(Change::Disconnect { email }) => {
+            let entry = record("users.disconnect", subject(&email)?, None);
+            let ended = audit.record_when(
+                &entry,
+                || users.disconnect_all(&email),
+                |ended| ended.is_some_and(|count| count > 0),
+            )?;
+            match ended {
+                Some(0) => found(true, &email, format!("{email} has no agents")),
+                Some(1) => found(true, &email, format!("disconnected the agent of {email}")),
+                Some(count) => found(
+                    true,
+                    &email,
+                    format!("disconnected {count} agents of {email}"),
+                ),
+                None => found(false, &email, String::new()),
+            }
         }
         Some(Change::Delete { email }) => {
             let done =

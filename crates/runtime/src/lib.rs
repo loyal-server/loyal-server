@@ -48,6 +48,7 @@ pub use admin::{
     new_code as admin_code, serve as serve_admin,
 };
 pub use app::{App, Client, Endpoint, credentials};
+pub use auth::agents::host as agent_host;
 pub use auth::{
     LINK_TIME, Need, SIGN_IN, email_subject, escape, go_to, hash, new_id, next_page, now, secret,
 };

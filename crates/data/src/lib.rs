@@ -27,7 +27,7 @@ pub use snapshots::{Restore, Snapshot, now};
 pub use system::{Stored, System};
 pub use users::{
     AGENT_ACCESS, Agent, Code, Connected, ConnectedAgent, Exchanged, Grant, Issued, NewCode,
-    NewGrant, NewPair, REFRESH_GRACE, Revoked,
+    NewGrant, NewPair, REFRESH_GRACE, Revoked, UserAgent,
 };
 pub use users::{
     Ends, Entering, Entry, Hash, LONGEST as LONGEST_SESSION, Linked, Listed, NewIdentity,

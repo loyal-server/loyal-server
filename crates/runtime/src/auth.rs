@@ -42,6 +42,7 @@ use crate::mail::{Letter, Mail};
 use crate::request::{self, Way as Using};
 use crate::room::Room;
 use crate::{Result, is_email, needs_data};
+use app_data::admins::{Admins, AgentsOff};
 use app_data::audit::{Actor, Audit, NewEntry};
 
 pub use pages::escape;
@@ -134,12 +135,28 @@ pub struct Auth {
     consents: agents::Consents,
     /// Only to read what agents did.
     data: Option<Folder>,
+    /// What operators turned off for agents. With the users.
+    admins: Option<Arc<Admins>>,
 }
 
 impl Auth {
     /// `None` if the app has no users.
     pub(crate) fn users(&self) -> Option<&Arc<Users>> {
         self.users.as_ref()
+    }
+
+    /// What operators turned off for agents. If that cannot be read, everything.
+    pub(crate) fn agents_off(&self) -> AgentsOff {
+        let Some(admins) = &self.admins else {
+            return AgentsOff::default();
+        };
+        admins.agents_off().unwrap_or_else(|problem| {
+            log_warn!("what is off for agents cannot be read, so all of it is: {problem}");
+            AgentsOff {
+                app: true,
+                ..AgentsOff::default()
+            }
+        })
     }
 
     /// `style` is what the app has in its `auth.css`. Credentials of providers come
@@ -153,10 +170,14 @@ impl Auth {
         need: Need,
         fetcher: Arc<Fetcher>,
     ) -> Result<Self> {
-        let (users, audit) = match (&app.roles[..], data) {
-            ([], _) => (None, None),
+        let (users, audit, admins) = match (&app.roles[..], data) {
+            ([], _) => (None, None, None),
             (_, None) => return Err(needs_data()),
-            (_, Some(data)) => (Some(data.users()?.into()), Some(data.audit()?.into())),
+            (_, Some(data)) => (
+                Some(data.users()?.into()),
+                Some(data.audit()?.into()),
+                Some(data.admins()?.into()),
+            ),
         };
         Ok(Self {
             users,
@@ -181,6 +202,7 @@ impl Auth {
             clients: agents::Clients::new(fetcher),
             consents: agents::Consents::default(),
             data: data.map(agents::reading),
+            admins,
         })
     }
 }

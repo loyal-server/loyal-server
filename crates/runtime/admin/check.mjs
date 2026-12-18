@@ -261,6 +261,8 @@ try {
   await check("one table, changing a row");
   await go("/users");
   await check("users");
+  await go("/agents");
+  await check("agents");
   await go("/settings");
   await check("settings");
   await go("/logs");
