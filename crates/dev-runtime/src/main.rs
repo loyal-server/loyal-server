@@ -138,6 +138,7 @@ async fn run(port: &str, admin: &str, data: Arc<Folder>) -> Result<()> {
                 let loading = load(&bundle, seed.as_deref(), &env, &data, &mut last_seed);
                 reply(&match loading.await {
                     Ok((version, endpoints)) => {
+                        let endpoints = Arc::new(endpoints);
                         // For the dashboard's logs, once the app stores something,
                         // so that apps that do not get no folder.
                         if !is_recording && (data.has_data() || data.has(app_data::SYSTEM)) {
@@ -153,13 +154,14 @@ async fn run(port: &str, admin: &str, data: Arc<Folder>) -> Result<()> {
                             roles: app.roles.clone(),
                             address: Address::Local,
                             port: address.port(),
+                            endpoints: endpoints.clone(),
                         });
                         dashboard.set_about(AdminAbout {
                             app: app.name.clone(),
                             version: app.version.clone(),
                             environment: Some("development".into()),
                         });
-                        loaded = Some((version, endpoints.into()));
+                        loaded = Some((version, endpoints));
                         Ok(app)
                     }
                     Err(problem) => {

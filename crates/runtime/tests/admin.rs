@@ -73,6 +73,8 @@ impl Server {
         let mut bundle = NamedTempFile::new().unwrap();
         let files = Files::from([(SERVER.to_string(), app.into())]);
         bundle.write_all(&pack(&files).unwrap()).unwrap();
+        // Read only if it does not start.
+        let errors = NamedTempFile::new().unwrap();
         let mut child = Command::new(RUNTIME)
             .args(["serve", "--port", "0"])
             .arg(bundle.path())
@@ -81,7 +83,7 @@ impl Server {
             .env("ADMIN_ADDRESS", "127.0.0.1:0")
             .envs(environment.iter().copied())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(errors.reopen().unwrap())
             .spawn()
             .unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
@@ -111,7 +113,10 @@ impl Server {
             }
         }
         // Without a code, the lines end with the dashboard's.
-        let port = port.unwrap_or_else(|| panic!("no dashboard in:\n{said}"));
+        let port = port.unwrap_or_else(|| {
+            let errors = std::fs::read_to_string(errors.path()).unwrap_or_default();
+            panic!("no dashboard in:\n{said}\n{errors}")
+        });
         Self {
             child,
             port,
@@ -600,7 +605,7 @@ fn the_dashboard_can_be_off_or_elsewhere() {
             .unwrap();
         file
     };
-    let first_lines = |environment: &[(&str, &str)]| {
+    let start = |environment: &[(&str, &str)]| {
         let mut child = Command::new(RUNTIME)
             .args(["serve", "--port", "0"])
             .arg(bundle.path())
@@ -625,6 +630,18 @@ fn the_dashboard_can_be_off_or_elsewhere() {
             .unwrap();
         child.wait().unwrap();
         said + &error
+    };
+    let first_lines = |environment: &[(&str, &str)]| {
+        // A worker that the last server was starting can hold its lock on the
+        // folder for a moment after the server is gone.
+        for _ in 0..50 {
+            let said = start(environment);
+            if !said.contains("another server is using it") {
+                return said;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the data folder stays locked");
     };
     let said = first_lines(&[("ADMIN_ADDRESS", "off")]);
     assert!(!said.contains("Admin"), "{said}");
@@ -1008,4 +1025,148 @@ fn production_asks_before_changing() {
     // Looking needs no confirmation.
     assert_eq!(server.get("/api/users", &rob).status, 200);
     assert!(!audit_of(data).contains("FAILED"));
+}
+
+#[test]
+fn admins_call_endpoints_as_users() {
+    let endpoint = |name: &str, more: &str| {
+        format!(
+            "['{name}.js', {{ name: '{name}', path: '/api/{name}', {more}, output: {{ type: 'string' }},
+              handler: ({{ user, input }}) => JSON.stringify([user && user.email, input]) }}],"
+        )
+    };
+    let endpoints = [
+        endpoint("look", "access: 'public', method: 'GET', description: 'Looks'"),
+        endpoint(
+            "order",
+            "access: ['staff'], input: { type: 'object', properties: { count: { type: 'integer', minimum: 1, maximum: 9 } }, required: ['count'], additionalProperties: false }, errors: { gone: { status: 410, message: 'It is gone' } }",
+        ),
+        "['gone.js', { name: 'gone', path: '/api/gone', access: 'public', errors: { gone: { status: 410, message: 'It is gone' } }, handler: ({ error }) => { throw error('gone'); } }],".into(),
+    ];
+    let app = format!(
+        "export default {{ config: {{ name: 'shop', version: '2', roles: ['customer', 'staff'], signIn: {{ signUp: 'invited', password: true }} }}, endpoints: [{}] }};",
+        endpoints.concat()
+    );
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let server = Server::start_app(data, &[], &app);
+    let [rob, ann, sam] = three_admins(data, &server);
+    let users = app_data::Folder::new(data).users().unwrap();
+    for (id, email, role) in [
+        ("u1", "kim@a.example", "staff"),
+        ("u2", "lee@a.example", "customer"),
+    ] {
+        let user = app_data::User {
+            id: id.into(),
+            email: email.into(),
+            role: role.into(),
+        };
+        users.put(&user, 0).unwrap();
+    }
+
+    // Everyone sees what there is.
+    let list = server.get("/api/endpoints", &sam);
+    assert_eq!(list.status, 200, "{}", list.body);
+    let list = list.json();
+    let order = &list["endpoints"][1];
+    assert_eq!(
+        (
+            &order["name"],
+            &order["access"],
+            &order["changes"],
+            &order["input"]["required"]
+        ),
+        (
+            &json!("order"),
+            &json!(["staff"]),
+            &json!(true),
+            &json!(["count"])
+        ),
+        "{order}"
+    );
+    assert_eq!(list["endpoints"][0]["changes"], false);
+    assert_eq!(list["endpoints"][0]["description"], "Looks");
+
+    // Viewers do not call.
+    let call = |cookie: &str, body: Value| server.post("/api/endpoints/call", cookie, &body);
+    assert_eq!(call(&sam, json!({ "name": "look" })).status, 403);
+    // Without ENVIRONMENT_NAME, this is production: changes are confirmed first.
+    let unconfirmed = call(
+        &ann,
+        json!({ "name": "order", "input": { "count": 2 }, "as": "kim@a.example" }),
+    );
+    assert_eq!(unconfirmed.status, 428, "{}", unconfirmed.body);
+    let looked = call(&ann, json!({ "name": "look" }));
+    assert_eq!(looked.status, 200, "{}", looked.body);
+    let looked = looked.json();
+    assert_eq!(
+        (&looked["status"], &looked["body"]),
+        (&json!(200), &json!("[null,null]"))
+    );
+    assert!(looked["tookMs"].as_f64().unwrap() > 0.0);
+
+    // As the user, with their role.
+    let as_kim = json!({ "name": "order", "input": { "count": 2 }, "as": " Kim@A.example", "confirm": true });
+    let ordered = call(&ann, as_kim).json();
+    assert_eq!(ordered["status"], 200, "{ordered}");
+    assert_eq!(ordered["body"], r#"["kim@a.example",{"count":2}]"#);
+    let request = ordered["requestId"].as_str().unwrap().to_string();
+    let as_lee =
+        json!({ "name": "order", "input": { "count": 2 }, "as": "lee@a.example", "confirm": true });
+    let refused = call(&rob, as_lee).json();
+    assert_eq!(
+        (&refused["status"], &refused["body"]["error"]["code"]),
+        (&json!(403), &json!("not_allowed"))
+    );
+    let visitor = call(
+        &rob,
+        json!({ "name": "order", "input": { "count": 2 }, "confirm": true }),
+    )
+    .json();
+    assert_eq!(visitor["status"], 401);
+    // The endpoint's checks.
+    let wrong =
+        json!({ "name": "order", "input": { "count": 0 }, "as": "kim@a.example", "confirm": true });
+    let wrong = call(&ann, wrong).json();
+    assert_eq!(
+        (&wrong["status"], &wrong["body"]["error"]["code"]),
+        (&json!(400), &json!("invalid_input"))
+    );
+    let gone = call(&ann, json!({ "name": "gone", "confirm": true })).json();
+    assert_eq!(
+        (&gone["status"], &gone["body"]["error"]["message"]),
+        (&json!(410), &json!("It is gone"))
+    );
+    // Not for the dashboard to answer.
+    assert_eq!(call(&ann, json!({ "name": "nothing" })).status, 404);
+    let nobody = json!({ "name": "look", "as": "nobody@a.example" });
+    assert_eq!(call(&ann, nobody).status, 404);
+    users.set_disabled("kim@a.example", true).unwrap();
+    let disabled = json!({ "name": "look", "as": "kim@a.example" });
+    assert_eq!(call(&ann, disabled).status, 400);
+
+    // In the logs with the way admin, and the user.
+    let mut logs = Value::Null;
+    eventually(|| {
+        logs = server
+            .get(&format!("/api/logs?request={request}"), &sam)
+            .json();
+        logs["entries"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty())
+    });
+    let entry = &logs["entries"][0];
+    assert_eq!(
+        (&entry["way"], &entry["user"], &entry["name"]),
+        (&json!("admin"), &json!("u1"), &json!("order")),
+        "{entry}"
+    );
+    let all = audit_of(data);
+    for expected in [
+        "admin ann  endpoint.call  order  (as user u1)\n".to_string(),
+        "admin ann  endpoint.call  look  (as a visitor)\n".into(),
+        "admin rob  endpoint.call  order  (as user u2)  FAILED".into(),
+    ] {
+        assert!(all.contains(&expected), "{expected:?} in {all}");
+    }
 }

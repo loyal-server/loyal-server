@@ -22,7 +22,7 @@ use tokio::sync::Semaphore;
 
 use crate::address::{Address, Foreign};
 use crate::app::{App, Endpoint};
-use crate::auth::{Auth, Need, admit};
+use crate::auth::{Auth, Identity, Need, admit};
 use crate::client::Proxies;
 use crate::connection::{self, Limits};
 use crate::database::{self, Queries};
@@ -34,6 +34,7 @@ use crate::pool::{Answer, Options, QUEUE_TIME, Rules};
 use crate::program::{Failure, Passed, Program};
 use crate::queue::Gate;
 use crate::rate::{Rates, network};
+use crate::request::Way as Using;
 use crate::request::{self, Kind, RequestId};
 use crate::room::Room;
 use crate::schema::{Invalid, Schema};
@@ -308,34 +309,9 @@ impl Server {
         let proxy_id = proxy_id.and_then(|value| value.to_str().ok());
         let proxy_id = proxy_id.map(|value| app_data::telemetry::cut(value, 100).to_string());
         let (mut response, facts) = request::within(id, self.answer_as(request, peer)).await;
-        let status = response.status().as_u16();
-        if let Some(kind) = facts.kind {
-            // Files that work are many, and only counted.
-            let store = kind != Kind::File || status >= 400;
-            let request = app_data::telemetry::Request {
-                id: id.number() as i64,
-                kind,
-                name: facts.name.unwrap_or(path),
-                method,
-                status,
-                error: facts.error,
-                took_us: started.elapsed().as_micros() as i64,
-                queued_us: (kind == Kind::Endpoint).then_some(facts.queued.as_micros() as i64),
-                writing_us: (kind == Kind::Endpoint)
-                    .then(|| facts.writing.load(Ordering::Relaxed) as i64),
-                memory: facts.memory.map(|bytes| bytes as i64),
-                bytes_in,
-                bytes_out: response
-                    .body()
-                    .size_hint()
-                    .exact()
-                    .map(|bytes| bytes as i64),
-                user: facts.user,
-                way: facts.way,
-                proxy_id,
-            };
-            telemetry::request(request, store);
-        }
+        record(
+            id, started, method, path, bytes_in, &response, facts, proxy_id,
+        );
         let id = HeaderValue::from_str(&id.to_string()).expect("is ASCII");
         response.headers_mut().insert(REQUEST_ID, id);
         response
@@ -377,6 +353,49 @@ impl Server {
             });
         }
         client
+    }
+}
+
+/// The request's row in the telemetry. `name` is the path, unless the facts name
+/// an endpoint.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record(
+    id: RequestId,
+    started: Instant,
+    method: String,
+    path: String,
+    bytes_in: Option<i64>,
+    response: &Response<Body>,
+    facts: request::Facts,
+    proxy_id: Option<String>,
+) {
+    let status = response.status().as_u16();
+    if let Some(kind) = facts.kind {
+        // Files that work are many, and only counted.
+        let store = kind != Kind::File || status >= 400;
+        let request = app_data::telemetry::Request {
+            id: id.number() as i64,
+            kind,
+            name: facts.name.unwrap_or(path),
+            method,
+            status,
+            error: facts.error,
+            took_us: started.elapsed().as_micros() as i64,
+            queued_us: (kind == Kind::Endpoint).then_some(facts.queued.as_micros() as i64),
+            writing_us: (kind == Kind::Endpoint)
+                .then(|| facts.writing.load(Ordering::Relaxed) as i64),
+            memory: facts.memory.map(|bytes| bytes as i64),
+            bytes_in,
+            bytes_out: response
+                .body()
+                .size_hint()
+                .exact()
+                .map(|bytes| bytes as i64),
+            user: facts.user,
+            way: facts.way,
+            proxy_id,
+        };
+        telemetry::request(request, store);
     }
 }
 
@@ -687,6 +706,49 @@ async fn call(
         Err(response) => return response,
     };
     drop(body);
+    run(endpoints, index, caller, input).await
+}
+
+/// A call from the admin dashboard, as `caller` or a visitor, with the input as
+/// JSON. Only the limits per client do not apply, since the dashboard is not one.
+pub(crate) async fn call_from_admin(
+    endpoints: &Endpoints,
+    index: usize,
+    caller: Option<Identity>,
+    body: &[u8],
+) -> Response<Body> {
+    let endpoint = &endpoints.app.endpoints[index];
+    request::note(|facts| {
+        facts.kind = Some(Kind::Endpoint);
+        facts.name = Some(endpoint.name.clone());
+        facts.user = caller.as_ref().map(|caller| caller.user.id.clone());
+        facts.way = Some(Using::Admin);
+    });
+    let (access, scope) = (&endpoint.access, endpoint.scope.as_deref());
+    let caller = match admit(access, scope, &endpoints.app.roles, caller) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal.response(),
+    };
+    let most_kb = endpoint.limits.body_kb;
+    if body.len() > most_kb * 1024 {
+        let message = format!("The request is larger than {most_kb} kB");
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", &message);
+    }
+    let input = match input(endpoint, Way::Name, "", body) {
+        Ok(input) => RawValue::from_string(input).expect("was just written"),
+        Err(response) => return response,
+    };
+    run(endpoints, index, caller, input).await
+}
+
+/// Runs a call that has been let in, with input that has been checked.
+async fn run(
+    endpoints: &Endpoints,
+    index: usize,
+    caller: Option<Identity>,
+    input: Box<RawValue>,
+) -> Response<Body> {
+    let endpoint = &endpoints.app.endpoints[index];
     let passed = Passed { input, caller };
     let name = &endpoint.name;
     let asked = Instant::now();

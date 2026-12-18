@@ -290,3 +290,23 @@ textarea {
 }
 
 code { font-family: ui-monospace, monospace; font-size: 0.85rem; overflow-wrap: anywhere; }
+
+/* Endpoints: the form from the input schema, and the answer. */
+.call fieldset {
+  border: 1px solid var(--line);
+  border-radius: 0.3rem;
+  margin: 0 0 0.8rem;
+  padding: 0.4rem 0.8rem 0.6rem;
+  max-width: 40rem;
+}
+
+.call legend { font-weight: 600; padding: 0 0.3rem; }
+.call .field { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; margin: 0.5rem 0; }
+.call .field.check { flex-direction: row; align-items: center; }
+.call .field textarea { width: 100%; }
+.call p.check { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; margin: 0.3rem 0; }
+.call .items { padding-left: 1.4rem; margin: 0.3rem 0; }
+.call .items li { display: flex; align-items: flex-end; gap: 0.5rem; }
+.call textarea.code { width: 100%; max-width: 40rem; }
+.result pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30rem; overflow: auto; }
+details pre { white-space: pre-wrap; }

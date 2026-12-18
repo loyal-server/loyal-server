@@ -6,6 +6,7 @@
 //! the server that apps ship in. The development runtime has a gate of its own,
 //! which lets the developer in.
 
+mod calling;
 mod changing;
 mod reading;
 mod sign_in;
@@ -29,6 +30,7 @@ use axum::extract::Request;
 use crate::Result;
 use crate::address::Address;
 use crate::connection::{self, Limits};
+use crate::http::Endpoints;
 use crate::http::{error, json_response, not_found, wrong_method};
 use crate::settings::Declared;
 
@@ -81,6 +83,8 @@ pub struct Running {
     pub address: Address,
     /// Of the app, for links without `PUBLIC_URL`.
     pub port: u16,
+    /// For calls.
+    pub endpoints: Arc<Endpoints>,
 }
 
 /// Where the dashboard listens, and its public address, if it has one.
@@ -370,11 +374,15 @@ impl Dashboard {
             let status = StatusCode::UNSUPPORTED_MEDIA_TYPE;
             return Err(error(status, "not_json", "Send JSON"));
         }
-        let reading = Limited::new(body, BODY_KB * 1024).collect();
+        let most_kb = match parts.uri.path() {
+            calling::CALL => calling::CALL_KB,
+            _ => BODY_KB,
+        };
+        let reading = Limited::new(body, most_kb * 1024).collect();
         let body = match tokio::time::timeout(BODY_TIME, reading).await {
             Ok(Ok(body)) => body.to_bytes().to_vec(),
             Ok(Err(_)) => {
-                let message = format!("The request is larger than {BODY_KB} kB");
+                let message = format!("The request is larger than {most_kb} kB");
                 return Err(error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", &message));
             }
             Err(_) => {
@@ -422,6 +430,9 @@ impl Dashboard {
                 .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/"))) =>
             {
                 changing::answer(self, asked).await
+            }
+            path if path == calling::LIST || path.starts_with("/api/endpoints/") => {
+                calling::answer(self, asked).await
             }
             path if reading::PATHS.contains(&path) => {
                 self.admin(&asked, Role::Viewer)?;

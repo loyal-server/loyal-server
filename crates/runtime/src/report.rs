@@ -44,6 +44,7 @@ pub fn way_name(request: &Request) -> Option<&'static str> {
     request.way.map(|way| match way {
         Way::Browser => "browser",
         Way::Token => "token",
+        Way::Admin => "admin",
     })
 }
 

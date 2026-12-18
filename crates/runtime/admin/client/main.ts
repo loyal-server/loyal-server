@@ -5,6 +5,7 @@ import { admins } from "./admins.ts";
 import { audit } from "./audit.ts";
 import { may, setState } from "./change.ts";
 import { type Child, fill, h } from "./dom.ts";
+import { endpoints } from "./endpoints.ts";
 import { logs } from "./logs.ts";
 import { metrics } from "./metrics.ts";
 import { overview } from "./overview.ts";
@@ -19,6 +20,7 @@ let state: State;
 /// Screens by path. Later steps add more.
 const screens: { path: string; title: string; show: () => Promise<Node[]>; owners?: boolean }[] = [
   { path: "/", title: "Overview", show: () => overview(state) },
+  { path: "/endpoints", title: "Endpoints", show: endpoints },
   { path: "/users", title: "Users", show: users },
   { path: "/settings", title: "Settings", show: settings },
   { path: "/logs", title: "Logs", show: logs },

@@ -104,6 +104,8 @@ impl Kind {
 pub enum Way {
     Browser,
     Token,
+    /// From the admin dashboard. Stored as 2.
+    Admin,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -395,6 +397,7 @@ fn request(row: &rusqlite::Row) -> rusqlite::Result<Request> {
         user: row.get(12)?,
         way: row.get::<_, Option<i64>>(13)?.map(|way| match way {
             0 => Way::Browser,
+            2 => Way::Admin,
             _ => Way::Token,
         }),
         proxy_id: row.get(14)?,

@@ -604,8 +604,9 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
     };
     let declared = Declared::of(endpoints.app());
     let roles = endpoints.app().roles.clone();
+    let endpoints = Arc::new(endpoints);
     let server = Server::new(
-        endpoints.into(),
+        endpoints.clone(),
         bundle.into(),
         public.clone().into(),
         proxies,
@@ -626,6 +627,7 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
             roles,
             address: public,
             port: address.port(),
+            endpoints,
         });
         let listener = runtime::listen(socket)?;
         let address = listener.local_addr().map_err(|error| error.to_string())?;

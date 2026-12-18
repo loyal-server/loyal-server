@@ -128,6 +128,11 @@ pub struct Auth {
 }
 
 impl Auth {
+    /// `None` if the app has no users.
+    pub(crate) fn users(&self) -> Option<&Arc<Users>> {
+        self.users.as_ref()
+    }
+
     /// `style` is what the app has in its `auth.css`. Credentials of providers come
     /// from the environment, or else from `more`.
     pub fn start(
