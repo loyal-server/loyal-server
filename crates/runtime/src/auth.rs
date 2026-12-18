@@ -38,6 +38,7 @@ use crate::http::{
 };
 use crate::log::{log_error, log_warn};
 use crate::mail::{Letter, Mail};
+use crate::request::{self, Way as Using};
 use crate::room::Room;
 use crate::{Result, is_email, needs_data};
 
@@ -322,7 +323,10 @@ impl Server {
                 let response = error(StatusCode::UNAUTHORIZED, "invalid_token", message);
                 challenge(response, "Bearer error=\"invalid_token\"")
             };
-            return caller.ok_or_else(invalid).map(Some);
+            let caller = caller.ok_or_else(invalid)?;
+            let id = caller.user.id.clone();
+            request::note(|facts| (facts.user, facts.way) = (Some(id), Some(Using::Token)));
+            return Ok(Some(caller));
         }
         let user = self.user(method, headers)?;
         let via = Via::Browser;
@@ -361,6 +365,8 @@ impl Server {
                 }
             });
         }
+        let id = user.id.clone();
+        request::note(|facts| (facts.user, facts.way) = (Some(id), Some(Using::Browser)));
         Ok(Some(user))
     }
 

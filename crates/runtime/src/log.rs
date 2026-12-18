@@ -8,13 +8,14 @@
 //! carries the request's ID.
 
 use std::fmt::{self, Write as _};
-use std::future::Future;
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use serde_json::json;
+
+use crate::request::{self, RequestId, milliseconds};
 
 pub const LOG_FORMAT: &str = "LOG_FORMAT";
 pub const LOG_LEVEL: &str = "LOG_LEVEL";
@@ -57,90 +58,8 @@ impl Level {
     }
 }
 
-/// Identifies one request. It grows with time, which makes it fast to store
-/// and to sort, and its last 20 bits are random, so that it says little about
-/// how many requests there are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RequestId(u64);
-
-/// Crockford's base 32: no I, L, O or U, which could be misread.
-const DIGITS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const RANDOM_BITS: u32 = 20;
-
-impl RequestId {
-    pub fn new() -> Self {
-        let mut random = [0; 4];
-        aws_lc_rs::rand::fill(&mut random).expect("the system has random numbers");
-        let random = u64::from(u32::from_le_bytes(random)) & ((1 << RANDOM_BITS) - 1);
-        Self(milliseconds(SystemTime::now()) << RANDOM_BITS | random)
-    }
-
-    pub fn number(self) -> u64 {
-        self.0
-    }
-
-    pub fn from_number(number: u64) -> Self {
-        Self(number)
-    }
-
-    /// The other way around from showing it. Small letters and misread ones are
-    /// accepted, as people type them.
-    pub fn parse(text: &str) -> Option<Self> {
-        if text.is_empty() || text.len() > 13 {
-            return None;
-        }
-        let mut number: u64 = 0;
-        for byte in text.bytes() {
-            let byte = match byte.to_ascii_uppercase() {
-                b'O' => b'0',
-                b'I' | b'L' => b'1',
-                byte => byte,
-            };
-            let digit = DIGITS.iter().position(|&known| known == byte)?;
-            number = number.checked_mul(32)?.checked_add(digit as u64)?;
-        }
-        Some(Self(number))
-    }
-}
-
-impl Default for RequestId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Always 13 letters, so that IDs sort as text the same as by time.
-impl fmt::Display for RequestId {
-    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
-        let mut text = [0; 13];
-        for (place, digit) in text.iter_mut().rev().enumerate() {
-            *digit = DIGITS[(self.0 >> (5 * place) & 31) as usize];
-        }
-        out.write_str(std::str::from_utf8(&text).expect("is ASCII"))
-    }
-}
-
-tokio::task_local! {
-    static REQUEST: RequestId;
-}
-
-/// Runs `answering` with `id` as the current request.
-pub async fn within<F: Future>(id: RequestId, answering: F) -> F::Output {
-    REQUEST.scope(id, answering).await
-}
-
-/// The request being answered, if any.
-pub fn request() -> Option<RequestId> {
-    REQUEST.try_with(|id| *id).ok()
-}
-
-fn milliseconds(time: SystemTime) -> u64 {
-    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    since.as_millis() as u64
-}
-
 /// Such as 2026-12-18T09:30:00.250Z, in UTC.
-fn timestamp(milliseconds: u64) -> String {
+pub fn timestamp(milliseconds: u64) -> String {
     let (days, rest) = (milliseconds / 86_400_000, milliseconds % 86_400_000);
     let (year, month, day) = civil(days as i64);
     let (seconds, milli) = (rest / 1000, rest % 1000);
@@ -342,16 +261,18 @@ pub fn add_from(level: Level, endpoint: Option<&str>, message: &str) {
     let entry = Entry {
         time: milliseconds(SystemTime::now()),
         level,
-        request: request(),
+        request: request::id(),
         endpoint,
         message,
     };
     shared().add(style().line(&entry));
+    crate::telemetry::line(level, entry.request, endpoint, message);
 }
 
 /// Before the program ends, so that the last lines are not lost. Waits only
 /// briefly if nobody reads them.
 pub fn finish() {
+    crate::telemetry::finish();
     let (done, finished) = mpsc::sync_channel(1);
     if shared().send.try_send(Message::Finish(done)).is_ok() {
         let _ = finished.recv_timeout(Duration::from_secs(1));
@@ -423,31 +344,6 @@ mod tests {
     }
 
     #[test]
-    fn request_ids_sort_by_time_and_read_back() {
-        let first = RequestId::new();
-        std::thread::sleep(Duration::from_millis(2));
-        let second = RequestId::new();
-        assert!(first < second);
-        assert!(first.to_string() < second.to_string());
-        assert_eq!(first.to_string().len(), 13);
-        assert_eq!(RequestId::parse(&first.to_string()), Some(first));
-        let typed = first.to_string().to_lowercase().replace('0', "o");
-        assert_eq!(RequestId::parse(&typed), Some(first));
-        assert_eq!(RequestId::from_number(0).to_string(), "0000000000000");
-        assert_eq!(
-            RequestId::from_number(u64::MAX).to_string(),
-            "FZZZZZZZZZZZZ"
-        );
-        assert_eq!(RequestId::parse("FZZZZZZZZZZZZ"), Some(RequestId(u64::MAX)));
-        for wrong in ["", "G0000000000000", "U", "ZZZZZZZZZZZZZZ", "-1"] {
-            assert_eq!(RequestId::parse(wrong), None, "{wrong}");
-        }
-        // Until the year 2223, the number fits in SQLite's signed integers.
-        let later = SystemTime::UNIX_EPOCH + Duration::from_secs(8_000_000_000);
-        assert!(milliseconds(later) << RANDOM_BITS < i64::MAX as u64);
-    }
-
-    #[test]
     fn times_are_utc() {
         assert_eq!(timestamp(0), "1970-01-01T00:00:00.000Z");
         assert_eq!(timestamp(951_782_400_000), "2000-02-29T00:00:00.000Z");
@@ -457,7 +353,7 @@ mod tests {
 
     #[test]
     fn lines_are_text_or_json() {
-        let id = RequestId::from_number(1_797_586_200_250 << RANDOM_BITS);
+        let id = RequestId::from_number(1_797_586_200_250 << 20);
         let entry = Entry {
             time: 1_797_586_200_250,
             level: Level::Error,

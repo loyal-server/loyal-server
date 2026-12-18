@@ -1,5 +1,6 @@
 //! The program that apps ship in.
 
+mod logs;
 mod users;
 
 use std::collections::HashMap;
@@ -13,9 +14,9 @@ use app_bundle::{ABOUT, About, Bundle};
 use app_data::{Folder, Status};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use runtime::{
-    Address, App, DATA_DIR, Declared, Endpoints, LOG_FORMAT, LOG_LEVEL, LogStyle, MAIL_FROM, Mail,
-    Need, Options, Outside, PUBLIC_URL, Proxies, Result, SMTP_URL, SNAPSHOTS, Server, Smtp,
-    TRUSTED_PROXIES,
+    Address, App, DATA_DIR, Declared, Endpoints, KeepTelemetry, LOG_FORMAT, LOG_LEVEL, LogStyle,
+    MAIL_FROM, Mail, Need, Options, Outside, PUBLIC_URL, Proxies, Result, SMTP_URL, SNAPSHOTS,
+    Server, Smtp, TELEMETRY_DAYS, TELEMETRY_MB, TRUSTED_PROXIES,
 };
 
 /// Lets the CLI read our version and system from the file.
@@ -77,6 +78,8 @@ enum Command {
         #[command(subcommand)]
         change: Option<users::Change>,
     },
+    /// Show the last requests and log lines. Also works while the app runs
+    Logs(logs::Asked),
 }
 
 #[derive(Subcommand)]
@@ -164,6 +167,7 @@ fn main_command() -> Result<()> {
         Command::Settings { bundle, change } => {
             run(settings(&open(attached, bundle)?, &data_folder()?, change))
         }
+        Command::Logs(asked) => logs::run(&data_folder()?, asked),
         Command::Users { bundle, change } => {
             let (bundle, data) = (open(attached, bundle)?, data_folder()?);
             let address = Environment::read()?.public;
@@ -228,6 +232,7 @@ struct Environment {
     proxies: Proxies,
     data: Option<Folder>,
     mail: Option<Smtp>,
+    keep: KeepTelemetry,
 }
 
 impl Environment {
@@ -252,6 +257,10 @@ impl Environment {
             proxies: Proxies::parse(value(TRUSTED_PROXIES)?.as_deref())?,
             data,
             mail: Smtp::parse(value(SMTP_URL)?.as_deref(), value(MAIL_FROM)?.as_deref())?,
+            keep: KeepTelemetry::parse(
+                value(TELEMETRY_DAYS)?.as_deref(),
+                value(TELEMETRY_MB)?.as_deref(),
+            )?,
         })
     }
 
@@ -478,11 +487,19 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         public,
         proxies,
         data,
+        keep,
         ..
     } = environment;
     let data = data.map(Arc::new);
     // Before anything in the database changes, since this fails often.
     let socket = runtime::reserve(address)?;
+    if let Some(data) = &data {
+        data.claim()?;
+        // The app works without it.
+        if let Err(problem) = runtime::start_telemetry(data, keep) {
+            eprintln!("requests are not recorded: {problem}");
+        }
+    }
     let endpoints = Endpoints::start(
         &bundle,
         &options,

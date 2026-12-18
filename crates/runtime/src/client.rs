@@ -80,7 +80,7 @@ impl Proxies {
         networks.collect::<Result<_>>().map(Self)
     }
 
-    fn trusts(&self, ip: IpAddr) -> bool {
+    pub(crate) fn trusts(&self, ip: IpAddr) -> bool {
         ip.to_canonical().is_loopback() || self.0.iter().any(|network| network.has(ip))
     }
 

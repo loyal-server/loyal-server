@@ -1,0 +1,470 @@
+//! What happened while the app ran: one row per request, and the log lines tied
+//! to it. Nothing the app needs is here, so the file can be deleted, snapshots
+//! leave it out, and restores do not change it.
+//!
+//! IDs of requests and lines grow with time: the milliseconds since 1970, moved
+//! up by 20 bits. Rows are stored in the order of time, which makes writing,
+//! finding recent ones and deleting old ones fast.
+
+use rusqlite::limits::Limit;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+
+use crate::{Result, text};
+
+/// Bits below the time in milliseconds.
+pub const TIME_SHIFT: u32 = 20;
+/// Longer lines are cut, so that one call cannot fill the file.
+pub const LONGEST_LINE: usize = 16 * 1024;
+/// Longer names, such as a path somebody made up, are cut.
+pub const LONGEST_NAME: usize = 200;
+
+/// Version 1. A file of another version is not used: deleting it loses nothing.
+const VERSION: i64 = 1;
+const TABLES: &str = "
+    -- kind: 0 for an endpoint, 1 for a file of the site, 2 for a page of our own,
+    -- such as signing in. way: 0 for a browser, 1 for a token. Times in µs.
+    CREATE TABLE requests (
+        id INTEGER PRIMARY KEY,
+        kind INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        method TEXT NOT NULL,
+        status INTEGER NOT NULL,
+        error TEXT,
+        took INTEGER NOT NULL,
+        queued INTEGER,
+        writing INTEGER,
+        memory INTEGER,
+        bytes_in INTEGER,
+        bytes_out INTEGER,
+        user TEXT,
+        way INTEGER,
+        proxy_id TEXT
+    ) STRICT;
+    CREATE INDEX requests_by_name ON requests (name, id);
+    -- level: 0 debug, 1 info, 2 warn, 3 error.
+    CREATE TABLE lines (
+        id INTEGER PRIMARY KEY,
+        request INTEGER,
+        level INTEGER NOT NULL,
+        endpoint TEXT,
+        message TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX lines_of_request ON lines (request) WHERE request IS NOT NULL;
+    -- Entries that could not be stored, per minute since 1970.
+    CREATE TABLE dropped (
+        minute INTEGER PRIMARY KEY,
+        count INTEGER NOT NULL
+    ) STRICT;";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Endpoint,
+    File,
+    Page,
+}
+
+impl Kind {
+    fn number(self) -> i64 {
+        self as i64
+    }
+
+    fn of(number: i64) -> Self {
+        match number {
+            0 => Kind::Endpoint,
+            1 => Kind::File,
+            _ => Kind::Page,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Browser,
+    Token,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request {
+    pub id: i64,
+    pub kind: Kind,
+    /// An endpoint's name, or a path without its query.
+    pub name: String,
+    pub method: String,
+    pub status: u16,
+    /// The code in the error's JSON.
+    pub error: Option<String>,
+    pub took_us: i64,
+    pub queued_us: Option<i64>,
+    pub writing_us: Option<i64>,
+    pub memory: Option<i64>,
+    pub bytes_in: Option<i64>,
+    pub bytes_out: Option<i64>,
+    pub user: Option<String>,
+    pub way: Option<Way>,
+    /// What a trusted proxy calls it.
+    pub proxy_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewLine {
+    pub at_ms: i64,
+    pub request: Option<i64>,
+    pub level: u8,
+    pub endpoint: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub id: i64,
+    pub request: Option<i64>,
+    pub level: u8,
+    pub endpoint: Option<String>,
+    pub message: String,
+}
+
+/// The first `most` bytes, at a character's start.
+pub fn cut(text: &str, most: usize) -> &str {
+    if text.len() <= most {
+        return text;
+    }
+    let mut end = most;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// When something with this ID happened, in milliseconds since 1970.
+pub fn time_of(id: i64) -> i64 {
+    id >> TIME_SHIFT
+}
+
+/// The writer. Only one process writes.
+pub struct Telemetry {
+    connection: Connection,
+    last_line: i64,
+}
+
+pub(crate) fn prepare(connection: &Connection) -> Result<()> {
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(text)?;
+    match version {
+        VERSION => Ok(()),
+        0 => {
+            // So that deleting gives space back. The file has its first page
+            // already, for the journal mode, and only VACUUM changes this.
+            // VACUUM attaches a database of its own.
+            let attached = Limit::SQLITE_LIMIT_ATTACHED;
+            let before = connection.set_limit(attached, 1).map_err(text)?;
+            let vacuum = connection.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
+            connection.set_limit(attached, before).map_err(text)?;
+            vacuum.map_err(text)?;
+            let tables = format!("BEGIN; {TABLES} PRAGMA user_version = {VERSION}; COMMIT;");
+            connection.execute_batch(&tables).map_err(text)
+        }
+        _ => Err("it is from a newer version of the server. Delete it to start a new one".into()),
+    }
+}
+
+impl Telemetry {
+    pub(crate) fn new(connection: Connection) -> Result<Self> {
+        prepare(&connection)?;
+        let last_line = connection
+            .query_row("SELECT coalesce(max(id), 0) FROM lines", [], |row| {
+                row.get(0)
+            })
+            .map_err(text)?;
+        Ok(Self {
+            connection,
+            last_line,
+        })
+    }
+
+    /// All of it, or none of it.
+    pub fn write(&mut self, requests: &[Request], lines: &[NewLine]) -> Result<()> {
+        let transaction = self.connection.transaction().map_err(text)?;
+        let mut last_line = self.last_line;
+        {
+            let mut insert = transaction
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO requests (id, kind, name, method, status, error, took,
+                        queued, writing, memory, bytes_in, bytes_out, user, way, proxy_id)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                )
+                .map_err(text)?;
+            for request in requests {
+                insert
+                    .execute(params![
+                        request.id,
+                        request.kind.number(),
+                        cut(&request.name, LONGEST_NAME),
+                        request.method,
+                        request.status,
+                        request.error,
+                        request.took_us,
+                        request.queued_us,
+                        request.writing_us,
+                        request.memory,
+                        request.bytes_in,
+                        request.bytes_out,
+                        request.user,
+                        request.way.map(|way| way as i64),
+                        request.proxy_id,
+                    ])
+                    .map_err(text)?;
+            }
+            let mut insert = transaction
+                .prepare_cached(
+                    "INSERT INTO lines (id, request, level, endpoint, message)
+                    VALUES (?1, ?2, ?3, ?4, ?5)",
+                )
+                .map_err(text)?;
+            for line in lines {
+                // Later than the last one, even if the clock went back.
+                last_line = (last_line + 1).max(line.at_ms << TIME_SHIFT);
+                let message = cut(&line.message, LONGEST_LINE);
+                let values = params![last_line, line.request, line.level, line.endpoint, message];
+                insert.execute(values).map_err(text)?;
+            }
+        }
+        transaction.commit().map_err(text)?;
+        self.last_line = last_line;
+        Ok(())
+    }
+
+    /// Notes entries that were not stored.
+    pub fn add_dropped(&self, at_ms: i64, count: u64) -> Result<()> {
+        let add = "INSERT INTO dropped (minute, count) VALUES (?1, ?2)
+            ON CONFLICT (minute) DO UPDATE SET count = count + excluded.count";
+        let count = i64::try_from(count).unwrap_or(i64::MAX);
+        let minute = at_ms / 60_000;
+        self.connection
+            .execute(add, params![minute, count])
+            .map(drop)
+            .map_err(text)
+    }
+
+    /// Deletes what happened before `oldest_ms`, and then the oldest until the
+    /// rest takes no more than `most_bytes`. Returns how many rows went.
+    pub fn trim(&mut self, oldest_ms: i64, most_bytes: u64) -> Result<usize> {
+        let mut deleted = self.delete_before(oldest_ms << TIME_SHIFT)?;
+        let start: Option<(i64, i64)> = self
+            .connection
+            .query_row(
+                "SELECT min(first), max(last) FROM (
+                    SELECT min(id) AS first, max(id) AS last FROM requests
+                    UNION ALL SELECT min(id), max(id) FROM lines)",
+                [],
+                |row| Ok(row.get::<_, Option<i64>>(0)?.zip(row.get(1)?)),
+            )
+            .map_err(text)?;
+        if let Some((first, last)) = start {
+            // A tenth of the time at once, so that this ends soon.
+            let step = ((last - first) / 10).max(1);
+            let mut before = first;
+            while self.used_bytes()? > most_bytes && before <= last {
+                before += step;
+                deleted += self.delete_before(before)?;
+            }
+        }
+        let dropped = "DELETE FROM dropped WHERE minute < ?1";
+        let minute = oldest_ms / 60_000;
+        self.connection.execute(dropped, [minute]).map_err(text)?;
+        // Frees a page with each step.
+        let mut vacuum = self
+            .connection
+            .prepare("PRAGMA incremental_vacuum")
+            .map_err(text)?;
+        let mut steps = vacuum.query([]).map_err(text)?;
+        while steps.next().map_err(text)?.is_some() {}
+        Ok(deleted)
+    }
+
+    fn delete_before(&self, id: i64) -> Result<usize> {
+        let requests = "DELETE FROM requests WHERE id < ?1";
+        let lines = "DELETE FROM lines WHERE id < ?1";
+        let deleted = self.connection.execute(requests, [id]).map_err(text)?;
+        Ok(deleted + self.connection.execute(lines, [id]).map_err(text)?)
+    }
+
+    /// Pages in use, not those that are free.
+    fn used_bytes(&self) -> Result<u64> {
+        let pragma = |name: &str| -> Result<u64> {
+            let query = format!("PRAGMA {name}");
+            let value: i64 = self
+                .connection
+                .query_row(&query, [], |row| row.get(0))
+                .map_err(text)?;
+            Ok(value as u64)
+        };
+        let pages = pragma("page_count")? - pragma("freelist_count")?;
+        Ok(pages * pragma("page_size")?)
+    }
+}
+
+/// What to show.
+#[derive(Clone, Debug, Default)]
+pub struct Filter {
+    /// Only what happened from then on, in milliseconds since 1970.
+    pub since_ms: Option<i64>,
+    pub name: Option<String>,
+    /// Only requests with a status of 500 or more or a line that is an error, and
+    /// only lines that are errors.
+    pub errors: bool,
+    pub limit: usize,
+}
+
+/// A request with its lines, or a line of the server's own.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Recorded {
+    Request(Request, Vec<Line>),
+    Line(Line),
+}
+
+impl Recorded {
+    fn id(&self) -> i64 {
+        match self {
+            Recorded::Request(request, _) => request.id,
+            Recorded::Line(line) => line.id,
+        }
+    }
+}
+
+/// Reads while the server writes.
+pub struct Reader {
+    connection: Connection,
+}
+
+const REQUEST_COLUMNS: &str = "id, kind, name, method, status, error, took, queued, writing,
+    memory, bytes_in, bytes_out, user, way, proxy_id";
+
+fn request(row: &rusqlite::Row) -> rusqlite::Result<Request> {
+    Ok(Request {
+        id: row.get(0)?,
+        kind: Kind::of(row.get(1)?),
+        name: row.get(2)?,
+        method: row.get(3)?,
+        status: row.get(4)?,
+        error: row.get(5)?,
+        took_us: row.get(6)?,
+        queued_us: row.get(7)?,
+        writing_us: row.get(8)?,
+        memory: row.get(9)?,
+        bytes_in: row.get(10)?,
+        bytes_out: row.get(11)?,
+        user: row.get(12)?,
+        way: row.get::<_, Option<i64>>(13)?.map(|way| match way {
+            0 => Way::Browser,
+            _ => Way::Token,
+        }),
+        proxy_id: row.get(14)?,
+    })
+}
+
+fn line(row: &rusqlite::Row) -> rusqlite::Result<Line> {
+    Ok(Line {
+        id: row.get(0)?,
+        request: row.get(1)?,
+        level: row.get(2)?,
+        endpoint: row.get(3)?,
+        message: row.get(4)?,
+    })
+}
+
+impl Reader {
+    pub(crate) fn new(connection: Connection) -> Result<Self> {
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(text)?;
+        match version {
+            VERSION => Ok(Self { connection }),
+            _ => Err("it is from another version of the server".into()),
+        }
+    }
+
+    /// The last of what `filter` asks for, oldest first.
+    pub fn recent(&self, filter: &Filter) -> Result<Vec<Recorded>> {
+        let since = filter.since_ms.map_or(0, |ms| ms << TIME_SHIFT);
+        let limit = filter.limit as i64;
+        let mut query = format!("SELECT {REQUEST_COLUMNS} FROM requests WHERE id >= ?1");
+        if filter.name.is_some() {
+            query += " AND name = ?3";
+        }
+        if filter.errors {
+            query += " AND (status >= 500 OR EXISTS (
+                SELECT 1 FROM lines WHERE request = requests.id AND level >= 3))";
+        }
+        query += " ORDER BY id DESC LIMIT ?2";
+        let name = filter.name.clone().unwrap_or_default();
+        let mut found = Vec::new();
+        {
+            let mut statement = self.connection.prepare(&query).map_err(text)?;
+            let values: Vec<rusqlite::types::Value> = match &filter.name {
+                Some(_) => vec![since.into(), limit.into(), name.clone().into()],
+                None => vec![since.into(), limit.into()],
+            };
+            let rows = statement
+                .query_map(params_from_iter(values), request)
+                .map_err(text)?;
+            for row in rows {
+                found.push(Recorded::Request(row.map_err(text)?, Vec::new()));
+            }
+        }
+        // Lines of the server's own, unless only one endpoint is wanted.
+        if filter.name.is_none() {
+            let least = if filter.errors { 3 } else { 0 };
+            let query = "SELECT id, request, level, endpoint, message FROM lines
+                WHERE request IS NULL AND id >= ?1 AND level >= ?3 ORDER BY id DESC LIMIT ?2";
+            let mut statement = self.connection.prepare(query).map_err(text)?;
+            let rows = statement
+                .query_map(params![since, limit, least], line)
+                .map_err(text)?;
+            for row in rows {
+                found.push(Recorded::Line(row.map_err(text)?));
+            }
+        }
+        found.sort_by_key(Recorded::id);
+        let skip = found.len().saturating_sub(filter.limit);
+        let mut found: Vec<_> = found.into_iter().skip(skip).collect();
+        for recorded in &mut found {
+            if let Recorded::Request(request, lines) = recorded {
+                *lines = self.lines_of(request.id)?;
+            }
+        }
+        Ok(found)
+    }
+
+    /// One request, if it was stored, and its lines.
+    pub fn request(&self, id: i64) -> Result<(Option<Request>, Vec<Line>)> {
+        let query = format!("SELECT {REQUEST_COLUMNS} FROM requests WHERE id = ?1");
+        let found = self
+            .connection
+            .query_row(&query, [id], request)
+            .optional()
+            .map_err(text)?;
+        Ok((found, self.lines_of(id)?))
+    }
+
+    fn lines_of(&self, request: i64) -> Result<Vec<Line>> {
+        let query = "SELECT id, request, level, endpoint, message FROM lines
+            WHERE request = ?1 ORDER BY id";
+        let mut statement = self.connection.prepare_cached(query).map_err(text)?;
+        let rows = statement.query_map([request], line).map_err(text)?;
+        rows.map(|row| row.map_err(text)).collect()
+    }
+
+    /// Entries that could not be stored since `since_ms`.
+    pub fn dropped(&self, since_ms: i64) -> Result<u64> {
+        let query = "SELECT coalesce(sum(count), 0) FROM dropped WHERE minute >= ?1";
+        let count: i64 = self
+            .connection
+            .query_row(query, [since_ms / 60_000], |row| row.get(0))
+            .map_err(text)?;
+        Ok(count as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests;

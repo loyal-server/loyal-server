@@ -308,11 +308,15 @@ fn requests_have_ids_in_answers_errors_and_the_log() {
         ("bad", "throw new Error('broken');"),
     ]);
     let server = Server::start_with(&files, &[], &[("LOG_FORMAT", "json")]);
+    // IDs sort by the millisecond, and in the same one at random.
+    let pause = || std::thread::sleep(Duration::from_millis(2));
     let health = server.get("/_app/health");
     let id = |answer: &Answer| answer.header("x-request-id").unwrap().to_string();
     assert_eq!(id(&health).len(), 13);
+    pause();
     let ok = server.call("ok", "");
     assert_eq!(ok.status, 200);
+    pause();
     let bad = server.call("bad", "");
     assert_eq!(bad.status, 500);
     let body: serde_json::Value = serde_json::from_str(&bad.body).unwrap();
@@ -371,6 +375,124 @@ fn requests_have_ids_in_answers_errors_and_the_log() {
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(&format!("{name} must be")), "{error}");
     }
+}
+
+/// What `logs` prints, once it has `expected`.
+fn logs(data: &Path, arguments: &[&str], expected: &str) -> String {
+    let start = Instant::now();
+    loop {
+        let output = Command::new(RUNTIME)
+            .arg("logs")
+            .args(arguments)
+            .env("DATA_DIR", data)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let problem = String::from_utf8(output.stderr).unwrap();
+        if text.contains(expected) {
+            assert!(output.status.success(), "{problem}");
+            return text;
+        }
+        let is_late = start.elapsed() > Duration::from_secs(10);
+        assert!(!is_late, "no {expected:?} in:\n{text}{problem}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn requests_and_lines_are_recorded() {
+    let data = TempDir::new().unwrap();
+    let path = data.path().to_str().unwrap();
+    let mut files = app(&[
+        ("ok", "log('fine'); return 1;"),
+        ("bad", "log('trying'); throw new Error('broken');"),
+    ]);
+    files.insert("client/index.html".into(), "<p>page".into());
+    let environment = [("DATA_DIR", path), ("TELEMETRY_DAYS", "3")];
+    let server = Server::start_with(&files, &[], &environment);
+    let id = |answer: &Answer| answer.header("x-request-id").unwrap().to_string();
+    // IDs sort by the millisecond, and in the same one at random.
+    let pause = || std::thread::sleep(Duration::from_millis(2));
+    let ok = server.call("ok", "");
+    pause();
+    let bad = server.call("bad", "");
+    assert_eq!(server.get("/").status, 200);
+    assert_eq!(server.get("/_app/health").status, 200);
+    pause();
+    let missing = server.get("/missing.js");
+    assert_eq!(missing.status, 404);
+    pause();
+    let proxied = server.send("POST /api/ok", "x-request-id: from-proxy\r\n", "");
+    pause();
+    let last = server.call("ok", "");
+
+    let all = logs(data.path(), &[], &id(&last));
+    let ids: Vec<_> = [&ok, &bad, &missing, &proxied, &last].map(id).into();
+    let mut at = 0;
+    for id in &ids {
+        let found = all[at..]
+            .find(id.as_str())
+            .unwrap_or_else(|| panic!("{id} in {all}"));
+        at += found;
+    }
+    assert!(all.contains("POST ok  200"), "{all}");
+    assert!(all.contains("POST bad  500 internal"), "{all}");
+    assert!(
+        all.contains("    trying\n    error: failed: Error: broken\n"),
+        "{all}"
+    );
+    assert!(all.contains("GET /missing.js  404 not_found"), "{all}");
+    assert!(!all.contains("health") && !all.contains("GET /  "), "{all}");
+
+    let one = logs(
+        data.path(),
+        &["--request", &id(&bad).to_lowercase()],
+        "broken",
+    );
+    assert!(one.contains("    kind: endpoint"), "{one}");
+    assert!(one.contains("at Object.handler"), "{one}");
+    let one = logs(data.path(), &["--request", &id(&proxied)], "proxy");
+    // Requests from this computer count as from a proxy that we trust.
+    assert!(one.contains("    proxy's ID: from-proxy"), "{one}");
+
+    let errors = logs(data.path(), &["--errors", "--since", "1h"], &id(&bad));
+    assert!(!errors.contains(&id(&ok)), "{errors}");
+    let named = logs(
+        data.path(),
+        &["--endpoint", "ok", "--limit", "2"],
+        &id(&last),
+    );
+    assert!(
+        named.contains(&id(&proxied)) && !named.contains(&id(&ok)),
+        "{named}"
+    );
+    let json = logs(data.path(), &["--json", "--endpoint", "bad"], &id(&bad));
+    let json: serde_json::Value = serde_json::from_str(json.trim()).unwrap();
+    assert_eq!(json["status"], 500);
+    assert_eq!(json["lines"][1]["level"], "error");
+    assert_eq!(json["lines"][1]["endpoint"], "bad");
+
+    for wrong in [&["--request", "nonsense!"][..], &["--since", "soon"]] {
+        let output = Command::new(RUNTIME)
+            .arg("logs")
+            .args(wrong)
+            .env("DATA_DIR", data.path())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+    }
+    drop(server);
+
+    let output = Command::new(RUNTIME)
+        .args(["serve", "--port", "0"])
+        .arg(save(&files).path())
+        .env("DATA_DIR", data.path())
+        .env("TELEMETRY_MB", "1")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("TELEMETRY_MB must be"), "{error}");
 }
 
 #[test]

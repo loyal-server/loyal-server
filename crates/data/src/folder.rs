@@ -12,12 +12,15 @@ use crate::database::{Database, Rights};
 use crate::migrations::{self, Applied, Migration, Refused};
 use crate::snapshots::{self, Snapshot};
 use crate::system::{self, Stored, System};
+use crate::telemetry::{Reader, Telemetry};
 use crate::users::Users;
 use crate::{Result, set_up, text};
 
 pub const APP: &str = "app.db";
 /// The server's own.
 const SYSTEM: &str = "system.db";
+/// What happened, which snapshots and restores leave alone.
+pub const TELEMETRY: &str = "telemetry.db";
 /// In the order in which they are copied. What the app stores can refer to
 /// something in the other, so that must be the later state.
 pub const FILES: [&str; 2] = [APP, SYSTEM];
@@ -289,6 +292,36 @@ impl Folder {
         }
     }
 
+    /// For the one process that writes it, the server. Writes do not wait for the
+    /// disk: after a power cut, the last moments may be missing.
+    pub fn telemetry(&self) -> Result<Telemetry> {
+        self.create().map_err(|error| self.problem(error))?;
+        let path = self.path.join(TELEMETRY);
+        let problem = |problem| format!("{}: {problem}", path.display());
+        let connection = self.connect_to(TELEMETRY)?;
+        let fast = || {
+            connection.pragma_update(None, "synchronous", "NORMAL")?;
+            connection.pragma_update(None, "fullfsync", false)?;
+            connection.pragma_update(None, "checkpoint_fullfsync", false)
+        };
+        fast().map_err(|error| problem(text(error)))?;
+        Telemetry::new(connection).map_err(problem)
+    }
+
+    /// `None` if nothing was recorded yet. Works while the server writes.
+    pub fn telemetry_reader(&self) -> Result<Option<Reader>> {
+        let path = self.path.join(TELEMETRY);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let problem = |problem| format!("{}: {problem}", path.display());
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let connection = Connection::open_with_flags(&path, flags)
+            .and_then(|connection| set_up(&connection).map(|()| connection))
+            .map_err(|error| problem(text(error)))?;
+        Reader::new(connection).map(Some).map_err(problem)
+    }
+
     /// Follows what is stored for settings and features, also by other processes.
     pub fn changes(&self) -> Changes {
         Changes {
@@ -511,7 +544,7 @@ impl Folder {
         self.lock()?;
         // Nothing else, in case somebody keeps other files there. The log goes
         // first: without its database it would be of no use.
-        for file in FILES {
+        for file in FILES.into_iter().chain([TELEMETRY]) {
             for end in ["-wal", "-shm", "", NEW] {
                 let path = self.path.join(format!("{file}{end}"));
                 remove(&path).map_err(|error| format!("{}: {error}", path.display()))?;

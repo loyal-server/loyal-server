@@ -27,16 +27,18 @@ use crate::connection::{self, Limits};
 use crate::database::{self, Queries};
 use crate::env::Env;
 use crate::fetch::{Fetcher, Outside};
-use crate::log::{self, Level, RequestId, log, log_warn};
+use crate::log::{self, Level, log, log_warn};
 use crate::mail::Mail;
 use crate::pool::{Answer, Options, QUEUE_TIME, Rules};
 use crate::program::{Failure, Passed, Program};
 use crate::queue::Gate;
 use crate::rate::{Rates, network};
+use crate::request::{self, Kind, RequestId};
 use crate::room::Room;
 use crate::schema::{Invalid, Schema};
 use crate::settings::{Declared, Settings};
 use crate::site::Site;
+use crate::telemetry;
 use crate::text::printable;
 use crate::{DATA_DIR, Result, query};
 
@@ -241,7 +243,10 @@ pub fn error(status: StatusCode, code: &str, message: &str) -> Response<Body> {
 }
 
 fn with_request(mut error: serde_json::Value) -> serde_json::Value {
-    if let Some(id) = log::request() {
+    if let Some(code) = error["code"].as_str() {
+        request::note(|facts| facts.error = Some(code.into()));
+    }
+    if let Some(id) = request::id() {
         error["requestId"] = id.to_string().into();
     }
     json!({ "error": error })
@@ -289,7 +294,47 @@ impl Server {
     /// `peer` is where the request came from. Without it, there are no rate limits.
     pub async fn answer(&self, request: Request, peer: Option<IpAddr>) -> Response<Body> {
         let id = RequestId::new();
-        let mut response = log::within(id, self.answer_as(request, peer)).await;
+        let started = Instant::now();
+        let method = request.method().to_string();
+        let path = request.uri().path().to_string();
+        let headers = request.headers();
+        let bytes_in = headers.get(header::CONTENT_LENGTH);
+        let bytes_in = bytes_in.and_then(|value| value.to_str().ok()?.parse().ok());
+        // Only one that we trust can say what it calls the request.
+        let proxy_id = headers
+            .get(REQUEST_ID)
+            .filter(|_| peer.is_some_and(|peer| self.proxies.trusts(peer)));
+        let proxy_id = proxy_id.and_then(|value| value.to_str().ok());
+        let proxy_id = proxy_id.map(|value| app_data::telemetry::cut(value, 100).to_string());
+        let (mut response, facts) = request::within(id, self.answer_as(request, peer)).await;
+        let status = response.status().as_u16();
+        // Files that work are many, and only counted.
+        let kind = facts
+            .kind
+            .filter(|kind| *kind != Kind::File || status >= 400);
+        if let Some(kind) = kind {
+            telemetry::request(app_data::telemetry::Request {
+                id: id.number() as i64,
+                kind,
+                name: facts.name.unwrap_or(path),
+                method,
+                status,
+                error: facts.error,
+                took_us: started.elapsed().as_micros() as i64,
+                queued_us: None,
+                writing_us: None,
+                memory: None,
+                bytes_in,
+                bytes_out: response
+                    .body()
+                    .size_hint()
+                    .exact()
+                    .map(|bytes| bytes as i64),
+                user: facts.user,
+                way: facts.way,
+                proxy_id,
+            });
+        }
         let id = HeaderValue::from_str(&id.to_string()).expect("is ASCII");
         response.headers_mut().insert(REQUEST_ID, id);
         response
@@ -380,6 +425,12 @@ fn refuse(address: &Address, foreign: Foreign) -> Response<Body> {
 
 async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Response<Body> {
     let path = request.uri().path();
+    // Changed below for endpoints.
+    let kind = match path.starts_with("/auth/") {
+        true => Kind::Page,
+        false => Kind::File,
+    };
+    request::note(|facts| facts.kind = Some(kind));
     if path.starts_with("/auth/") {
         let (request, body) = request.into_parts();
         return server.auth_page(&request, body, client).await;
@@ -607,6 +658,8 @@ async fn call(
     client: Option<IpAddr>,
 ) -> Response<Body> {
     let endpoints = &server.endpoints;
+    let name = endpoints.app.endpoints[index].name.clone();
+    request::note(|facts| (facts.kind, facts.name) = (Some(Kind::Endpoint), Some(name)));
     // Before anything that costs more.
     if let Some(refusal) = client.and_then(|client| too_many(endpoints, index, client)) {
         return refusal;

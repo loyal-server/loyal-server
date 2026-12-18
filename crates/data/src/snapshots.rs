@@ -502,11 +502,22 @@ mod tests {
         assert!(names(&folder).is_empty());
         // This stays open, as in a server, so the rows are only in the log.
         let open = write(&folder, "x");
+        let mut telemetry = folder.telemetry().unwrap();
+        let line = |message: &str| crate::telemetry::NewLine {
+            at_ms: 1,
+            request: None,
+            level: 1,
+            endpoint: None,
+            message: message.into(),
+        };
+        telemetry.write(&[], &[line("before")]).unwrap();
         // Another process has no lock.
         let name = Folder::new(&folder.path).create_snapshot().unwrap();
         let again = folder.create_snapshot().unwrap();
         assert_ne!(name, again);
         open.execute("INSERT INTO a VALUES ('y')", []).unwrap();
+        telemetry.write(&[], &[line("after")]).unwrap();
+        drop(telemetry);
 
         let path = folder.snapshots_path().join(&name);
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -531,6 +542,18 @@ mod tests {
         let restore = folder.prepare_restore(&kept, &[first()]).unwrap();
         restore.run().unwrap();
         assert_eq!(rows(&folder.app()), ["x", "y"]);
+        // Restores leave what happened as it was.
+        let all = crate::telemetry::Filter {
+            limit: 10,
+            ..Default::default()
+        };
+        let found = folder
+            .telemetry_reader()
+            .unwrap()
+            .unwrap()
+            .recent(&all)
+            .unwrap();
+        assert_eq!(found.len(), 2);
 
         for wrong in ["no", "", "..", "../snapshots"] {
             let problem = folder.prepare_restore(wrong, &[first()]).err().unwrap();

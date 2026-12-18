@@ -21,11 +21,13 @@ mod program;
 mod query;
 mod queue;
 mod rate;
+mod request;
 mod room;
 mod schema;
 mod settings;
 mod site;
 mod snapshots;
+mod telemetry;
 mod text;
 mod wire;
 mod worker;
@@ -44,16 +46,20 @@ pub use database::{Queries, Question as DatabaseQuestion, refusal};
 pub use fetch::{Answer as FetchAnswer, Outside, Question as FetchQuestion};
 pub use http::{Detail, Endpoints, REQUEST_ID, Server, error, needs_data, needs_no_data, serve};
 pub use log::{
-    LOG_FORMAT, LOG_LEVEL, Level as LogLevel, RequestId, Style as LogStyle, finish as finish_log,
-    set_style as set_log_style,
+    LOG_FORMAT, LOG_LEVEL, Level as LogLevel, Style as LogStyle, finish as finish_log,
+    set_style as set_log_style, timestamp,
 };
 pub use mail::{Letter, MAIL_FROM, Mail, Post, SMTP_URL, Smtp};
 pub use pool::{Answer, Caller, Given, Options, QUEUE_TIME, Rules, Terms};
 pub use program::{Failure, Passed, Program};
 pub use query::{is_used_by as uses_query, write as write_query};
+pub use request::RequestId;
 pub use schema::{Schema, is_email};
 pub use settings::{Declared, Settings};
 pub use snapshots::snapshot_daily;
+pub use telemetry::{
+    Keep as KeepTelemetry, TELEMETRY_DAYS, TELEMETRY_MB, start as start_telemetry,
+};
 pub use wire::Requests;
 
 /// Names the folder for the app's data.
