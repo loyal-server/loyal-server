@@ -1,6 +1,7 @@
 //! The folder with an app's databases, and the migrations that set them up. The
 //! CLI uses this too, so nothing here can run app code.
 
+pub mod admins;
 pub mod audit;
 mod database;
 mod folder;
@@ -17,7 +18,7 @@ use rusqlite::limits::Limit;
 pub use database::{
     Database, Problem, Query, Rights, Transaction, starts_like_a_write as looks_like_a_write,
 };
-pub use folder::{AUDIT, Changes, Folder, SYSTEM, Status, TELEMETRY};
+pub use folder::{ADMINS, AUDIT, Changes, Folder, SYSTEM, Status, TELEMETRY};
 pub use migrations::{Checked, Migration, check, new_name};
 pub use snapshots::{Restore, Snapshot, now};
 pub use system::{Stored, System};
@@ -35,6 +36,32 @@ fn text(error: rusqlite::Error) -> String {
         rusqlite::Error::SqlInputError { msg, .. } => msg,
         error => error.to_string(),
     }
+}
+
+/// Brings a file that several processes write up to date, one step at a time.
+/// `user_version` counts the steps done.
+fn apply_steps(connection: &Connection, steps: &[&str]) -> Result<()> {
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(text)?;
+    if !(0..=steps.len() as i64).contains(&version) {
+        return Err("it is from a newer version of the server. Start that one".into());
+    }
+    for (done, step) in steps.iter().enumerate().skip(version as usize) {
+        let next = done + 1;
+        // Another process may do the same at the same time.
+        let step = format!("BEGIN IMMEDIATE; {step} PRAGMA user_version = {next}; COMMIT;");
+        if let Err(error) = connection.execute_batch(&step) {
+            let _ = connection.execute_batch("ROLLBACK");
+            let now: i64 = connection
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(text)?;
+            if now <= done as i64 {
+                return Err(text(error));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What every connection has, also the ones that only check something.

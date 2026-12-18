@@ -8,6 +8,7 @@ use std::sync::Mutex;
 
 use rusqlite::{Connection, OpenFlags};
 
+use crate::admins::Admins;
 use crate::audit::{Actor, Audit, NewEntry, operator};
 use crate::database::{Database, Rights};
 use crate::migrations::{self, Applied, Migration, Refused};
@@ -24,6 +25,8 @@ pub const SYSTEM: &str = "system.db";
 pub const TELEMETRY: &str = "telemetry.db";
 /// Who changed what, which snapshots and restores leave alone too.
 pub const AUDIT: &str = "audit.db";
+/// Admins of the dashboard, which snapshots and restores leave alone too.
+pub const ADMINS: &str = "admin.db";
 /// In the order in which they are copied. What the app stores can refer to
 /// something in the other, so that must be the later state.
 pub const FILES: [&str; 2] = [APP, SYSTEM];
@@ -325,6 +328,15 @@ impl Folder {
         Audit::new(self.connect_to(AUDIT)?).map_err(problem)
     }
 
+    /// Admins of the dashboard. Made if it is not there, and does not need the
+    /// lock, since the operator's commands change it while the server runs.
+    pub fn admins(&self) -> Result<Admins> {
+        self.create().map_err(|error| self.problem(error))?;
+        self.check_is_whole()?;
+        let problem = |problem| format!("{}: {problem}", self.path.join(ADMINS).display());
+        Admins::new(self.connect_to(ADMINS)?).map_err(problem)
+    }
+
     /// `None` if nothing was recorded yet. Works while the server writes.
     pub fn telemetry_reader(&self) -> Result<Option<Reader>> {
         let path = self.path.join(TELEMETRY);
@@ -579,7 +591,7 @@ impl Folder {
         self.lock()?;
         // Nothing else, in case somebody keeps other files there. The log goes
         // first: without its database it would be of no use.
-        for file in FILES.into_iter().chain([TELEMETRY, AUDIT]) {
+        for file in FILES.into_iter().chain([TELEMETRY, AUDIT, ADMINS]) {
             for end in ["-wal", "-shm", "", NEW] {
                 let path = self.path.join(format!("{file}{end}"));
                 remove(&path).map_err(|error| format!("{}: {error}", path.display()))?;

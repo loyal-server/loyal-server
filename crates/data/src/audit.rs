@@ -31,7 +31,6 @@ const STEPS: [&str; 1] = ["
     ) STRICT;
     CREATE INDEX entries_by_actor ON entries (actor, id);
     CREATE INDEX entries_by_subject ON entries (subject, id) WHERE subject IS NOT NULL;"];
-const VERSION: i64 = STEPS.len() as i64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Actor {
@@ -105,30 +104,6 @@ pub struct Filter {
     pub limit: usize,
 }
 
-pub(crate) fn prepare(connection: &Connection) -> Result<()> {
-    let version: i64 = connection
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(text)?;
-    if !(0..=VERSION).contains(&version) {
-        return Err("it is from a newer version of the server. Start that one".into());
-    }
-    for (done, step) in STEPS.iter().enumerate().skip(version as usize) {
-        let next = done + 1;
-        // Another process may do the same at the same time.
-        let step = format!("BEGIN IMMEDIATE; {step} PRAGMA user_version = {next}; COMMIT;");
-        if let Err(error) = connection.execute_batch(&step) {
-            let _ = connection.execute_batch("ROLLBACK");
-            let now: i64 = connection
-                .query_row("PRAGMA user_version", [], |row| row.get(0))
-                .map_err(text)?;
-            if now <= done as i64 {
-                return Err(text(error));
-            }
-        }
-    }
-    Ok(())
-}
-
 fn entry(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
     Ok(Entry {
         id: row.get(0)?,
@@ -143,7 +118,7 @@ fn entry(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
 
 impl Audit {
     pub(crate) fn new(connection: Connection) -> Result<Self> {
-        prepare(&connection)?;
+        crate::apply_steps(&connection, &STEPS)?;
         Ok(Self {
             connection: Mutex::new(connection),
         })

@@ -1,7 +1,9 @@
 //! `my-app audit`: who changed what. Works while the app runs.
 
 use app_data::audit::{Actor, Entry, Filter};
-use app_data::{AUDIT, Folder, SYSTEM, Users};
+use std::collections::HashMap;
+
+use app_data::{ADMINS, AUDIT, Folder, SYSTEM, Users};
 use clap::Args;
 use runtime::{Result, timestamp};
 use serde_json::json;
@@ -49,9 +51,22 @@ pub fn run(data: &Folder, asked: Asked) -> Result<()> {
         true => data.users().ok(),
         false => None,
     };
+    let admins = match data.has(ADMINS) {
+        true => data
+            .admins()
+            .and_then(|admins| admins.list())
+            .unwrap_or_default(),
+        false => Vec::new(),
+    };
+    let admins = admins.into_iter().map(|one| (one.admin.id, one.admin.name));
+    let names = Names {
+        users,
+        admins: admins.collect(),
+    };
     let mut about = Vec::new();
     if let Some(user) = &asked.user {
-        let found = users
+        let found = names
+            .users
             .as_ref()
             .map(|users| users.find(user))
             .transpose()?
@@ -59,6 +74,10 @@ pub fn run(data: &Folder, asked: Asked) -> Result<()> {
         about.extend(found.map(|user| user.id));
         about.push(runtime::email_subject(user));
         about.push(user.clone());
+        // Admins by their name too.
+        let admin = names.admins.iter().find(|(_, name)| *name == user);
+        about.extend(admin.map(|(id, _)| id.clone()));
+        about.push(format!("admin {user}"));
     }
     let since_ms = match &asked.since {
         Some(text) => {
@@ -77,34 +96,44 @@ pub fn run(data: &Folder, asked: Asked) -> Result<()> {
     }
     for entry in &entries {
         match asked.json {
-            true => println!("{}", entry_json(entry, users.as_ref())),
-            false => println!("{}", entry_text(entry, users.as_ref())),
+            true => println!("{}", entry_json(entry, &names)),
+            false => println!("{}", entry_text(entry, &names)),
         }
     }
     Ok(())
 }
 
+/// Who the IDs are, as far as we still know.
+struct Names {
+    users: Option<Users>,
+    /// By ID.
+    admins: HashMap<String, String>,
+}
+
 /// An address if the user still has an account, or else the ID.
-fn person(id: &str, users: Option<&Users>) -> String {
-    let found = users.and_then(|users| users.find_by_id(id).ok().flatten());
+fn person(id: &str, names: &Names) -> String {
+    let found = names
+        .users
+        .as_ref()
+        .and_then(|users| users.find_by_id(id).ok().flatten());
     found.map_or_else(|| id.to_string(), |user| user.email)
 }
 
-fn actor(entry: &Entry, users: Option<&Users>) -> String {
+fn actor(entry: &Entry, names: &Names) -> String {
     match &entry.actor {
         Actor::Operator(name) => format!("operator {name}"),
-        Actor::User(id) => person(id, users),
-        Actor::Admin(id) => format!("admin {}", person(id, users)),
+        Actor::User(id) => person(id, names),
+        Actor::Admin(id) => format!("admin {}", names.admins.get(id).unwrap_or(id)),
     }
 }
 
 /// Users by their address, and anything else as it is.
-fn subject(entry: &Entry, users: Option<&Users>) -> Option<String> {
+fn subject(entry: &Entry, names: &Names) -> Option<String> {
     let subject = entry.subject.as_deref()?;
     let is_user = entry.action.starts_with("users.")
         || matches!(entry.actor, Actor::User(_) | Actor::Admin(_));
     Some(match is_user {
-        true => person(subject, users),
+        true => person(subject, names),
         false => subject.to_string(),
     })
 }
@@ -117,14 +146,14 @@ fn outcome(entry: &Entry) -> &'static str {
     }
 }
 
-fn entry_text(entry: &Entry, users: Option<&Users>) -> String {
+fn entry_text(entry: &Entry, names: &Names) -> String {
     let mut text = format!(
         "{}  {}  {}",
         timestamp(entry.time() as u64),
-        actor(entry, users),
+        actor(entry, names),
         entry.action
     );
-    let subject = subject(entry, users);
+    let subject = subject(entry, names);
     // A user's own change is about them.
     let is_own = matches!(&entry.actor, Actor::User(id) if entry.subject.as_ref() == Some(id));
     if let Some(subject) = subject.filter(|_| !is_own) {
@@ -139,7 +168,7 @@ fn entry_text(entry: &Entry, users: Option<&Users>) -> String {
     text
 }
 
-fn entry_json(entry: &Entry, users: Option<&Users>) -> serde_json::Value {
+fn entry_json(entry: &Entry, names: &Names) -> serde_json::Value {
     let (kind, who) = match &entry.actor {
         Actor::Operator(name) => ("operator", name.clone()),
         Actor::User(id) => ("user", id.clone()),
@@ -147,7 +176,7 @@ fn entry_json(entry: &Entry, users: Option<&Users>) -> serde_json::Value {
     };
     let mut value = json!({
         "time": timestamp(entry.time() as u64),
-        "actor": { "kind": kind, "id": who, "shown": actor(entry, users) },
+        "actor": { "kind": kind, "id": who, "shown": actor(entry, names) },
         "action": entry.action,
         "outcome": outcome(entry),
     });

@@ -53,7 +53,7 @@ impl Dev {
     fn start_in(project: TempDir, arguments: &[&str]) -> Self {
         let port = free_port();
         let mut child = Command::new(env!("CARGO_BIN_EXE_script-server"))
-            .args(["dev", "--port", &port.to_string()])
+            .args(["dev", "--port", &port.to_string(), "--admin-port", "0"])
             .args(arguments)
             .arg(project.path())
             .stdout(Stdio::piped())
@@ -261,7 +261,7 @@ fn migrations_run_when_they_are_saved() {
     let link = other.path().join("project");
     std::os::unix::fs::symlink(project.path(), &link).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_script-server"))
-        .args(["dev", "--reset", "--port", "0"])
+        .args(["dev", "--reset", "--port", "0", "--admin-port", "0"])
         .arg(&link)
         .output()
         .unwrap();

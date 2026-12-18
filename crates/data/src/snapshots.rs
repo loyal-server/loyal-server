@@ -520,6 +520,7 @@ mod tests {
             request: None,
         };
         audit.record(&entry, || Ok(())).unwrap();
+        let admins = folder.admins().unwrap();
         // Another process has no lock.
         let name = Folder::new(&folder.path).create_snapshot().unwrap();
         let again = folder.create_snapshot().unwrap();
@@ -529,6 +530,9 @@ mod tests {
         drop(telemetry);
         audit.record(&entry, || Ok(())).unwrap();
         drop(audit);
+        let code = [7; 32];
+        admins.invite("rob", None, &code, 1).unwrap();
+        drop(admins);
 
         let path = folder.snapshots_path().join(&name);
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -572,6 +576,9 @@ mod tests {
         let entries = folder.audit().unwrap().entries(&all).unwrap();
         let tests = entries.iter().filter(|one| one.action == "test");
         assert_eq!(tests.count(), 2);
+        // And who can run the server.
+        let invite = folder.admins().unwrap().invited(&[7; 32], 1).unwrap();
+        assert_eq!(invite.unwrap().name.as_deref(), Some("rob"));
 
         for wrong in ["no", "", "..", "../snapshots"] {
             let problem = folder.prepare_restore(wrong, &[first()]).err().unwrap();

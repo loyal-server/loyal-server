@@ -1,5 +1,6 @@
 //! The program that apps ship in.
 
+mod admins;
 mod audit;
 mod logs;
 mod stats;
@@ -17,9 +18,10 @@ use app_data::audit::{Actor, NewEntry, operator};
 use app_data::{Folder, Status};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use runtime::{
-    Address, App, DATA_DIR, Declared, Endpoints, KeepTelemetry, LOG_FORMAT, LOG_LEVEL, LogStyle,
-    MAIL_FROM, Mail, Need, Options, Outside, PUBLIC_URL, Proxies, Result, SMTP_URL, SNAPSHOTS,
-    Server, Smtp, TELEMETRY_DAYS, TELEMETRY_MB, TRUSTED_PROXIES,
+    ADMIN_ADDRESS, ADMIN_URL, Address, AdminAbout, AdminPlace, App, DATA_DIR, Dashboard, Declared,
+    ENVIRONMENT_NAME, Endpoints, KeepTelemetry, LOG_FORMAT, LOG_LEVEL, LogStyle, MAIL_FROM, Mail,
+    Need, Options, Outside, PUBLIC_URL, Passkeys, Proxies, Result, SMTP_URL, SNAPSHOTS, Server,
+    Smtp, TELEMETRY_DAYS, TELEMETRY_MB, TRUSTED_PROXIES,
 };
 
 /// Lets the CLI read our version and system from the file.
@@ -85,8 +87,13 @@ enum Command {
     Logs(logs::Asked),
     /// Show calls, errors and times of each endpoint. Also works while the app runs
     Stats(stats::Asked),
-    /// Show who changed what: the operator, and users their own accounts
+    /// Show who changed what: the operator, users their own accounts, and admins
     Audit(audit::Asked),
+    /// Show the admins of the dashboard, or change one. Also works while the app runs
+    Admin {
+        #[command(subcommand)]
+        change: Option<admins::Change>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -185,6 +192,7 @@ fn main_command() -> Result<()> {
         Command::Logs(asked) => logs::run(&data_folder()?, asked),
         Command::Stats(asked) => stats::run(&data_folder()?, asked),
         Command::Audit(asked) => audit::run(&data_folder()?, asked),
+        Command::Admin { change } => admins::run(&data_folder()?, change),
         Command::Users { bundle, change } => {
             let (bundle, data) = (open(attached, bundle)?, data_folder()?);
             let address = Environment::read()?.public;
@@ -252,6 +260,9 @@ struct Environment {
     keep: KeepTelemetry,
     /// How long audit entries are kept.
     audit_days: u32,
+    admin: AdminPlace,
+    /// Such as "staging".
+    name: Option<String>,
 }
 
 impl Environment {
@@ -277,6 +288,11 @@ impl Environment {
             data,
             mail: Smtp::parse(value(SMTP_URL)?.as_deref(), value(MAIL_FROM)?.as_deref())?,
             audit_days: audit::days(value(audit::AUDIT_DAYS)?.as_deref())?,
+            admin: AdminPlace::parse(
+                value(ADMIN_ADDRESS)?.as_deref(),
+                value(ADMIN_URL)?.as_deref(),
+            )?,
+            name: value(ENVIRONMENT_NAME)?.filter(|name| !name.is_empty()),
             keep: KeepTelemetry::parse(
                 value(TELEMETRY_DAYS)?.as_deref(),
                 value(TELEMETRY_MB)?.as_deref(),
@@ -531,11 +547,18 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         data,
         keep,
         audit_days,
+        admin,
+        name,
         ..
     } = environment;
     let data = data.map(Arc::new);
     // Before anything in the database changes, since this fails often.
     let socket = runtime::reserve(address)?;
+    // Admins are kept in the data folder.
+    let admin_socket = match (admin.address, &data) {
+        (Some(address), Some(_)) => Some(runtime::reserve(address)?),
+        _ => None,
+    };
     if let Some(data) = &data {
         data.claim()?;
         // The app works without it.
@@ -565,6 +588,11 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
     )
     .await?;
     let title = format!("{} {}", endpoints.app().name, endpoints.app().version);
+    let about = AdminAbout {
+        app: endpoints.app().name.clone(),
+        version: endpoints.app().version.clone(),
+        environment: name,
+    };
     let (at, hint) = match &public {
         Address::Local => (
             String::new(),
@@ -576,14 +604,42 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
     };
     let server = Server::new(endpoints.into(), bundle.into(), public.into(), proxies);
     let listener = runtime::listen(socket)?;
-    if let Some(data) = data {
-        runtime::snapshot_daily(data);
+    if let Some(data) = &data {
+        runtime::snapshot_daily(data.clone());
     }
     let address = listener.local_addr().map_err(|error| error.to_string())?;
+    let mut text = format!("{title}{at}  http://{address}{hint}\n");
+    if let (Some(socket), Some(data)) = (admin_socket, &data) {
+        let passkeys = Passkeys::new(data.admins()?.into(), data.audit()?.into());
+        let first = passkeys.first_code()?;
+        let dashboard = Dashboard::new(about, admin.url.clone(), Box::new(passkeys));
+        let listener = runtime::listen(socket)?;
+        let address = listener.local_addr().map_err(|error| error.to_string())?;
+        text += &admin_lines(address, admin.url.as_ref(), first.as_deref());
+        tokio::spawn(runtime::serve_admin(listener, dashboard.into()));
+    }
     // A script may read only the first line and go. `println!` would then end this
     // program.
-    let text = format!("{title}{at}  http://{address}{hint}\n");
     let _ = std::io::stdout().write_all(text.as_bytes());
     runtime::serve(listener, server).await;
     Ok(())
+}
+
+/// Where the dashboard is, and how to make the first admin.
+fn admin_lines(address: SocketAddr, url: Option<&url::Url>, first: Option<&str>) -> String {
+    let port = address.port();
+    let mut text = match address.ip().is_loopback() {
+        true => format!(
+            "Admin  http://localhost:{port} (this machine only. From another: ssh -L {port}:localhost:{port} THIS-SERVER)\n"
+        ),
+        false => format!("Admin  http://{address}\n"),
+    };
+    if let Some(url) = url {
+        text += &format!("Admin  {url}\n");
+    }
+    if let Some(code) = first {
+        text +=
+            &format!("First admin  open the dashboard and enter the code {code} (valid 1 hour)\n");
+    }
+    text
 }

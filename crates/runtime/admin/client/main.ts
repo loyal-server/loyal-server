@@ -1,0 +1,225 @@
+// The admin dashboard of one server instance. It shows the environment's name on
+// every screen, so that staging is hard to mistake for production.
+import { type Admin, ApiError, get, post, type State } from "./api.ts";
+import { fill, h } from "./dom.ts";
+import { hasPasskeys, join, problem, signIn } from "./passkeys.ts";
+
+const app = document.querySelector("#app")!;
+let state: State;
+
+/// Screens by path. Later steps add more.
+const screens: { path: string; title: string; show: () => Node | Node[] }[] = [
+  { path: "/", title: "Overview", show: overview },
+];
+
+async function start(): Promise<void> {
+  try {
+    state = await get<State>("/api/state");
+  } catch (error) {
+    fill(app, h("main", { id: "main", tabindex: -1 }, h("h1", {}, "Admin"), h("p", { role: "alert" }, problem(error))));
+    return;
+  }
+  render();
+}
+
+function environment(): Node {
+  const name = state.environment ?? "no ENVIRONMENT_NAME";
+  const note = state.environment ? null : h("span", {}, ", treated as production");
+  return h(
+    "p",
+    { class: state.production ? "environment production" : "environment", "aria-label": "Environment" },
+    h("strong", {}, name),
+    note,
+  );
+}
+
+function header(admin: Admin | null): Node {
+  return h(
+    "header",
+    {},
+    h("p", { class: "app" }, h("strong", {}, state.app), ` ${state.version}`),
+    environment(),
+    admin &&
+      h(
+        "p",
+        { class: "who" },
+        `${admin.name} (${admin.role}) `,
+        state.gate.signIn && h("button", { type: "button", onclick: signOut }, "Sign out"),
+      ),
+  );
+}
+
+function nav(current: string): Node {
+  return h(
+    "nav",
+    { "aria-label": "Screens" },
+    h(
+      "ul",
+      {},
+      screens.map((screen) =>
+        h(
+          "li",
+          {},
+          h("a", { href: screen.path, "aria-current": screen.path === current ? "page" : null, onclick: go }, screen.title),
+        ),
+      ),
+    ),
+  );
+}
+
+function go(event: Event): void {
+  const link = event.currentTarget as HTMLAnchorElement;
+  event.preventDefault();
+  history.pushState(null, "", link.pathname);
+  render();
+  document.querySelector<HTMLElement>("#main")?.focus();
+}
+
+function render(): void {
+  const main = h("main", { id: "main", tabindex: -1 });
+  if (!state.admin) {
+    document.title = `Sign in · ${state.app} admin`;
+    fill(app, header(null), main);
+    fill(main, ...signInScreen());
+    return;
+  }
+  const screen = screens.find((screen) => screen.path === location.pathname) ?? null;
+  document.title = `${screen?.title ?? "Not found"} · ${state.app} ${state.environment ?? ""} admin`;
+  fill(app, header(state.admin), nav(location.pathname), main);
+  if (!screen) {
+    fill(main, h("h1", {}, "There is no such screen"), h("p", {}, h("a", { href: "/", onclick: go }, "Overview")));
+    return;
+  }
+  fill(main, h("h1", {}, screen.title), screen.show());
+}
+
+function overview(): Node[] {
+  const rows: [string, string][] = [
+    ["App", `${state.app} ${state.version}`],
+    ["Runtime", state.runtime],
+    ["Environment", state.environment ?? "not named, treated as production"],
+  ];
+  return [
+    h(
+      "dl",
+      { class: "facts" },
+      rows.map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]),
+    ),
+  ];
+}
+
+async function signOut(): Promise<void> {
+  await post("/api/sign-out").catch(() => null);
+  state.admin = null;
+  history.replaceState(null, "", "/");
+  render();
+}
+
+function alertPlace(): HTMLElement {
+  return h("p", { class: "problem", role: "alert" });
+}
+
+function signInScreen(): Node[] {
+  if (!hasPasskeys()) {
+    return [
+      h("h1", {}, "Sign in"),
+      h("p", { role: "alert" }, "This browser has no passkeys, which admins need. Use another, or open the dashboard at localhost."),
+    ];
+  }
+  const first = state.gate.firstAdmin === true;
+  const codePart = codeForm(first);
+  if (first) {
+    return [
+      h("h1", {}, "Create the first admin"),
+      h("p", {}, "The server printed a code when it started. It works once, for an hour. The operator can make a new one with: admin invite NAME"),
+      codePart,
+    ];
+  }
+  const said = alertPlace();
+  const button = h("button", { type: "button", class: "primary" }, "Sign in with a passkey");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    said.textContent = "";
+    try {
+      state.admin = await signIn();
+      render();
+    } catch (error) {
+      said.textContent = problem(error);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return [
+    h("h1", {}, "Sign in"),
+    h("p", {}, button),
+    said,
+    h("h2", {}, "With a code"),
+    h("p", {}, "New admins, and those who lost their passkeys, get a code from the operator: admin invite NAME"),
+    codePart,
+  ];
+}
+
+/// Asks for the code, then for a name if the admin chooses one, then makes the
+/// passkey.
+function codeForm(first: boolean): Node {
+  const said = alertPlace();
+  const code = h("input", { id: "code", name: "code", autocomplete: "off", spellcheck: "false", required: true, "aria-describedby": "code-hint" });
+  const form = h(
+    "form",
+    { class: "stack" },
+    h("label", { for: "code" }, "Code"),
+    code,
+    h("small", { id: "code-hint" }, "Such as 7KQ2-M9XD"),
+    h("button", { class: first ? "primary" : "" }, "Continue"),
+    said,
+  );
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    said.textContent = "";
+    try {
+      const invite = await post<{ name: string | null; role: string; exists: boolean }>("/api/sign-in/code", {
+        code: code.value,
+      });
+      fill(form, ...passkeyStep(code.value, invite));
+      form.querySelector<HTMLElement>("input, button")?.focus();
+    } catch (error) {
+      said.textContent = problem(error);
+      code.focus();
+    }
+  });
+  return form;
+}
+
+function passkeyStep(code: string, invite: { name: string | null; role: string; exists: boolean }): Node[] {
+  const said = alertPlace();
+  const name = h("input", { id: "name", name: "name", autocomplete: "username", required: true, maxlength: 60 });
+  const button = h("button", { type: "button", class: "primary" }, "Create a passkey");
+  button.addEventListener("click", async () => {
+    if (!invite.name && !name.reportValidity()) return;
+    button.disabled = true;
+    said.textContent = "";
+    try {
+      state.admin = await join(code, invite.name ?? name.value.trim());
+      state.gate.firstAdmin = false;
+      render();
+    } catch (error) {
+      said.textContent = error instanceof ApiError && error.code === "wrong_code" ? error.message : problem(error);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  const about = invite.exists
+    ? `This adds a passkey for ${invite.name}.`
+    : invite.name
+      ? `This makes the admin ${invite.name}, with the role ${invite.role}.`
+      : `Choose your name. You will be an ${invite.role}, who can do everything.`;
+  return [
+    h("p", {}, about, " Your device keeps the passkey, and asks for your fingerprint, face or PIN to use it."),
+    !invite.name && [h("label", { for: "name" }, "Your name"), name],
+    button,
+    said,
+  ];
+}
+
+addEventListener("popstate", render);
+start();

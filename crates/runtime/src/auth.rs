@@ -1,13 +1,13 @@
 //! Who is signed in, and the server's own pages below `/auth/`.
 
 mod account;
-mod pages;
+pub(crate) mod pages;
 mod passkeys;
 mod password;
 mod providers;
 mod tokens;
 mod tries;
-mod webauthn;
+pub(crate) mod webauthn;
 mod with;
 
 use std::net::IpAddr;
@@ -184,7 +184,7 @@ fn cookie(address: &Address, app: &str, secret: &str, age: i64) -> HeaderValue {
     HeaderValue::from_str(&text).expect("the app's name was checked")
 }
 
-fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let all = headers.get_all(header::COOKIE).iter();
     let mut cookies = all
         .filter_map(|all| all.to_str().ok())

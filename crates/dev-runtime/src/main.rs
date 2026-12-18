@@ -5,6 +5,7 @@
 //!
 //! The CLI sends one command on each line of our input, and gets one line back.
 
+mod admin;
 mod fetches;
 mod fresh;
 mod page;
@@ -21,8 +22,8 @@ use app_bundle::Bundle;
 use app_data::Folder;
 use fresh::Fresh;
 use runtime::{
-    Address, Endpoints, Letter, LogLevel, LogStyle, Mail, Need, Options, Outside, Proxies, Result,
-    Server,
+    Address, AdminAbout, Dashboard, Endpoints, Letter, LogLevel, LogStyle, Mail, Need, Options,
+    Outside, Proxies, Result, Server,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -85,7 +86,7 @@ fn main() -> ExitCode {
                     }
                     Ok(())
                 }
-                [port, data] => run(port, Folder::for_development(data)).await,
+                [port, admin, data] => run(port, admin, Folder::for_development(data)).await,
                 _ => Err(USAGE.into()),
             }
         });
@@ -104,13 +105,24 @@ fn main() -> ExitCode {
 }
 
 /// Ends when our input does, because the CLI is gone.
-async fn run(port: &str, data: Folder) -> Result<()> {
+async fn run(port: &str, admin: &str, data: Folder) -> Result<()> {
     let port = port.parse().map_err(|_| USAGE)?;
+    let admin = admin.parse().map_err(|_| USAGE)?;
     // Only this computer can connect. Endpoints have no sign-in here.
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener = runtime::listen(runtime::reserve(address)?)?;
     let address = listener.local_addr().map_err(|error| error.to_string())?;
-    reply(&Ok(address.port()));
+    let admin = SocketAddr::from((Ipv4Addr::LOCALHOST, admin));
+    let admin = runtime::listen(runtime::reserve(admin)?)?;
+    let admin_address = admin.local_addr().map_err(|error| error.to_string())?;
+    reply(&Ok((address.port(), admin_address.port())));
+    let about = AdminAbout {
+        app: String::new(),
+        version: String::new(),
+        environment: Some("development".into()),
+    };
+    let dashboard = Arc::new(Dashboard::new(about, None, Box::new(admin::Developer)));
+    tokio::spawn(runtime::serve_admin(admin, dashboard.clone()));
 
     let (shown, watching) = watch::channel(Shown::default());
     tokio::spawn(page::serve(listener, watching));
@@ -125,6 +137,11 @@ async fn run(port: &str, data: Folder) -> Result<()> {
                 reply(&match loading.await {
                     Ok((version, endpoints)) => {
                         let app = endpoints.app().clone();
+                        dashboard.set_about(AdminAbout {
+                            app: app.name.clone(),
+                            version: app.version.clone(),
+                            environment: Some("development".into()),
+                        });
                         loaded = Some((version, endpoints.into()));
                         Ok(app)
                     }

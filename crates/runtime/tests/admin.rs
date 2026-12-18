@@ -1,0 +1,623 @@
+//! The admin dashboard of a running server: its listener, and how admins sign in.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+use app_build::Files;
+use app_bundle::{SERVER, pack};
+use serde_json::{Value, json};
+use tempfile::{NamedTempFile, TempDir};
+
+const RUNTIME: &str = env!("CARGO_BIN_EXE_script-server-runtime");
+const APP: &str = "export default { config: { name: 'shop', version: '2' }, endpoints: [] };";
+
+struct Server {
+    child: Child,
+    /// Of the dashboard.
+    port: u16,
+    /// For the first admin, if the server printed one.
+    code: Option<String>,
+    _bundle: NamedTempFile,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Answer {
+    status: u16,
+    head: String,
+    body: String,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.head.lines().find_map(|line| {
+            let (found, value) = line.split_once(": ")?;
+            found.eq_ignore_ascii_case(name).then_some(value)
+        })
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {}", self.body))
+    }
+
+    /// Such as `admin-3001=...`.
+    fn cookie(&self) -> String {
+        let cookie = self
+            .header("set-cookie")
+            .unwrap_or_else(|| panic!("no cookie in {}", self.head));
+        cookie.split(';').next().unwrap().to_string()
+    }
+}
+
+impl Server {
+    fn start(data: &Path, environment: &[(&str, &str)]) -> Self {
+        let mut bundle = NamedTempFile::new().unwrap();
+        let files = Files::from([(SERVER.to_string(), APP.into())]);
+        bundle.write_all(&pack(&files).unwrap()).unwrap();
+        let mut child = Command::new(RUNTIME)
+            .args(["serve", "--port", "0"])
+            .arg(bundle.path())
+            .env("LOG_FORMAT", "text")
+            .env("DATA_DIR", data)
+            .env("ADMIN_ADDRESS", "127.0.0.1:0")
+            .envs(environment.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (mut port, mut code) = (None, None);
+        let mut said = String::new();
+        // The lines come in one piece, and the first admin's code last.
+        loop {
+            let mut line = String::new();
+            if stdout.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            said += &line;
+            if let Some(rest) = line.strip_prefix("Admin  http://localhost:") {
+                port = rest.split(' ').next().and_then(|port| port.parse().ok());
+            }
+            if let Some(rest) = line.split("enter the code ").nth(1) {
+                code = rest.split(' ').next().map(String::from);
+            }
+            if port.is_some() && stdout.buffer().is_empty() {
+                break;
+            }
+        }
+        // Without a code, the lines end with the dashboard's.
+        let port = port.unwrap_or_else(|| panic!("no dashboard in:\n{said}"));
+        Self {
+            child,
+            port,
+            code,
+            _bundle: bundle,
+        }
+    }
+
+    fn host(&self) -> String {
+        format!("localhost:{}", self.port)
+    }
+
+    fn origin(&self) -> String {
+        format!("http://localhost:{}", self.port)
+    }
+
+    /// `headers` end with `\r\n`.
+    fn send(&self, request: &str, headers: &str, body: &str) -> Answer {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let length = body.len();
+        write!(
+            stream,
+            "{request} HTTP/1.1\r\nconnection: close\r\ncontent-length: {length}\r\n{headers}\r\n{body}"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").expect("an answer");
+        Answer {
+            status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+            head: head.into(),
+            body: body.into(),
+        }
+    }
+
+    fn get(&self, path: &str, cookie: &str) -> Answer {
+        let headers = format!("host: {}\r\ncookie: {cookie}\r\n", self.host());
+        self.send(&format!("GET {path}"), &headers, "")
+    }
+
+    /// As the dashboard's page sends it.
+    fn post(&self, path: &str, cookie: &str, body: &Value) -> Answer {
+        let headers = format!(
+            "host: {}\r\norigin: {}\r\ncontent-type: application/json\r\ncookie: {cookie}\r\nuser-agent: Mozilla/5.0 (Macintosh) Chrome/150.0 Safari/537.36\r\n",
+            self.host(),
+            self.origin()
+        );
+        self.send(&format!("POST {path}"), &headers, &body.to_string())
+    }
+
+    fn state(&self, cookie: &str) -> Value {
+        let answer = self.get("/api/state", cookie);
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.json()
+    }
+
+    fn challenge(&self, body: Value) -> Value {
+        let answer = self.post("/api/sign-in/options", "", &body);
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.json()["publicKey"].clone()
+    }
+
+    /// Makes a passkey with the code, and returns the session's cookie.
+    fn join(&self, device: &Authenticator, code: &str, name: &str) -> String {
+        let options = self.challenge(json!({ "for": "join", "code": code, "name": name }));
+        let made = device.create(options["challenge"].as_str().unwrap(), &self.origin());
+        let answer = self.post("/api/sign-in/join", "", &made);
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.cookie()
+    }
+
+    fn sign_in(&self, device: &Authenticator, user: &str, count: u32) -> Answer {
+        let options = self.challenge(json!({ "for": "sign-in" }));
+        assert_eq!(options["rpId"], "localhost");
+        let used = device.get(
+            options["challenge"].as_str().unwrap(),
+            &self.origin(),
+            user,
+            count,
+        );
+        self.post("/api/sign-in/passkey", "", &used)
+    }
+}
+
+fn admin(data: &Path, arguments: &[&str]) -> (bool, String) {
+    let output = Command::new(RUNTIME)
+        .arg("admin")
+        .args(arguments)
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(text).unwrap())
+}
+
+fn audit_of(data: &Path) -> String {
+    let output = Command::new(RUNTIME)
+        .arg("audit")
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Plays the part of a device with passkeys.
+struct Authenticator {
+    key: aws_lc_rs::signature::EcdsaKeyPair,
+    id: Vec<u8>,
+}
+
+fn base64url(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::prelude::BASE64_URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn sha256(bytes: &[u8]) -> Vec<u8> {
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
+        .as_ref()
+        .to_vec()
+}
+
+/// CBOR for a byte string or text of fewer than 256 bytes.
+fn cbor(kind: u8, bytes: &[u8]) -> Vec<u8> {
+    let head = match bytes.len() {
+        length @ 0..=23 => vec![kind << 5 | length as u8],
+        length => vec![kind << 5 | 24, length as u8],
+    };
+    [head, bytes.to_vec()].concat()
+}
+
+impl Authenticator {
+    fn new(id: u8) -> Self {
+        let signing = &aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1_SIGNING;
+        Self {
+            key: aws_lc_rs::signature::EcdsaKeyPair::generate(signing).unwrap(),
+            id: vec![id; 16],
+        }
+    }
+
+    fn auth_data(count: u32, attested: &[u8]) -> Vec<u8> {
+        let flags = if attested.is_empty() { 0x05 } else { 0x45 };
+        [
+            sha256(b"localhost"),
+            vec![flags],
+            count.to_be_bytes().to_vec(),
+            attested.to_vec(),
+        ]
+        .concat()
+    }
+
+    fn client_data(kind: &str, challenge: &str, origin: &str) -> Vec<u8> {
+        let data = json!({ "type": kind, "challenge": challenge, "origin": origin });
+        data.to_string().into_bytes()
+    }
+
+    fn create(&self, challenge: &str, origin: &str) -> Value {
+        use aws_lc_rs::signature::KeyPair;
+        let point = self.key.public_key().as_ref().to_vec();
+        // {1: 2, 3: -7, -1: 1, -2: x, -3: y}
+        let cose = [
+            vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21],
+            cbor(2, &point[1..33]),
+            vec![0x22],
+            cbor(2, &point[33..]),
+        ]
+        .concat();
+        let attested = [vec![0; 16], vec![0, 16], self.id.clone(), cose].concat();
+        let auth = Self::auth_data(0, &attested);
+        let attestation = [
+            vec![0xa3],
+            cbor(3, b"fmt"),
+            cbor(3, b"none"),
+            cbor(3, b"attStmt"),
+            vec![0xa0],
+            cbor(3, b"authData"),
+            [vec![0x59], (auth.len() as u16).to_be_bytes().to_vec(), auth].concat(),
+        ]
+        .concat();
+        let data = Self::client_data("webauthn.create", challenge, origin);
+        json!({
+            "clientDataJson": base64url(&data),
+            "attestationObject": base64url(&attestation),
+        })
+    }
+
+    fn get(&self, challenge: &str, origin: &str, user: &str, count: u32) -> Value {
+        let data = Self::client_data("webauthn.get", challenge, origin);
+        let auth = Self::auth_data(count, &[]);
+        let message = [auth.clone(), sha256(&data)].concat();
+        let random = aws_lc_rs::rand::SystemRandom::new();
+        let signature = self.key.sign(&random, &message).unwrap();
+        json!({
+            "id": base64url(&self.id),
+            "clientDataJson": base64url(&data),
+            "authenticatorData": base64url(&auth),
+            "signature": base64url(signature.as_ref()),
+            "userHandle": base64url(user.as_bytes()),
+        })
+    }
+}
+
+#[test]
+fn only_the_dashboards_own_page_reaches_it() {
+    let folder = TempDir::new().unwrap();
+    let server = Server::start(folder.path(), &[]);
+    let page = server.get("/", "");
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body
+            .contains("<script type=\"module\" src=\"/_app/main-"),
+        "{}",
+        page.body
+    );
+    let policy = page.header("content-security-policy").unwrap();
+    assert!(policy.contains("script-src 'self'") && policy.contains("frame-ancestors 'none'"));
+    assert_eq!(page.header("x-frame-options"), Some("DENY"));
+    // Any path shows the client, which knows its screens.
+    assert!(server.get("/users", "").body.contains("/_app/main-"));
+    assert_eq!(server.get("/_app/nothing.js", "").status, 404);
+    let script = page
+        .body
+        .split("src=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let script = server.get(script, "");
+    assert_eq!(
+        script.header("content-type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert!(
+        script
+            .header("cache-control")
+            .unwrap()
+            .contains("immutable")
+    );
+
+    // A web page cannot reach us by pointing its own name here.
+    let elsewhere = server.send("GET /api/state", "host: shop.example\r\n", "");
+    assert_eq!(elsewhere.status, 421);
+    // Browsers have passkeys only at a name.
+    let by_address = server.send(
+        "GET /users?a=1",
+        &format!("host: 127.0.0.1:{}\r\n", server.port),
+        "",
+    );
+    assert_eq!(by_address.status, 307);
+    assert_eq!(
+        by_address.header("location"),
+        Some(format!("http://localhost:{}/users?a=1", server.port).as_str())
+    );
+
+    // Changes come only from our own page, as JSON.
+    let headers = |origin: &str, kind: &str| {
+        format!(
+            "host: {}\r\norigin: {origin}\r\ncontent-type: {kind}\r\n",
+            server.host()
+        )
+    };
+    let body = r#"{"code":"x"}"#;
+    for (origin, kind, status) in [
+        ("", "application/json", 403),
+        ("http://localhost:3000", "application/json", 403),
+        ("http://localhost", "application/json", 403),
+        (&server.origin(), "text/plain", 415),
+        (&server.origin(), "application/json", 400),
+    ] {
+        let answer = server.send("POST /api/sign-in/code", &headers(origin, kind), body);
+        assert_eq!(answer.status, status, "{origin} {kind}: {}", answer.body);
+    }
+    let large = json!({ "code": "x".repeat(20_000) });
+    assert_eq!(server.post("/api/sign-in/code", "", &large).status, 413);
+
+    // Nothing else before signing in.
+    let state = server.state("");
+    assert_eq!(state["admin"], Value::Null);
+    assert_eq!(state["environment"], Value::Null);
+    assert_eq!(state["production"], true);
+    assert_eq!(
+        (state["app"].as_str(), state["version"].as_str()),
+        (Some("shop"), Some("2"))
+    );
+    assert_eq!(server.get("/api/users", "").status, 401);
+}
+
+#[test]
+fn the_first_admin_comes_with_the_code_from_the_start() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let server = Server::start(data, &[("ENVIRONMENT_NAME", "staging")]);
+    let code = server.code.clone().expect("a code for the first admin");
+    let state = server.state("");
+    assert_eq!(state["gate"], json!({ "signIn": true, "firstAdmin": true }));
+    assert_eq!(
+        (state["environment"].as_str(), &state["production"]),
+        (Some("staging"), &json!(false))
+    );
+
+    let wrong = server.post("/api/sign-in/code", "", &json!({ "code": "AAAA-AAAA" }));
+    assert_eq!(
+        (wrong.status, wrong.json()["error"]["code"].as_str()),
+        (400, Some("wrong_code"))
+    );
+    // Lowercase, without the dash, is the same.
+    let plain = code.to_lowercase().replace('-', "");
+    let invite = server.post("/api/sign-in/code", "", &json!({ "code": plain }));
+    assert_eq!(invite.status, 200, "{}", invite.body);
+    assert_eq!(
+        invite.json(),
+        json!({ "name": null, "role": "owner", "exists": false })
+    );
+
+    // The first admin chooses a name, which browsers show with the app's.
+    let bad_name = server.post(
+        "/api/sign-in/options",
+        "",
+        &json!({ "for": "join", "code": code, "name": " rob" }),
+    );
+    assert_eq!(bad_name.status, 400, "{}", bad_name.body);
+    let options = server.challenge(json!({ "for": "join", "code": code, "name": "rob" }));
+    assert_eq!(options["user"]["name"], "rob · shop staging");
+    assert_eq!(options["rp"]["id"], "localhost");
+    let device = Authenticator::new(1);
+    let made = device.create(options["challenge"].as_str().unwrap(), &server.origin());
+    // From another page's origin, it does not count.
+    let elsewhere = device.create(
+        server.challenge(json!({ "for": "join", "code": code, "name": "rob" }))["challenge"]
+            .as_str()
+            .unwrap(),
+        "http://localhost:3000",
+    );
+    assert_eq!(server.post("/api/sign-in/join", "", &elsewhere).status, 400);
+    let joined = server.post("/api/sign-in/join", "", &made);
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let rob = joined.cookie();
+    assert!(rob.starts_with(&format!("admin-{}=", server.port)), "{rob}");
+    let cookie = joined.header("set-cookie").unwrap();
+    assert!(
+        cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"),
+        "{cookie}"
+    );
+    let admin = &server.state(&rob)["admin"];
+    assert_eq!(
+        (admin["name"].as_str(), admin["role"].as_str()),
+        (Some("rob"), Some("owner"))
+    );
+    let id = admin["id"].as_str().unwrap().to_string();
+    // Signed in, the rest of the API is there, though nothing yet.
+    assert_eq!(server.get("/api/users", &rob).status, 404);
+
+    // The code works once, and the first code no more once there is an admin.
+    let again = server.post("/api/sign-in/code", "", &json!({ "code": code }));
+    assert_eq!(again.status, 400);
+    assert_eq!(server.state("")["gate"]["firstAdmin"], false);
+
+    // Signing out ends the session.
+    let out = server.post("/api/sign-out", &rob, &json!({}));
+    assert!(out.header("set-cookie").unwrap().contains("Max-Age=0"));
+    assert_eq!(server.state(&rob)["admin"], Value::Null);
+
+    // The passkey signs in, while its count goes up.
+    let signed_in = server.sign_in(&device, &id, 1);
+    assert_eq!(signed_in.status, 200, "{}", signed_in.body);
+    let rob = signed_in.cookie();
+    assert_eq!(server.state(&rob)["admin"]["name"], "rob");
+    assert_eq!(server.sign_in(&device, &id, 1).status, 401);
+    assert_eq!(server.sign_in(&Authenticator::new(9), &id, 5).status, 401);
+    assert_eq!(server.sign_in(&device, "someone else", 6).status, 401);
+
+    let all = audit_of(data);
+    assert!(all.contains("  admin rob  admin.join  (owner)\n"), "{all}");
+    drop(server);
+    // Started again, there is no code, since there is an admin.
+    let server = Server::start(data, &[]);
+    assert_eq!(server.code, None);
+}
+
+#[test]
+fn operators_invite_admins_and_change_them() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let server = Server::start(data, &[]);
+    let rob = server.join(&Authenticator::new(1), server.code.as_ref().unwrap(), "rob");
+
+    let (is_ok, said) = admin(data, &["invite", "sam", "--role", "admin"]);
+    assert!(is_ok, "{said}");
+    assert!(
+        said.contains("sam becomes an admin with the role admin"),
+        "{said}"
+    );
+    let code = said.lines().next().unwrap();
+    let invite = server.post("/api/sign-in/code", "", &json!({ "code": code }));
+    assert_eq!(
+        invite.json(),
+        json!({ "name": "sam", "role": "admin", "exists": false })
+    );
+    // The name comes with the code.
+    let sam_device = Authenticator::new(2);
+    let sam = server.join(&sam_device, code, "ignored");
+    let state = server.state(&sam);
+    assert_eq!(
+        (
+            state["admin"]["name"].as_str(),
+            state["admin"]["role"].as_str()
+        ),
+        (Some("sam"), Some("admin"))
+    );
+    let sam_id = state["admin"]["id"].as_str().unwrap().to_string();
+
+    // Lost passkeys: a new code adds one for the same admin.
+    let (is_ok, said) = admin(data, &["invite", "sam"]);
+    assert!(is_ok && said.contains("sam can add a passkey"), "{said}");
+    let options = server.challenge(json!({ "for": "join", "code": said.lines().next().unwrap() }));
+    assert_eq!(options["excludeCredentials"].as_array().unwrap().len(), 1);
+    assert_eq!(options["user"]["id"], base64url(sam_id.as_bytes()));
+    let (is_ok, said) = admin(data, &["invite", "sam", "--role", "owner"]);
+    assert!(!is_ok && said.contains("admin role sam"), "{said}");
+
+    let (is_ok, said) = admin(data, &[]);
+    assert!(is_ok, "{said}");
+    assert!(
+        said.contains("rob  owner   1 passkey   last signed in "),
+        "{said}"
+    );
+    assert!(
+        said.contains("sam  admin   1 passkey   last signed in "),
+        "{said}"
+    );
+
+    // A new role counts from the next request.
+    assert!(admin(data, &["role", "sam", "viewer"]).0);
+    assert_eq!(server.state(&sam)["admin"]["role"], "viewer");
+    let (is_ok, said) = admin(data, &["role", "rob", "admin"]);
+    assert!(!is_ok && said.contains("rob is the last owner"), "{said}");
+    let (is_ok, said) = admin(data, &["remove", "nobody"]);
+    assert!(
+        !is_ok && said.contains("there is no admin nobody"),
+        "{said}"
+    );
+
+    assert!(admin(data, &["sign-out", "sam"]).0);
+    assert_eq!(server.state(&sam)["admin"], Value::Null);
+    assert!(admin(data, &["remove", "sam"]).0);
+    assert_eq!(server.sign_in(&sam_device, &sam_id, 1).status, 401);
+    assert_eq!(server.state(&rob)["admin"]["name"], "rob");
+
+    // Removed admins are named by their ID.
+    let all = audit_of(data);
+    let joined = format!("  admin {sam_id}  admin.join  (admin)\n");
+    for expected in [
+        "  admin.invite  admin sam  (admin)\n",
+        &joined,
+        "  admin.role  admin sam  (viewer)\n",
+        "  admin.role  admin rob  (admin)  FAILED\n",
+        "  admin.sign-out  admin sam\n",
+        "  admin.remove  admin sam\n",
+    ] {
+        assert!(all.contains(expected), "{expected:?} in {all}");
+    }
+}
+
+#[test]
+fn guessing_codes_stops_soon() {
+    let folder = TempDir::new().unwrap();
+    let server = Server::start(folder.path(), &[]);
+    for _ in 0..10 {
+        let wrong = server.post("/api/sign-in/code", "", &json!({ "code": "AAAA-AAAA" }));
+        assert_eq!(wrong.status, 400);
+    }
+    let code = server.code.as_ref().unwrap();
+    let right = server.post("/api/sign-in/code", "", &json!({ "code": code }));
+    assert_eq!(right.status, 429, "{}", right.body);
+}
+
+#[test]
+fn the_dashboard_can_be_off_or_elsewhere() {
+    let folder = TempDir::new().unwrap();
+    let bundle = {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(&pack(&Files::from([(SERVER.to_string(), APP.into())])).unwrap())
+            .unwrap();
+        file
+    };
+    let first_lines = |environment: &[(&str, &str)]| {
+        let mut child = Command::new(RUNTIME)
+            .args(["serve", "--port", "0"])
+            .arg(bundle.path())
+            .env("DATA_DIR", folder.path())
+            .env("ADMIN_ADDRESS", "127.0.0.1:0")
+            .envs(environment.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        // The lines come in one piece, or none if the start fails.
+        while stdout.read_line(&mut said).unwrap_or(0) > 0 && !stdout.buffer().is_empty() {}
+        let _ = child.kill();
+        let mut error = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut error)
+            .unwrap();
+        child.wait().unwrap();
+        said + &error
+    };
+    let said = first_lines(&[("ADMIN_ADDRESS", "off")]);
+    assert!(!said.contains("Admin"), "{said}");
+    let said = first_lines(&[("ADMIN_URL", "https://admin.shop.example")]);
+    assert!(
+        said.contains("Admin  https://admin.shop.example/\n"),
+        "{said}"
+    );
+    for (name, value) in [
+        ("ADMIN_URL", "http://admin.shop.example"),
+        ("ADMIN_ADDRESS", "3001"),
+    ] {
+        let said = first_lines(&[(name, value)]);
+        assert!(said.contains(name) && !said.contains("Admin  "), "{said}");
+    }
+}

@@ -31,9 +31,11 @@ struct Runtime {
 
 impl Runtime {
     /// Also returns the port, which the system picks if it was 0.
-    async fn start(port: u16, data: &Path) -> Result<(Self, u16)> {
+    /// Returns the ports of the app and the dashboard.
+    async fn start(port: u16, admin: u16, data: &Path) -> Result<(Self, (u16, u16))> {
         let mut process = Command::new(runtime::path(DEVELOPMENT, None)?)
             .arg(port.to_string())
+            .arg(admin.to_string())
             .arg(data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -44,8 +46,8 @@ impl Runtime {
             process,
             folder: tempfile::tempdir()?,
         };
-        let port = runtime.answer().await??;
-        Ok((runtime, port))
+        let ports = runtime.answer().await??;
+        Ok((runtime, ports))
     }
 
     /// The outer error means that the runtime itself is gone. It has told the
@@ -173,7 +175,7 @@ impl Types {
 }
 
 /// Runs until it is interrupted.
-pub async fn run(project: &Path, port: u16, reset: bool) -> Result<()> {
+pub async fn run(project: &Path, port: u16, admin: u16, reset: bool) -> Result<()> {
     let project = &project
         .canonicalize()
         .map_err(|error| format!("{}: {error}", project.display()))?;
@@ -183,7 +185,7 @@ pub async fn run(project: &Path, port: u16, reset: bool) -> Result<()> {
         Folder::for_development(&data).reset()?;
         println!("Deleted the old database and settings");
     }
-    let (runtime, port) = Runtime::start(port, &data).await?;
+    let (runtime, (port, admin)) = Runtime::start(port, admin, &data).await?;
     let mut dev = Dev {
         project,
         runtime,
@@ -199,7 +201,9 @@ pub async fn run(project: &Path, port: u16, reset: bool) -> Result<()> {
         match dev.update().await? {
             Ok(()) => {
                 let (_, app) = dev.server.as_ref().expect("is shown");
-                let list = format!("\n{app}\n  http://localhost:{port}\n");
+                let list = format!(
+                    "\n{app}\n  http://localhost:{port}\n\nAdmin  http://localhost:{admin} (no sign-in in development)\n"
+                );
                 if list != listed {
                     println!("{list}");
                     listed = list;

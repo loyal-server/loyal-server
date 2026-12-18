@@ -76,6 +76,7 @@ impl Server {
             .current_dir("/")
             .env_clear()
             .env("DATA_DIR", data.path())
+            .env("ADMIN_ADDRESS", "127.0.0.1:0")
             .args(["serve", "--port", "0", "--workers", "1"])
             .stdout(Stdio::piped())
             .spawn()

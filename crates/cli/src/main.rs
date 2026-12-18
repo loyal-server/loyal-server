@@ -41,6 +41,9 @@ enum Command {
         project: PathBuf,
         #[arg(long, default_value_t = 3000)]
         port: u16,
+        /// For the admin dashboard
+        #[arg(long, default_value_t = 3001)]
+        admin_port: u16,
         /// Start with a new database. Deletes what is in the current one
         #[arg(long)]
         reset: bool,
@@ -127,8 +130,9 @@ async fn run(command: Command) -> Result<ExitCode> {
         Command::Dev {
             project,
             port,
+            admin_port,
             reset,
-        } => dev::run(&project, port, reset).await?,
+        } => dev::run(&project, port, admin_port, reset).await?,
         Command::Migration { title, project } => {
             println!("{}", project::add_migration(&project, &title)?.display());
         }

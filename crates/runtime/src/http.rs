@@ -228,7 +228,7 @@ pub async fn serve(listener: tokio::net::TcpListener, server: Server) {
     connection::serve(listener, Limits::for_this_system(), stopping, answer).await;
 }
 
-async fn asked_to_stop() {
+pub(crate) async fn asked_to_stop() {
     use tokio::signal::unix::{SignalKind, signal};
     let mut terminate = signal(SignalKind::terminate()).expect("can listen for signals");
     tokio::select! {

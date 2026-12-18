@@ -43,6 +43,13 @@ impl Answer {
     }
 }
 
+/// With a dashboard on any free port, so that tests can run at the same time.
+fn runtime() -> Command {
+    let mut command = Command::new(RUNTIME);
+    command.env("ADMIN_ADDRESS", "127.0.0.1:0");
+    command
+}
+
 fn save(files: &Files) -> NamedTempFile {
     let mut file = NamedTempFile::new().unwrap();
     file.write_all(&pack(files).unwrap()).unwrap();
@@ -56,7 +63,7 @@ impl Server {
 
     fn start_with(files: &Files, arguments: &[&str], environment: &[(&str, &str)]) -> Self {
         let bundle = save(files);
-        let mut child = Command::new(RUNTIME)
+        let mut child = runtime()
             .args(["serve", "--port", "0"])
             .args(arguments)
             .arg(bundle.path())
@@ -365,7 +372,7 @@ fn requests_have_ids_in_answers_errors_and_the_log() {
 
     let bundle = save(&files);
     for (name, value) in [("LOG_FORMAT", "yaml"), ("LOG_LEVEL", "loud")] {
-        let output = Command::new(RUNTIME)
+        let output = runtime()
             .args(["serve", "--port", "0"])
             .arg(bundle.path())
             .env(name, value)
@@ -381,7 +388,7 @@ fn requests_have_ids_in_answers_errors_and_the_log() {
 fn logs(data: &Path, arguments: &[&str], expected: &str) -> String {
     let start = Instant::now();
     loop {
-        let output = Command::new(RUNTIME)
+        let output = runtime()
             .arg("logs")
             .args(arguments)
             .env("DATA_DIR", data)
@@ -473,7 +480,7 @@ fn requests_and_lines_are_recorded() {
     assert_eq!(json["lines"][1]["endpoint"], "bad");
 
     for wrong in [&["--request", "nonsense!"][..], &["--since", "soon"]] {
-        let output = Command::new(RUNTIME)
+        let output = runtime()
             .arg("logs")
             .args(wrong)
             .env("DATA_DIR", data.path())
@@ -483,7 +490,7 @@ fn requests_and_lines_are_recorded() {
     }
     drop(server);
 
-    let output = Command::new(RUNTIME)
+    let output = runtime()
         .args(["serve", "--port", "0"])
         .arg(save(&files).path())
         .env("DATA_DIR", data.path())
@@ -755,7 +762,7 @@ fn finishes_running_requests_before_stopping() {
 /// What the program prints when it cannot start.
 fn refusal(files: &Files) -> String {
     let bundle = save(files);
-    let output: Output = Command::new(RUNTIME)
+    let output: Output = runtime()
         .args(["serve", "--port", "0"])
         .arg(bundle.path())
         .output()
@@ -786,7 +793,7 @@ fn refuses_to_start_without_a_working_app() {
 #[test]
 fn describes_an_app() {
     let bundle = save(&app(&[("a", "")]));
-    let output = Command::new(RUNTIME)
+    let output = runtime()
         .arg("describe")
         .arg(bundle.path())
         .output()
@@ -1154,7 +1161,7 @@ fn environment_values_reach_only_handlers() {
     assert!(refused.contains("not set: API_KEY, PLACE"), "{refused}");
     // `check` and `build` do not need them.
     let bundle = save(&files);
-    let output = Command::new(RUNTIME)
+    let output = runtime()
         .arg("describe")
         .arg(bundle.path())
         .output()
@@ -1305,7 +1312,7 @@ fn answers_only_its_own_address_and_pages() {
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
 
     let bundle = save(&files);
-    let output = Command::new(RUNTIME)
+    let output = runtime()
         .args(["serve", "--port", "0"])
         .arg(bundle.path())
         .env("PUBLIC_URL", "a.example")
@@ -1332,7 +1339,7 @@ fn goes_on_when_nobody_reads_the_log() {
     ]);
     let bundle = save(&files);
     for is_closed in [true, false] {
-        let mut child = Command::new(RUNTIME)
+        let mut child = runtime()
             .args(["serve", "--port", "0", "--workers", "1"])
             .arg(bundle.path())
             .stdout(Stdio::piped())
@@ -1650,7 +1657,7 @@ fn says_whether_it_works() {
 /// that it printed.
 fn run(command: &str, files: &Files, data: Option<&Path>, port: &str) -> (bool, String) {
     let bundle = save(files);
-    let mut program = Command::new(RUNTIME);
+    let mut program = runtime();
     program.arg(command).arg(bundle.path());
     if command == "serve" {
         program.args(["--port", port]);
@@ -1755,7 +1762,7 @@ fn a_server_killed_during_a_migration_leaves_no_half_of_it() {
     let name = "migrations/20260101000000_a.sql";
     files.insert(name.into(), slow.into());
     let (bundle, data) = (save(&files), TempDir::new().unwrap());
-    let mut child = Command::new(RUNTIME)
+    let mut child = runtime()
         .args(["serve", "--port", "0"])
         .arg(bundle.path())
         .env("DATA_DIR", data.path())
@@ -1851,7 +1858,7 @@ fn stats_add_up_calls_waits_and_memory() {
     // Summaries are written every few seconds.
     let start = Instant::now();
     let rows = loop {
-        let output = Command::new(RUNTIME)
+        let output = runtime()
             .args(["stats", "--json", "--since", "10m"])
             .env("DATA_DIR", data.path())
             .output()
@@ -1888,7 +1895,7 @@ fn stats_add_up_calls_waits_and_memory() {
     let files = rows.iter().find(|row| row["kind"] == "file").unwrap();
     assert_eq!(files["refused"].as_i64(), Some(1));
 
-    let output = Command::new(RUNTIME)
+    let output = runtime()
         .arg("stats")
         .env("DATA_DIR", data.path())
         .output()
@@ -2244,7 +2251,7 @@ fn a_server_killed_during_writes_loses_nothing_it_has_answered() {
 
 /// Runs `snapshot` with these arguments, and types `input`.
 fn snapshot(arguments: &[&str], data: &Path, input: &str) -> (bool, String) {
-    let mut child = Command::new(RUNTIME)
+    let mut child = runtime()
         .arg("snapshot")
         .args(arguments)
         .env("DATA_DIR", data)
@@ -2347,7 +2354,7 @@ fn an_upgrade_can_be_undone() {
     }
 
     // The audit trail has all of it. Restores leave it as it was.
-    let output = Command::new(RUNTIME)
+    let output = runtime()
         .arg("audit")
         .env("DATA_DIR", path)
         .output()
@@ -2368,7 +2375,7 @@ fn an_upgrade_can_be_undone() {
 
     let files = [&old, &new].map(save);
     for value in ["off", "never"] {
-        let output = Command::new(RUNTIME)
+        let output = runtime()
             .arg("check")
             .arg(files[1].path())
             .envs([("DATA_DIR", path), ("SNAPSHOTS", value)])
@@ -2407,7 +2414,7 @@ fn restoring_can_be_killed_at_any_moment() {
     let name = text.trim().rsplit(' ').next().unwrap().to_string();
     let bundle = save(&files);
     let restore = || {
-        let mut command = Command::new(RUNTIME);
+        let mut command = runtime();
         command.args(["snapshot", "restore", &name, "--yes"]);
         command.arg(bundle.path()).env("DATA_DIR", data);
         command.stdout(Stdio::null());
@@ -2439,7 +2446,7 @@ fn restoring_can_be_killed_at_any_moment() {
 
 /// Runs `settings` with these arguments.
 fn settings(files: &Files, data: &Path, arguments: &[&str]) -> (bool, String) {
-    let output = Command::new(RUNTIME)
+    let output = runtime()
         .args(["settings", "--bundle"])
         .arg(save(files).path())
         .args(arguments)
@@ -2564,7 +2571,7 @@ fn settings_change_while_the_app_runs() {
     assert_eq!(text(&server, "gettrue"), last);
 
     // Each change, also those that failed, and those after the snapshot.
-    let output = Command::new(RUNTIME)
+    let output = runtime()
         .args(["audit", "--since", "1h"])
         .env("DATA_DIR", path)
         .output()
@@ -2612,7 +2619,7 @@ fn raw(server: &Server, request: &str, headers: &str, body: &str) -> Answer {
 
 /// Runs `users` with these arguments.
 fn users(files: &Files, data: &Path, arguments: &[&str]) -> (bool, String) {
-    let output = Command::new(RUNTIME)
+    let output = runtime()
         .args(["users", "--bundle"])
         .arg(save(files).path())
         .args(arguments)
@@ -2902,7 +2909,7 @@ fn people_sign_up_and_sign_in_with_passwords() {
     let data = folder.path().to_str().unwrap();
     let (smtp, letters) = mail_server();
     let run = |command: &str, smtp: &str| {
-        let output = Command::new(RUNTIME)
+        let output = runtime()
             .arg(command)
             // Somebody else may use the usual port.
             .args((command == "serve").then_some("--port=0"))
@@ -3352,7 +3359,7 @@ fn programs_use_tokens() {
 
     // Each change is in the audit trail, with users' IDs and not their addresses.
     let audit = |arguments: &[&str]| {
-        let output = Command::new(RUNTIME)
+        let output = runtime()
             .arg("audit")
             .args(arguments)
             .env("DATA_DIR", data)
@@ -3501,7 +3508,7 @@ fn people_sign_in_with_other_providers() {
         ("MAIL_FROM", "shop@a.example"),
     ];
     let run = |command: &str, environment: &[(&str, &str)]| {
-        let output = Command::new(RUNTIME)
+        let output = runtime()
             .arg(command)
             .args((command == "serve").then_some("--port=0"))
             .arg(save(&files).path())
@@ -4053,7 +4060,7 @@ fn people_sign_in_with_passkeys() {
 
 /// What `audit` prints.
 fn audit_of(data: &Path) -> String {
-    let output = Command::new(RUNTIME)
+    let output = runtime()
         .arg("audit")
         .env("DATA_DIR", data)
         .output()

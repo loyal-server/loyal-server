@@ -3,6 +3,7 @@
 //! [`worker`].
 
 mod address;
+mod admin;
 mod app;
 mod auth;
 mod browser;
@@ -39,6 +40,11 @@ use app_data::Migration;
 use tokio::net::{TcpListener, TcpSocket};
 
 pub use address::{Address, PUBLIC_URL};
+pub use admin::{
+    ADMIN_ADDRESS, ADMIN_URL, About as AdminAbout, Asked as AdminAsked, Boxed, Dashboard,
+    ENVIRONMENT_NAME, Gate, Passkeys, Place as AdminPlace, new_code as admin_code,
+    serve as serve_admin,
+};
 pub use app::{App, Client, Endpoint, credentials};
 pub use auth::{
     LINK_TIME, Need, SIGN_IN, email_subject, escape, go_to, hash, new_id, next_page, now, secret,
