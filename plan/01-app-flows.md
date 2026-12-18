@@ -270,7 +270,7 @@ $ my-app serve
 ```
 
 4. Point an HTTPS reverse proxy at port 3000. Agent connections and passkeys need the real HTTPS address, which is why `PUBLIC_URL` is required.
-5. Open the dashboard through an SSH tunnel and create the first admin. `my-app admin setup-code` prints a new code if the first one expires, but only while no admin exists.
+5. Open the dashboard through an SSH tunnel and create the first admin. `my-app admin invite NAME` prints a new code if the first one expires, or later for another admin.
 
 Startup order: check values, check migrations, snapshot, migrate, register endpoints, accept traffic. Any failure stops startup with a non-zero exit code and one message saying what to fix.
 

@@ -1,5 +1,7 @@
 # 09: Admin dashboard
 
+> **Design approved 2026-12-18.**
+
 **Goal:** a minimal, clean interface for running one server instance.
 
 ## Screens
@@ -21,6 +23,88 @@
 - Calls from the test form really run. Show the environment name prominently, and ask for confirmation before calling an endpoint that changes data in production.
 - The query tool is read-only by default. Writing needs a separate permission and is audited.
 - Values from app data are always treated as untrusted text, since a stored script running in the dashboard would have admin rights.
+
+## Main choices
+
+1. **The dashboard has its own listener, on `127.0.0.1:3001` by default**, set with `ADMIN_ADDRESS`. It is reached through an SSH tunnel, as decision 23 says. Exposing it takes `ADMIN_URL` with an HTTPS address, behind the proxy. Requests are refused unless they name `localhost`, `127.0.0.1` or the host of `ADMIN_URL`, so that a web page cannot reach it by changing what its own name points to. App code has no way to it.
+2. **Admin accounts are in a file of their own, `admin.db`**, like the audit trail. Snapshots leave it out, and a restore does not change who can run the server. Admins are not users of the app, and have no role there.
+3. **Admins sign in only with passkeys.** A passkey is something they have, unlocked with something they know or are, so it is the second factor without a password or code app. Through the tunnel, passkeys belong to `localhost`, which browsers allow without HTTPS. With `ADMIN_URL`, they belong to its host.
+4. **New admins come from one-time codes.** At the start, while there is no admin, the server prints a code that is valid for an hour. Later, `my-app admin invite NAME` prints one, also for an admin who lost their passkeys. Whoever can run commands on the machine can do anything anyway. This replaces `my-app admin setup-code` in [01-app-flows.md](01-app-flows.md).
+5. **Three admin roles.** `viewer` sees everything. `admin` also changes users and settings, edits rows and calls endpoints. `owner` also writes with SQL and manages admins. The first admin is an owner.
+6. **The client is TypeScript without a framework**, built with our bundler and kept in the repository. A test fails if it is out of date. It never makes HTML from text, which a test also checks, and its pages forbid every script but its own.
+7. **Every change is in the audit trail, with the admin as the actor.** Without the entry, nothing changes, as in phase 08. A call from the endpoint form runs as the chosen user, or as a visitor, and is recorded with way `admin`.
+8. **Snapshots can be taken in the dashboard, but restored only with the command.** A restore needs the server stopped, so the dashboard explains the command and its snapshot's name. Upgrades and rollbacks stay commands too.
+9. **`dev` opens the dashboard without signing in**, at `localhost:3001`, as an owner. This exists only in the development runtime.
+
+## Details
+
+### Listener and sessions
+
+- The admin API is JSON under `/api/`. Every other path serves the client.
+- A change needs the exact address of the dashboard in `Origin`, and JSON. A page of another app on `localhost`, even another port, cannot send one, although browsers give it the same cookies.
+- The session cookie is `HttpOnly` and `SameSite=Strict`, and its name has the instance's ID, so dashboards of staging and production can be open side by side through two tunnels.
+- Sessions end after 30 minutes without a request, or after 12 hours. `my-app admin sign-out NAME` ends them at once.
+- Failed sign-ins are counted with the metrics, as for users, and slowed down per address.
+
+### Admin accounts
+
+```
+$ my-app admin                         # Admins, roles, passkeys, last sign-in
+$ my-app admin invite rob --role owner # A one-time code, valid 1 hour
+$ my-app admin role rob viewer
+$ my-app admin sign-out rob
+$ my-app admin remove rob
+```
+
+- The code is entered on the dashboard's first page, which then asks for a name for the passkey and makes it.
+- Each admin can have 10 passkeys. Owners add and remove admins in the dashboard too. The last owner cannot be removed or lowered.
+- Passkeys of `localhost` from several servers all show in the browser's list, so each is named with the app and environment, such as `rob · my-app staging`.
+
+### Environment name
+
+`ENVIRONMENT_NAME` is shown at the top of every screen, in a color of its own for `production`. A server without the name is treated as production, and the dashboard says that the name is missing.
+
+In production, every change asks for confirmation that names it, such as "Call orders.create as sam@a.example in production?". Calls of GET endpoints do not, since they cannot write.
+
+### Screens
+
+| Screen | Shows | Changes, from `admin` |
+|---|---|---|
+| Overview | Version, environment, time up, requests and errors of the last hour, dropped telemetry, size of the data folder, pending sign-up invitations | |
+| Endpoints | Each endpoint, its access rule, input and output schemas | Calls, with a form or JSON, as a visitor or a chosen user |
+| Data | Tables and their columns, rows in pages, migrations that ran, snapshots | Rows added, edited and deleted; snapshots taken. With `owner`: SQL that writes |
+| Users | Accounts, roles, how they sign in, sessions and tokens | Invite, role, sign out, disable, enable, delete, as `my-app users` does |
+| Settings | Each setting, its value and default, gates | Set and reset with a form; export to a file, import after showing what changes |
+| Logs and metrics | `my-app logs` and `my-app stats`, with filters | |
+| Audit trail | `my-app audit`, with filters | |
+| Admins | Admins, roles and passkeys | With `owner`: invite, role, remove |
+
+### Data
+
+- Queries run on a connection that cannot write, for 5 seconds at most, and show up to 1,000 rows. An owner can choose to write, and the SQL is stored in the audit trail.
+- Rows are edited by their primary key, in a transaction that checks the old values first. The audit entry names the table, the key and the columns, but not the values, as phase 08 stores facts and not content.
+- Values are shown as text. Long ones are cut, with a way to see all of it.
+
+### Endpoint form
+
+- Built from the input schema: strings, numbers, booleans, choices, lists and objects. Anything else, or a wish for it, opens the JSON editor.
+- The answer shows the status, the body, how long it took and the request's ID, which leads to its log lines.
+- A call takes the user's rules, limits and role, as if they had made it. Admins cannot call as an agent; that comes with phase 10.
+
+### Accessibility
+
+Every screen works by keyboard, with visible focus and a link past the menu. A script drives headless Chrome through each screen and runs axe-core on it. It runs on a developer's machine, as the passkey checks of phase 07 did, and its result is part of each step's tests.
+
+## Steps
+
+Each ends with something that runs:
+
+1. **Admins.** The listener, `admin.db`, the first code at the start, `my-app admin`, passkey sign-in, sessions, and the client's frame: menu, environment name, sign-out. The client is built and checked by a test. `dev` opens it signed in.
+2. **Reading.** Overview, logs, metrics and the audit trail.
+3. **Users and settings,** with changes, confirmation in production, export and import, and admins for owners.
+4. **Endpoints,** with forms from schemas, the JSON editor and calls as a user.
+5. **Data,** with tables, rows, edits, queries, migrations and snapshots.
+6. **Milestone 3.** Each screen checked by keyboard and with axe-core. The example app run from the deploy and rollback flows of phase 01, with only the dashboard and commands.
 
 ## Done when
 

@@ -61,6 +61,9 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 55 | **Accounts of other providers are never linked silently** | Providers cannot vouch for every address they report. | 07 |
 | 56 | **API tokens always have scopes and an end date** | A leaked token reaches only part of what its user can do. | 07, 10 |
 | 57 | **Admin accounts come with the dashboard in phase 09.** Until then, operators manage users with `my-app users` | There is nothing to sign in to yet. | 07, 09 |
+| 58 | **Admin accounts are kept in `admin.db`, outside snapshots** | A restore must not change who can run the server. | 09 |
+| 59 | **Admins sign in only with passkeys**, and the operator's commands make new codes | A passkey is two factors in one; whoever runs commands on the machine is trusted anyway. | 09 |
+| 60 | **Snapshots are restored only with the command** | A restore needs the server stopped. | 09 |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 
