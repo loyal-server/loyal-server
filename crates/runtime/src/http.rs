@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -308,12 +309,10 @@ impl Server {
         let proxy_id = proxy_id.map(|value| app_data::telemetry::cut(value, 100).to_string());
         let (mut response, facts) = request::within(id, self.answer_as(request, peer)).await;
         let status = response.status().as_u16();
-        // Files that work are many, and only counted.
-        let kind = facts
-            .kind
-            .filter(|kind| *kind != Kind::File || status >= 400);
-        if let Some(kind) = kind {
-            telemetry::request(app_data::telemetry::Request {
+        if let Some(kind) = facts.kind {
+            // Files that work are many, and only counted.
+            let store = kind != Kind::File || status >= 400;
+            let request = app_data::telemetry::Request {
                 id: id.number() as i64,
                 kind,
                 name: facts.name.unwrap_or(path),
@@ -321,9 +320,10 @@ impl Server {
                 status,
                 error: facts.error,
                 took_us: started.elapsed().as_micros() as i64,
-                queued_us: None,
-                writing_us: None,
-                memory: None,
+                queued_us: (kind == Kind::Endpoint).then_some(facts.queued.as_micros() as i64),
+                writing_us: (kind == Kind::Endpoint)
+                    .then(|| facts.writing.load(Ordering::Relaxed) as i64),
+                memory: facts.memory.map(|bytes| bytes as i64),
                 bytes_in,
                 bytes_out: response
                     .body()
@@ -333,7 +333,8 @@ impl Server {
                 user: facts.user,
                 way: facts.way,
                 proxy_id,
-            });
+            };
+            telemetry::request(request, store);
         }
         let id = HeaderValue::from_str(&id.to_string()).expect("is ASCII");
         response.headers_mut().insert(REQUEST_ID, id);
@@ -688,8 +689,11 @@ async fn call(
     drop(body);
     let passed = Passed { input, caller };
     let name = &endpoint.name;
-    let until = Instant::now() + QUEUE_TIME;
-    let called = match endpoints.gates[index].enter(until).await {
+    let asked = Instant::now();
+    let until = asked + QUEUE_TIME;
+    let entered = endpoints.gates[index].enter(until).await;
+    request::note(|facts| facts.queued += asked.elapsed());
+    let called = match entered {
         Some(permit) => {
             let mut terms = endpoint.terms();
             terms.requests.fetch = !endpoints.app.fetch.allow.is_empty();

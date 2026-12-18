@@ -108,6 +108,7 @@ impl Program {
             let text = self.env.hide(text);
             printable(&self.positions.translate(&text))
         };
+        crate::request::note(|facts| facts.memory = Some(reply.memory));
         for (level, line) in reply.logs {
             let level = Level::from_number(level.try_into().unwrap_or(u8::MAX));
             if log::shows(level) {

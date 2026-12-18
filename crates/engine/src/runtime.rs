@@ -174,7 +174,13 @@ impl Runtime {
             (None, Ok(result)) => result,
             (None, Err(_)) => (Err(Failure::Time), false),
         };
-        (result, self.logs.take(), is_idle)
+        let mut logs = self.logs.take();
+        logs.memory = self
+            .runtime
+            .v8_isolate()
+            .get_heap_statistics()
+            .used_heap_size();
+        (result, logs, is_idle)
     }
 
     async fn run(&mut self, endpoint: u32, input: &str) -> Result<String, Failure> {

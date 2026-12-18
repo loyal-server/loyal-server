@@ -18,8 +18,12 @@ pub const LONGEST_LINE: usize = 16 * 1024;
 /// Longer names, such as a path somebody made up, are cut.
 pub const LONGEST_NAME: usize = 200;
 
-/// Version 1. A file of another version is not used: deleting it loses nothing.
-const VERSION: i64 = 1;
+/// Each brings the tables to the next version. A file of a newer version is not
+/// used: deleting it loses nothing.
+const STEPS: [&str; 2] = [TABLES, MINUTES];
+const VERSION: i64 = STEPS.len() as i64;
+/// How long summaries per minute are kept, at least.
+pub const SUMMARY_DAYS: i64 = 90;
 const TABLES: &str = "
     -- kind: 0 for an endpoint, 1 for a file of the site, 2 for a page of our own,
     -- such as signing in. way: 0 for a browser, 1 for a token. Times in µs.
@@ -55,8 +59,27 @@ const TABLES: &str = "
         minute INTEGER PRIMARY KEY,
         count INTEGER NOT NULL
     ) STRICT;";
+const MINUTES: &str = "
+    -- For each minute, kind and name. Files are counted together, with the name ''.
+    -- errors have a status of 500 or more, refused one of 400 to 499. took is a
+    -- histogram, as Times writes it. queued and writing are sums in µs, memory
+    -- the most bytes.
+    CREATE TABLE minutes (
+        minute INTEGER NOT NULL,
+        kind INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        calls INTEGER NOT NULL,
+        errors INTEGER NOT NULL,
+        refused INTEGER NOT NULL,
+        limited INTEGER NOT NULL,
+        took TEXT NOT NULL,
+        queued INTEGER NOT NULL,
+        writing INTEGER NOT NULL,
+        memory INTEGER NOT NULL,
+        PRIMARY KEY (minute, kind, name)
+    ) STRICT, WITHOUT ROWID;";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Endpoint,
     File,
@@ -150,22 +173,27 @@ pub(crate) fn prepare(connection: &Connection) -> Result<()> {
     let version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(text)?;
-    match version {
-        VERSION => Ok(()),
-        0 => {
-            // So that deleting gives space back. The file has its first page
-            // already, for the journal mode, and only VACUUM changes this.
-            // VACUUM attaches a database of its own.
-            let attached = Limit::SQLITE_LIMIT_ATTACHED;
-            let before = connection.set_limit(attached, 1).map_err(text)?;
-            let vacuum = connection.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
-            connection.set_limit(attached, before).map_err(text)?;
-            vacuum.map_err(text)?;
-            let tables = format!("BEGIN; {TABLES} PRAGMA user_version = {VERSION}; COMMIT;");
-            connection.execute_batch(&tables).map_err(text)
-        }
-        _ => Err("it is from a newer version of the server. Delete it to start a new one".into()),
+    if !(0..=VERSION).contains(&version) {
+        return Err(
+            "it is from a newer version of the server. Delete it to start a new one".into(),
+        );
     }
+    if version == 0 {
+        // So that deleting gives space back. The file has its first page
+        // already, for the journal mode, and only VACUUM changes this.
+        // VACUUM attaches a database of its own.
+        let attached = Limit::SQLITE_LIMIT_ATTACHED;
+        let before = connection.set_limit(attached, 1).map_err(text)?;
+        let vacuum = connection.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
+        connection.set_limit(attached, before).map_err(text)?;
+        vacuum.map_err(text)?;
+    }
+    for (done, step) in STEPS.iter().enumerate().skip(version as usize) {
+        let next = done + 1;
+        let step = format!("BEGIN; {step} PRAGMA user_version = {next}; COMMIT;");
+        connection.execute_batch(&step).map_err(text)?;
+    }
+    Ok(())
 }
 
 impl Telemetry {
@@ -247,8 +275,14 @@ impl Telemetry {
     }
 
     /// Deletes what happened before `oldest_ms`, and then the oldest until the
-    /// rest takes no more than `most_bytes`. Returns how many rows went.
-    pub fn trim(&mut self, oldest_ms: i64, most_bytes: u64) -> Result<usize> {
+    /// rest takes no more than `most_bytes`. Summaries go only before
+    /// `oldest_summary_ms`. Returns how many requests and lines went.
+    pub fn trim(
+        &mut self,
+        oldest_ms: i64,
+        oldest_summary_ms: i64,
+        most_bytes: u64,
+    ) -> Result<usize> {
         let mut deleted = self.delete_before(oldest_ms << TIME_SHIFT)?;
         let start: Option<(i64, i64)> = self
             .connection
@@ -269,9 +303,13 @@ impl Telemetry {
                 deleted += self.delete_before(before)?;
             }
         }
-        let dropped = "DELETE FROM dropped WHERE minute < ?1";
-        let minute = oldest_ms / 60_000;
-        self.connection.execute(dropped, [minute]).map_err(text)?;
+        let minute = oldest_summary_ms.min(oldest_ms) / 60_000;
+        for old in [
+            "DELETE FROM dropped WHERE minute < ?1",
+            "DELETE FROM minutes WHERE minute < ?1",
+        ] {
+            self.connection.execute(old, [minute]).map_err(text)?;
+        }
         // Frees a page with each step.
         let mut vacuum = self
             .connection
@@ -465,6 +503,10 @@ impl Reader {
         Ok(count as u64)
     }
 }
+
+mod summary;
+
+pub use summary::{Key, Summary, Times};
 
 #[cfg(test)]
 mod tests;

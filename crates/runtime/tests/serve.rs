@@ -1814,6 +1814,99 @@ export default {{ name: '{name}', path: '/api/{name}', access: 'public', {db}
 }
 
 #[test]
+fn stats_add_up_calls_waits_and_memory() {
+    let data = TempDir::new().unwrap();
+    let path = data.path().to_str().unwrap();
+    let files = app_with_data(&[
+        (
+            "add",
+            "db: { write: ['counter'] },",
+            "await db.run(sql`UPDATE counter SET n = n + 1`); return 'ok';",
+        ),
+        (
+            "read",
+            "db: { read: ['counter'] },",
+            "await db.all(sql`SELECT n FROM counter`); return 'ok';",
+        ),
+    ]);
+    let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
+    let json = "content-type: application/json\r\n";
+    let mut last = None;
+    for _ in 0..20 {
+        let answer = server.send("POST /api/add", json, "{}");
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        last = Some(answer);
+    }
+    assert_eq!(server.send("POST /api/read", json, "{}").status, 200);
+    assert_eq!(server.send("POST /api/read", json, "[]").status, 400);
+    assert_eq!(server.get("/missing.js").status, 404);
+    let id = last.unwrap().header("x-request-id").unwrap().to_string();
+
+    let one = logs(data.path(), &["--request", &id, "--json"], &id);
+    let one: serde_json::Value = serde_json::from_str(one.trim()).unwrap();
+    assert!(one["writingMs"].as_f64().unwrap() > 0.0, "{one}");
+    assert!(one["waitedMs"].as_f64().is_some(), "{one}");
+    assert!(one["memoryBytes"].as_i64().unwrap() > 100_000, "{one}");
+
+    // Summaries are written every few seconds.
+    let start = Instant::now();
+    let rows = loop {
+        let output = Command::new(RUNTIME)
+            .args(["stats", "--json", "--since", "10m"])
+            .env("DATA_DIR", data.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        let rows: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        if rows.len() >= 3 {
+            break rows;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{text}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let find = |name: &str| rows.iter().find(|row| row["name"] == name).unwrap().clone();
+    let add = find("add");
+    assert_eq!(
+        (add["calls"].as_i64(), add["errors"].as_i64()),
+        (Some(20), Some(0))
+    );
+    assert!(
+        add["p50Ms"].as_f64().unwrap() <= add["p99Ms"].as_f64().unwrap(),
+        "{add}"
+    );
+    assert!(add["writingMs"].as_f64().unwrap() > 0.0, "{add}");
+    let read = find("read");
+    assert_eq!(
+        (read["calls"].as_i64(), read["refused"].as_i64()),
+        (Some(2), Some(1))
+    );
+    assert_eq!(read["writingMs"].as_f64(), Some(0.0));
+    let files = rows.iter().find(|row| row["kind"] == "file").unwrap();
+    assert_eq!(files["refused"].as_i64(), Some(1));
+
+    let output = Command::new(RUNTIME)
+        .arg("stats")
+        .env("DATA_DIR", data.path())
+        .output()
+        .unwrap();
+    let table = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        table
+            .lines()
+            .next()
+            .unwrap()
+            .contains("calls  errors  refused"),
+        "{table}"
+    );
+    assert!(table.contains("\nadd "), "{table}");
+    assert!(table.contains("(files)"), "{table}");
+}
+
+#[test]
 fn endpoints_use_the_database() {
     let write = "db: { write: ['a'] },";
     let files = app_with_data(&[

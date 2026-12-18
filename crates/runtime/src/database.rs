@@ -1,8 +1,10 @@
 //! Queries of endpoints, as workers send them.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 
-use app_data::{Database, Folder, Problem, Query, Rights};
+use app_data::{Database, Folder, Problem, Query, Rights, looks_like_a_write};
 use serde::Deserialize;
 use serde_json::json;
 use serde_json::value::{RawValue, to_raw_value};
@@ -104,7 +106,17 @@ impl Queries {
         if !room.take(size) {
             return busy();
         }
-        match self.ask(&caller, question).await {
+        let writes = match &question {
+            Question::Run(queries) => queries.iter().any(|query| looks_like_a_write(&query.text)),
+            Question::Undo(()) => false,
+            _ => true,
+        };
+        let asked = Instant::now();
+        let answer = self.ask(&caller, question).await;
+        if let Some(writing) = caller.writing.as_ref().filter(|_| writes) {
+            writing.fetch_add(asked.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+        match answer {
             Ok(results) => {
                 if !room.take(results.len()) {
                     return busy();

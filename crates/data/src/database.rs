@@ -315,7 +315,7 @@ impl Database {
 }
 
 /// Saves a look at a reading connection. If this is wrong, that one notices.
-fn starts_like_a_write(sql: &str) -> bool {
+pub fn starts_like_a_write(sql: &str) -> bool {
     let word = sql.trim_start().split(|c: char| !c.is_ascii_alphabetic());
     let word = word.into_iter().next().unwrap_or_default();
     ["insert", "update", "delete", "replace"]

@@ -1,6 +1,7 @@
 //! The program that apps ship in.
 
 mod logs;
+mod stats;
 mod users;
 
 use std::collections::HashMap;
@@ -80,6 +81,8 @@ enum Command {
     },
     /// Show the last requests and log lines. Also works while the app runs
     Logs(logs::Asked),
+    /// Show calls, errors and times of each endpoint. Also works while the app runs
+    Stats(stats::Asked),
 }
 
 #[derive(Subcommand)]
@@ -168,6 +171,7 @@ fn main_command() -> Result<()> {
             run(settings(&open(attached, bundle)?, &data_folder()?, change))
         }
         Command::Logs(asked) => logs::run(&data_folder()?, asked),
+        Command::Stats(asked) => stats::run(&data_folder()?, asked),
         Command::Users { bundle, change } => {
             let (bundle, data) = (open(attached, bundle)?, data_folder()?);
             let address = Environment::read()?.public;

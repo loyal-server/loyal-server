@@ -208,7 +208,9 @@ fn old_entries_go_and_the_file_stays_small() {
     assert!(full > 140_000_000, "{full}");
 
     // Half the day is too old.
-    let deleted = telemetry.trim(NOW - day / 2, u64::MAX).unwrap();
+    let deleted = telemetry
+        .trim(NOW - day / 2, NOW - day / 2, u64::MAX)
+        .unwrap();
     assert_eq!(deleted, 8640);
     assert_eq!(count(&telemetry, "requests"), 4320);
     assert_eq!(count(&telemetry, "dropped"), 0);
@@ -216,7 +218,7 @@ fn old_entries_go_and_the_file_stays_small() {
     assert!(size() < full * 6 / 10, "{} of {full}", size());
 
     // Then too large: the oldest go until 20 MB are left.
-    telemetry.trim(NOW - day, 20_000_000).unwrap();
+    telemetry.trim(NOW - day, NOW - day, 20_000_000).unwrap();
     let left = count(&telemetry, "requests");
     assert!((400..1300).contains(&left), "{left}");
     checkpoint(&telemetry);
@@ -253,4 +255,105 @@ fn cut_ends_at_a_character() {
     assert_eq!(cut("abc", 5), "abc");
     assert_eq!(cut("aé", 2), "a");
     assert_eq!(cut("aéb", 3), "aé");
+}
+
+#[test]
+fn times_give_percentiles_within_a_few_percent() {
+    let mut times = Times::default();
+    assert_eq!(times.percentile(0.5), None);
+    // 1 to 10,000 µs, once each.
+    (1..=10_000).for_each(|micros| times.add(micros));
+    for (share, truth) in [(0.5, 5000.0), (0.95, 9500.0), (0.99, 9900.0)] {
+        let found = times.percentile(share).unwrap();
+        assert!((found / truth - 1.0).abs() < 0.05, "{share}: {found}");
+    }
+    let mut other = Times::default();
+    other.add(0);
+    other.add(-5);
+    times.merge(&other);
+    assert_eq!(times.count(), 10_002);
+    assert_eq!(Times::read(&times.write()), times);
+    assert!(times.write().len() < 1000, "it stays small");
+}
+
+#[test]
+fn summaries_add_up_per_minute() {
+    let parent = TempDir::new().unwrap();
+    let folder = Folder::new(parent.path().join("data"));
+    let mut telemetry = folder.telemetry().unwrap();
+    let reader = folder.telemetry_reader().unwrap().unwrap();
+    let summary = |calls, micros: i64, memory| {
+        let mut took = Times::default();
+        (0..calls).for_each(|_| took.add(micros));
+        Summary {
+            calls,
+            errors: 1,
+            refused: 0,
+            limited: 2,
+            took,
+            queued_us: 10 * calls,
+            writing_us: 0,
+            memory,
+        }
+    };
+    let minute = NOW / MINUTE;
+    let key = |minutes_ago: i64, name: &str| (minute - minutes_ago, Kind::Endpoint, name.into());
+    let mut first = std::collections::BTreeMap::new();
+    first.insert(key(0, "a"), summary(3, 1000, 5));
+    first.insert(key(1, "a"), summary(1, 4000, 9));
+    first.insert(key(100, "a"), summary(1, 1, 1));
+    first.insert(key(0, "b"), summary(2, 1000, 1));
+    telemetry.add_summaries(&first).unwrap();
+    // Later in the same minute.
+    let mut second = std::collections::BTreeMap::new();
+    second.insert(key(0, "a"), summary(4, 2000, 7));
+    telemetry.add_summaries(&second).unwrap();
+
+    let found = reader.summaries(NOW - 10 * MINUTE).unwrap();
+    let a = &found[&(Kind::Endpoint, "a".to_string())];
+    assert_eq!((a.calls, a.errors, a.limited), (8, 3, 6));
+    assert_eq!((a.queued_us, a.memory), (80, 9));
+    assert_eq!(a.took.count(), 8);
+    let median = a.took.percentile(0.5).unwrap();
+    assert!((1900.0..2100.0).contains(&median), "{median}");
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+        reader.summaries(NOW - 1000 * MINUTE).unwrap()[&(Kind::Endpoint, "a".into())].calls,
+        9
+    );
+
+    // Summaries stay longer than requests.
+    telemetry.trim(NOW, NOW - 50 * MINUTE, u64::MAX).unwrap();
+    assert_eq!(
+        reader.summaries(0).unwrap()[&(Kind::Endpoint, "a".into())].calls,
+        8
+    );
+}
+
+#[test]
+fn a_file_of_the_first_version_gets_summaries() {
+    let parent = TempDir::new().unwrap();
+    let folder = Folder::new(parent.path().join("data"));
+    let telemetry = folder.telemetry().unwrap();
+    // As step 2 of phase 08 left it.
+    telemetry
+        .connection
+        .execute_batch("DROP TABLE minutes; PRAGMA user_version = 1;")
+        .unwrap();
+    telemetry
+        .connection
+        .execute(
+            "INSERT INTO lines (id, level, message) VALUES (1, 1, 'kept')",
+            [],
+        )
+        .unwrap();
+    drop(telemetry);
+    assert!(
+        folder.telemetry_reader().is_err(),
+        "not before the server updates it"
+    );
+    let telemetry = folder.telemetry().unwrap();
+    assert_eq!(telemetry.last_line, 1);
+    let reader = folder.telemetry_reader().unwrap().unwrap();
+    assert!(reader.summaries(0).unwrap().is_empty());
 }

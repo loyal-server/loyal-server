@@ -76,6 +76,8 @@ pub struct Reply {
     /// Each with its level, as `log::Level::from_number` reads it.
     pub logs: Vec<(u32, String)>,
     pub logs_dropped: u64,
+    /// Bytes of the heap in use when the call ended.
+    pub memory: u64,
     /// Whether the runtime now waits for another call of the same endpoint.
     pub kept: bool,
 }

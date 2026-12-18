@@ -20,6 +20,7 @@ use crate::env::Env;
 use crate::load::{last_words, pair, spawn};
 use crate::log::{log_error, log_warn};
 use crate::queue::{Permit, Queue};
+use crate::request::{self, Writing};
 use crate::settings::Values;
 use crate::wire::{Call, Connection, FromWorker, Reply, Requests, ToWorker};
 
@@ -94,6 +95,8 @@ pub struct Caller {
     pub until: Instant,
     /// What is still open here when the call ends is undone.
     pub transaction: Arc<Mutex<Option<Transaction>>>,
+    /// Of the request that made the call.
+    pub writing: Option<Writing>,
 }
 
 pub struct Given {
@@ -168,6 +171,8 @@ struct Job {
     /// Held until the worker is done. A client can leave earlier, but its call
     /// goes on.
     permit: Option<Permit>,
+    /// Counts the time that the call's request spends on writes.
+    writing: Option<Writing>,
 }
 
 pub struct Pool {
@@ -338,10 +343,14 @@ impl Pool {
             started,
             reply,
             permit,
+            writing: request::writing(),
         };
+        let asked = Instant::now();
         let place = self.queue.push(job, terms.reuse.then_some(endpoint));
         let place = place.ok_or(Refused::Busy)?;
-        match tokio::time::timeout_at(until.into(), starting).await {
+        let started = tokio::time::timeout_at(until.into(), starting).await;
+        request::note(|facts| facts.queued += asked.elapsed());
+        match started {
             Ok(Ok(())) => {}
             // It was handed to a worker that ended in the same moment.
             Ok(Err(_)) => return Err(Refused::Stopped),
@@ -379,12 +388,14 @@ async fn exchange(
     worker: &mut Connection,
     call: Call,
     rules: &Rules,
+    writing: Option<Writing>,
 ) -> std::result::Result<Reply, &'static str> {
     let failed = |_| "its connection failed";
     let caller = Caller {
         handler: call.endpoint as usize,
         until: Instant::now() + call.time + GRACE,
         transaction: Arc::default(),
+        writing,
     };
     let answer = rules.answer.as_ref().filter(|_| !call.requests.is_none());
     worker.send(&ToWorker::Call(call)).await.map_err(failed)?;
@@ -512,6 +523,7 @@ async fn serve(
             started,
             reply,
             permit: _permit,
+            writing,
         } = job;
         // The client may have left while this was waiting.
         if reply.is_closed() || started.send(()).is_err() {
@@ -519,7 +531,7 @@ async fn serve(
         }
         calls.fetch_add(1, Ordering::Relaxed);
         let (endpoint, time) = (call.endpoint, call.time);
-        let exchange = exchange(&mut socket, call, &rules);
+        let exchange = exchange(&mut socket, call, &rules, writing);
         match tokio::time::timeout(time + GRACE, exchange).await {
             Ok(Ok(answer)) => {
                 // If this is a lie, the next call only takes a little longer.
@@ -562,6 +574,7 @@ mod tests {
             started,
             reply,
             permit: None,
+            writing: None,
         };
         let _place = queue.push(job, None).unwrap();
         let until = Instant::now() + MAX_AGE;
@@ -594,7 +607,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_that_breaks_the_protocol_is_given_up() {
-        let reply = |outcome| json!({ "Reply": { "outcome": outcome, "logs": [], "logs_dropped": 0, "kept": false } });
+        let reply = |outcome| json!({ "Reply": { "outcome": outcome, "logs": [], "logs_dropped": 0, "memory": 0, "kept": false } });
         let good = frame(&reply(json!({ "Done": [1] })).to_string());
         assert_eq!(end(&good).await, ("retired", true));
 
@@ -658,6 +671,7 @@ mod tests {
                 started,
                 reply,
                 permit,
+                writing: None,
             };
             (job, starting, answer)
         };
@@ -671,6 +685,7 @@ mod tests {
             outcome: crate::wire::Outcome::Done(RawValue::NULL.to_owned()),
             logs: Vec::new(),
             logs_dropped: 0,
+            memory: 0,
             kept: false,
         };
         worker.send(&FromWorker::Reply(reply)).await.unwrap();

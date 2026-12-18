@@ -31,13 +31,13 @@ pub struct Asked {
 }
 
 /// Milliseconds since 1970.
-fn now() -> i64 {
+pub fn now() -> i64 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     since.unwrap_or_default().as_millis() as i64
 }
 
 /// Such as 30m, in milliseconds.
-fn duration(text: &str) -> Option<i64> {
+pub fn duration(text: &str) -> Option<i64> {
     let text = text.trim();
     let unit = match text.chars().last()? {
         's' => 1000,
@@ -167,6 +167,13 @@ fn show_one(id: i64, request: Option<&Request>, lines: &[Line]) {
                     facts.push((name, value));
                 }
             };
+            let ms = |micros: Option<i64>| {
+                micros.map(|micros| format!("{:.2} ms", micros as f64 / 1000.0))
+            };
+            add("waited for a worker", ms(request.queued_us));
+            add("database writes", ms(request.writing_us));
+            let mb = |bytes: i64| format!("{:.1} MB", bytes as f64 / 1_048_576.0);
+            add("worker's memory", request.memory.map(mb));
             add("bytes in", request.bytes_in.map(|bytes| bytes.to_string()));
             add(
                 "bytes out",
@@ -217,6 +224,9 @@ fn recorded_json(id: i64, request: Option<&Request>, lines: &[Line]) -> Value {
             "status": request.status,
             "error": request.error,
             "tookMs": request.took_us as f64 / 1000.0,
+            "waitedMs": request.queued_us.map(|micros| micros as f64 / 1000.0),
+            "writingMs": request.writing_us.map(|micros| micros as f64 / 1000.0),
+            "memoryBytes": request.memory,
             "bytesIn": request.bytes_in,
             "bytesOut": request.bytes_out,
             "user": request.user,

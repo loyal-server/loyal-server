@@ -13,7 +13,9 @@ use rusqlite::Connection;
 use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 
-pub use database::{Database, Problem, Query, Rights, Transaction};
+pub use database::{
+    Database, Problem, Query, Rights, Transaction, starts_like_a_write as looks_like_a_write,
+};
 pub use folder::{Changes, Folder, Status, TELEMETRY};
 pub use migrations::{Checked, Migration, check, new_name};
 pub use snapshots::{Restore, Snapshot, now};

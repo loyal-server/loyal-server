@@ -43,6 +43,8 @@ const ALLOWED_OPS: &[&str] = &[
 pub struct Logs {
     pub lines: Vec<Line>,
     pub dropped: u64,
+    /// Bytes of the heap in use when the call ended.
+    pub memory: usize,
     bytes: usize,
 }
 

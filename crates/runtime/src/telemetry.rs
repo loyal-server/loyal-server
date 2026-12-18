@@ -7,7 +7,9 @@ use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use app_data::Folder;
-use app_data::telemetry::{NewLine, Request, Telemetry};
+use std::collections::BTreeMap;
+
+use app_data::telemetry::{Key, Kind, NewLine, Request, SUMMARY_DAYS, Summary, Telemetry, time_of};
 
 use crate::Result;
 use crate::log::{Level, log_warn};
@@ -22,6 +24,8 @@ const MOST_BYTES: usize = 64 * 1024 * 1024;
 /// Written at once, in one transaction.
 const BATCH: usize = 2000;
 const TRIM_EVERY: Duration = Duration::from_secs(60);
+/// How long summaries are added up in memory. `stats` is this much behind.
+const SUMMARY_EVERY: Duration = Duration::from_secs(5);
 
 /// How much is kept.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,7 +64,8 @@ impl Keep {
 }
 
 enum Entry {
-    Request(Request),
+    /// Is only counted if the second is false.
+    Request(Request, bool),
     Line(NewLine),
     /// Answered when everything before it is written.
     Finish(mpsc::SyncSender<()>),
@@ -69,7 +74,7 @@ enum Entry {
 impl Entry {
     fn size(&self) -> usize {
         match self {
-            Entry::Request(request) => 200 + request.name.len(),
+            Entry::Request(request, _) => 200 + request.name.len(),
             Entry::Line(line) => 100 + line.message.len(),
             Entry::Finish(_) => 0,
         }
@@ -116,10 +121,11 @@ pub fn start(folder: &Folder, keep: Keep) -> Result<()> {
     Ok(())
 }
 
-/// One request that was answered. Never waits.
-pub fn request(request: Request) {
+/// One request that was answered, which is stored if `store`, and else only
+/// counted. Never waits.
+pub fn request(request: Request, store: bool) {
     if let Some(sink) = SINK.get() {
-        sink.add(Entry::Request(request));
+        sink.add(Entry::Request(request, store));
     }
 }
 
@@ -149,49 +155,108 @@ pub fn finish() {
 
 fn trim(telemetry: &mut Telemetry, keep: Keep) {
     let now = milliseconds(SystemTime::now()) as i64;
-    let oldest = now - i64::from(keep.days) * 86_400_000;
-    if let Err(problem) = telemetry.trim(oldest, keep.megabytes * 1024 * 1024) {
+    let days = i64::from(keep.days);
+    let oldest = now - days * 86_400_000;
+    let oldest_summary = now - days.max(SUMMARY_DAYS) * 86_400_000;
+    if let Err(problem) = telemetry.trim(oldest, oldest_summary, keep.megabytes * 1024 * 1024) {
         log_warn!("old telemetry cannot be deleted: {problem}");
     }
+}
+
+/// Error codes of limits that requests can hit.
+const LIMITS: [&str; 7] = [
+    "too_many",
+    "busy",
+    "time_limit",
+    "memory_limit",
+    "too_large",
+    "too_slow",
+    "invalid_token",
+];
+
+/// Adds `request` to the summary of its minute.
+fn count(summaries: &mut BTreeMap<Key, Summary>, request: &Request) {
+    // Files, and pages that are not there, would make a row for each name.
+    let name = match (request.kind, request.status) {
+        (Kind::File, _) | (Kind::Page, 404) => String::new(),
+        _ => request.name.clone(),
+    };
+    let minute = time_of(request.id) / 60_000;
+    let summary = summaries.entry((minute, request.kind, name)).or_default();
+    summary.calls += 1;
+    summary.errors += i64::from(request.status >= 500);
+    summary.refused += i64::from((400..500).contains(&request.status));
+    let code = request.error.as_deref().unwrap_or_default();
+    summary.limited += i64::from(request.status == 429 || LIMITS.contains(&code));
+    summary.took.add(request.took_us);
+    summary.queued_us += request.queued_us.unwrap_or(0);
+    summary.writing_us += request.writing_us.unwrap_or(0);
+    summary.memory = summary.memory.max(request.memory.unwrap_or(0));
 }
 
 fn write(mut telemetry: Telemetry, entries: &mpsc::Receiver<Entry>, keep: Keep) {
     let sink = SINK.get().expect("is set before");
     let mut next_trim = Instant::now() + TRIM_EVERY;
+    let mut next_summary = Instant::now() + SUMMARY_EVERY;
     let mut warned: Option<Instant> = None;
     let (mut requests, mut lines, mut finished) = (Vec::new(), Vec::new(), Vec::new());
+    let mut summaries = BTreeMap::new();
     loop {
-        let wait = next_trim.saturating_duration_since(Instant::now());
-        let mut next = match entries.recv_timeout(wait) {
-            Ok(entry) => Some(entry),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        let soonest = match summaries.is_empty() {
+            true => next_trim,
+            false => next_trim.min(next_summary),
         };
-        let mut count = 0;
+        let wait = soonest.saturating_duration_since(Instant::now());
+        let (mut next, is_over) = match entries.recv_timeout(wait) {
+            Ok(entry) => (Some(entry), false),
+            Err(mpsc::RecvTimeoutError::Timeout) => (None, false),
+            Err(mpsc::RecvTimeoutError::Disconnected) => (None, true),
+        };
+        let mut count_now = 0;
         while let Some(entry) = next.take() {
             sink.bytes.fetch_sub(entry.size(), Ordering::Relaxed);
             match entry {
-                Entry::Request(request) => requests.push(request),
+                Entry::Request(request, store) => {
+                    count(&mut summaries, &request);
+                    if store {
+                        requests.push(request);
+                    }
+                }
                 Entry::Line(line) => lines.push(line),
                 Entry::Finish(done) => finished.push(done),
             }
-            count += 1;
-            if count < BATCH {
+            count_now += 1;
+            if count_now < BATCH {
                 next = entries.try_recv().ok();
             }
         }
+        let mut problem = None;
         if !requests.is_empty() || !lines.is_empty() {
-            if let Err(problem) = telemetry.write(&requests, &lines) {
+            if let Err(error) = telemetry.write(&requests, &lines) {
                 let lost = (requests.len() + lines.len()) as u64;
                 sink.dropped.fetch_add(lost, Ordering::Relaxed);
-                // The warning is stored too, so not more than once a minute.
-                if warned.is_none_or(|at| at.elapsed() > TRIM_EVERY) {
-                    warned = Some(Instant::now());
-                    log_warn!("telemetry cannot be stored: {problem}");
-                }
+                problem = Some(error);
             }
             requests.clear();
             lines.clear();
+        }
+        let is_time = Instant::now() >= next_summary;
+        if !summaries.is_empty() && (is_time || !finished.is_empty() || is_over) {
+            // They are lost if this fails, and the dropped ones show it.
+            if let Err(error) = telemetry.add_summaries(&summaries) {
+                let lost = summaries.values().map(|summary| summary.calls as u64).sum();
+                sink.dropped.fetch_add(lost, Ordering::Relaxed);
+                problem = Some(error);
+            }
+            summaries.clear();
+            next_summary = Instant::now() + SUMMARY_EVERY;
+        }
+        if let Some(problem) = problem {
+            // The warning is stored too, so not more than once a minute.
+            if warned.is_none_or(|at| at.elapsed() > TRIM_EVERY) {
+                warned = Some(Instant::now());
+                log_warn!("telemetry cannot be stored: {problem}");
+            }
         }
         let dropped = sink.dropped.swap(0, Ordering::Relaxed);
         if dropped > 0 {
@@ -203,6 +268,9 @@ fn write(mut telemetry: Telemetry, entries: &mpsc::Receiver<Entry>, keep: Keep) 
         }
         for done in finished.drain(..) {
             let _ = done.try_send(());
+        }
+        if is_over {
+            return;
         }
         if Instant::now() >= next_trim {
             trim(&mut telemetry, keep);

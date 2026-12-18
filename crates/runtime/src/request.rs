@@ -4,7 +4,9 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use app_data::telemetry::{Kind, Way};
 
@@ -88,7 +90,16 @@ pub struct Facts {
     pub error: Option<String>,
     pub user: Option<String>,
     pub way: Option<Way>,
+    /// Waiting for a worker.
+    pub queued: Duration,
+    /// Of the heap when the call ended.
+    pub memory: Option<u64>,
+    /// Database writes, which happen elsewhere.
+    pub writing: Writing,
 }
+
+/// Microseconds, counted where the request's database writes happen.
+pub type Writing = Arc<AtomicU64>;
 
 struct Current {
     id: RequestId,
@@ -117,6 +128,13 @@ pub async fn within<F: Future>(id: RequestId, answering: F) -> (F::Output, Facts
 /// The request being answered, if any.
 pub fn id() -> Option<RequestId> {
     CURRENT.try_with(|current| current.id).ok()
+}
+
+/// Where the writes of the request being answered are counted, if any.
+pub fn writing() -> Option<Writing> {
+    CURRENT
+        .try_with(|current| current.facts.borrow().writing.clone())
+        .ok()
 }
 
 /// Adds to what is known about the request being answered, if any.

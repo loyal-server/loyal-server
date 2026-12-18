@@ -206,6 +206,7 @@ async fn run(
             .map(|line| (line.level, line.text))
             .collect(),
         logs_dropped: logs.dropped,
+        memory: logs.memory as u64,
         kept: runtime.is_some(),
     };
     let kept = runtime.map(|runtime| Ready {
