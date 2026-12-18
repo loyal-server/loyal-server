@@ -162,3 +162,107 @@ small { color: var(--quiet); }
   background: var(--back);
   z-index: 1;
 }
+
+main { max-width: 80rem; }
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.wide { overflow-x: auto; }
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+th, td {
+  padding: 0.3rem 0.6rem;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+thead th {
+  color: var(--quiet);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+tbody th { font-weight: normal; }
+
+.number { text-align: right; white-space: nowrap; }
+
+tr.lines td { border-bottom-style: dashed; padding-top: 0; }
+tr:has(+ tr.lines) td { border-bottom: none; }
+
+.bad { color: var(--danger); }
+tr.bad a { color: var(--danger); }
+
+pre.line {
+  margin: 0;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.box {
+  padding: 0.5rem;
+  background: var(--panel);
+  border-radius: 0.3rem;
+}
+
+.level.warn { color: #b26a00; }
+.level.error { color: var(--danger); }
+.level.debug { color: var(--quiet); }
+
+@media (prefers-color-scheme: dark) {
+  .level.warn { color: #ffb74d; }
+}
+
+.filter-forms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 3rem;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 1rem;
+  margin: 0 0 1rem;
+}
+
+.filters p { margin: 0; display: flex; flex-direction: column; gap: 0.2rem; }
+.filters p.check { flex-direction: row; align-items: center; gap: 0.4rem; padding-bottom: 0.4rem; }
+p.filters { flex-direction: row; align-items: center; }
+
+select {
+  font: inherit;
+  color: inherit;
+  padding: 0.3rem 0.4rem;
+  border: 1px solid var(--quiet);
+  border-radius: 0.3rem;
+  background: var(--back);
+}
+
+.numbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 2.5rem;
+  list-style: none;
+  padding: 0;
+}
+
+.numbers strong { font-size: 1.6rem; display: block; }
+
+.hint { color: var(--quiet); font-size: 0.9rem; }
+
+tbody td:first-child { white-space: nowrap; }

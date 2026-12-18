@@ -1,15 +1,23 @@
 // The admin dashboard of one server instance. It shows the environment's name on
 // every screen, so that staging is hard to mistake for production.
 import { type Admin, ApiError, get, post, type State } from "./api.ts";
-import { fill, h } from "./dom.ts";
+import { audit } from "./audit.ts";
+import { type Child, fill, h } from "./dom.ts";
+import { logs } from "./logs.ts";
+import { metrics } from "./metrics.ts";
+import { overview } from "./overview.ts";
 import { hasPasskeys, join, problem, signIn } from "./passkeys.ts";
+import { link } from "./router.ts";
 
 const app = document.querySelector("#app")!;
 let state: State;
 
 /// Screens by path. Later steps add more.
-const screens: { path: string; title: string; show: () => Node | Node[] }[] = [
-  { path: "/", title: "Overview", show: overview },
+const screens: { path: string; title: string; show: () => Promise<Node[]> }[] = [
+  { path: "/", title: "Overview", show: () => overview(state) },
+  { path: "/logs", title: "Logs", show: logs },
+  { path: "/metrics", title: "Metrics", show: metrics },
+  { path: "/audit", title: "Audit trail", show: audit },
 ];
 
 async function start(): Promise<void> {
@@ -60,22 +68,21 @@ function nav(current: string): Node {
         h(
           "li",
           {},
-          h("a", { href: screen.path, "aria-current": screen.path === current ? "page" : null, onclick: go }, screen.title),
+          (() => {
+            const anchor = link(screen.path, screen.title);
+            if (screen.path === current) anchor.setAttribute("aria-current", "page");
+            return anchor;
+          })(),
         ),
       ),
     ),
   );
 }
 
-function go(event: Event): void {
-  const link = event.currentTarget as HTMLAnchorElement;
-  event.preventDefault();
-  history.pushState(null, "", link.pathname);
-  render();
-  document.querySelector<HTMLElement>("#main")?.focus();
-}
+/// Each new screen replaces the one before, unless that one is still loading.
+let shown = 0;
 
-function render(): void {
+async function render(): Promise<void> {
   const main = h("main", { id: "main", tabindex: -1 });
   if (!state.admin) {
     document.title = `Sign in · ${state.app} admin`;
@@ -87,25 +94,34 @@ function render(): void {
   document.title = `${screen?.title ?? "Not found"} · ${state.app} ${state.environment ?? ""} admin`;
   fill(app, header(state.admin), nav(location.pathname), main);
   if (!screen) {
-    fill(main, h("h1", {}, "There is no such screen"), h("p", {}, h("a", { href: "/", onclick: go }, "Overview")));
+    fill(main, h("h1", {}, "There is no such screen"), h("p", {}, link("/", "Overview")));
     return;
   }
-  fill(main, h("h1", {}, screen.title), screen.show());
+  const number = ++shown;
+  const status = h("p", { role: "status" }, "Loading…");
+  fill(main, h("h1", {}, screen.title), status);
+  try {
+    const content = await screen.show();
+    if (number !== shown) return;
+    status.remove();
+    main.append(...content);
+  } catch (error) {
+    if (number !== shown) return;
+    if (error instanceof ApiError && error.status === 401) {
+      state.admin = null;
+      render();
+      return;
+    }
+    status.setAttribute("role", "alert");
+    status.className = "problem";
+    status.textContent = problem(error);
+  }
 }
 
-function overview(): Node[] {
-  const rows: [string, string][] = [
-    ["App", `${state.app} ${state.version}`],
-    ["Runtime", state.runtime],
-    ["Environment", state.environment ?? "not named, treated as production"],
-  ];
-  return [
-    h(
-      "dl",
-      { class: "facts" },
-      rows.map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]),
-    ),
-  ];
+/// After moving to another screen, its heading comes next for the keyboard.
+async function moved(): Promise<void> {
+  await render();
+  document.querySelector<HTMLElement>("#main")?.focus();
 }
 
 async function signOut(): Promise<void> {
@@ -190,7 +206,7 @@ function codeForm(first: boolean): Node {
   return form;
 }
 
-function passkeyStep(code: string, invite: { name: string | null; role: string; exists: boolean }): Node[] {
+function passkeyStep(code: string, invite: { name: string | null; role: string; exists: boolean }): Child[] {
   const said = alertPlace();
   const name = h("input", { id: "name", name: "name", autocomplete: "username", required: true, maxlength: 60 });
   const button = h("button", { type: "button", class: "primary" }, "Create a passkey");
@@ -222,4 +238,5 @@ function passkeyStep(code: string, invite: { name: string | null; role: string; 
 }
 
 addEventListener("popstate", render);
+addEventListener("navigate", moved);
 start();

@@ -22,8 +22,8 @@ use app_bundle::Bundle;
 use app_data::Folder;
 use fresh::Fresh;
 use runtime::{
-    Address, AdminAbout, Dashboard, Endpoints, Letter, LogLevel, LogStyle, Mail, Need, Options,
-    Outside, Proxies, Result, Server,
+    Address, AdminAbout, Dashboard, Endpoints, KeepTelemetry, Letter, LogLevel, LogStyle, Mail,
+    Need, Options, Outside, Proxies, Result, Server,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -86,7 +86,7 @@ fn main() -> ExitCode {
                     }
                     Ok(())
                 }
-                [port, admin, data] => run(port, admin, Folder::for_development(data)).await,
+                [port, admin, data] => run(port, admin, Folder::for_development(data).into()).await,
                 _ => Err(USAGE.into()),
             }
         });
@@ -105,7 +105,7 @@ fn main() -> ExitCode {
 }
 
 /// Ends when our input does, because the CLI is gone.
-async fn run(port: &str, admin: &str, data: Folder) -> Result<()> {
+async fn run(port: &str, admin: &str, data: Arc<Folder>) -> Result<()> {
     let port = port.parse().map_err(|_| USAGE)?;
     let admin = admin.parse().map_err(|_| USAGE)?;
     // Only this computer can connect. Endpoints have no sign-in here.
@@ -121,7 +121,9 @@ async fn run(port: &str, admin: &str, data: Folder) -> Result<()> {
         version: String::new(),
         environment: Some("development".into()),
     };
-    let dashboard = Arc::new(Dashboard::new(about, None, Box::new(admin::Developer)));
+    let dashboard = Dashboard::new(about, None, Box::new(admin::Developer));
+    let dashboard = Arc::new(dashboard.with_data(data.clone()));
+    let mut is_recording = false;
     tokio::spawn(runtime::serve_admin(admin, dashboard.clone()));
 
     let (shown, watching) = watch::channel(Shown::default());
@@ -136,6 +138,15 @@ async fn run(port: &str, admin: &str, data: Folder) -> Result<()> {
                 let loading = load(&bundle, seed.as_deref(), &env, &data, &mut last_seed);
                 reply(&match loading.await {
                     Ok((version, endpoints)) => {
+                        // For the dashboard's logs, once the app stores something,
+                        // so that apps that do not get no folder.
+                        if !is_recording && (data.has_data() || data.has(app_data::SYSTEM)) {
+                            is_recording = true;
+                            let keep = KeepTelemetry::parse(None, None)?;
+                            if let Err(problem) = runtime::start_telemetry(&data, keep) {
+                                eprintln!("requests are not recorded: {problem}");
+                            }
+                        }
                         let app = endpoints.app().clone();
                         dashboard.set_about(AdminAbout {
                             app: app.name.clone(),

@@ -2,7 +2,7 @@
 // text into HTML: values from the app's data could otherwise run as scripts with
 // an admin's rights. A test checks that no file uses innerHTML or the like.
 
-type Child = Node | string | number | null | undefined | false | Child[];
+export type Child = Node | string | number | null | undefined | false | Child[];
 type Props = Record<string, string | number | boolean | null | undefined | ((event: Event) => void)>;
 
 export function h<K extends keyof HTMLElementTagNameMap>(
@@ -35,4 +35,14 @@ export function fill(place: Element, ...children: Child[]): void {
     if (child === null || child === undefined || child === false) continue;
     place.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
+}
+
+/// Nodes only, from children that can be empty.
+export function nodes(...children: Child[]): Node[] {
+  const all: Node[] = [];
+  for (const child of (children as unknown[]).flat(Infinity) as Child[]) {
+    if (child === null || child === undefined || child === false) continue;
+    all.push(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return all;
 }

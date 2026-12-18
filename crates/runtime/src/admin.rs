@@ -6,12 +6,14 @@
 //! the server that apps ship in. The development runtime has a gate of its own,
 //! which lets the developer in.
 
+mod reading;
 mod sign_in;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use app_data::Folder;
 use app_data::admins::{Admin, Role};
 use axum::body::Body;
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
@@ -218,6 +220,10 @@ pub struct Dashboard {
     about: Mutex<About>,
     url: Option<Url>,
     gate: Box<dyn Gate>,
+    /// Where the server records what happened.
+    data: Option<Arc<Folder>>,
+    /// In milliseconds since 1970.
+    started: i64,
 }
 
 impl Dashboard {
@@ -226,7 +232,15 @@ impl Dashboard {
             about: about.into(),
             url,
             gate,
+            data: None,
+            started: crate::report::now(),
         }
+    }
+
+    /// What the server records goes there.
+    pub fn with_data(mut self, data: Arc<Folder>) -> Self {
+        self.data = Some(data);
+        self
     }
 
     pub fn about(&self) -> About {
@@ -377,6 +391,10 @@ impl Dashboard {
                     "gate": self.gate.state(),
                 });
                 Ok(json_response(StatusCode::OK, state.to_string()))
+            }
+            path if reading::PATHS.contains(&path) => {
+                self.admin(&asked, Role::Viewer)?;
+                reading::answer(self.data.clone(), asked, self.started).await
             }
             _ => {
                 // Nobody learns what there is before signing in.

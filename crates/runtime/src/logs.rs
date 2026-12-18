@@ -1,12 +1,12 @@
 //! `my-app logs`: what the server recorded in `telemetry.db`. Works while it runs.
 
-use std::time::SystemTime;
-
 use app_data::Folder;
-use app_data::telemetry::{Filter, Kind, Line, Recorded, Request, Way, time_of};
+use app_data::telemetry::{Filter, Line, Recorded, Request, time_of};
 use clap::Args;
+use runtime::report::{
+    duration, kind_name as kind, line_json, now, recorded_json, way_name as way,
+};
 use runtime::{LogLevel, RequestId, Result, timestamp};
-use serde_json::{Value, json};
 
 #[derive(Args)]
 pub struct Asked {
@@ -28,26 +28,6 @@ pub struct Asked {
     /// One JSON object per line, for programs
     #[arg(long)]
     json: bool,
-}
-
-/// Milliseconds since 1970.
-pub fn now() -> i64 {
-    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    since.unwrap_or_default().as_millis() as i64
-}
-
-/// Such as 30m, in milliseconds.
-pub fn duration(text: &str) -> Option<i64> {
-    let text = text.trim();
-    let unit = match text.chars().last()? {
-        's' => 1000,
-        'm' => 60_000,
-        'h' => 3_600_000,
-        'd' => 86_400_000,
-        _ => return None,
-    };
-    let number: i64 = text[..text.len() - 1].parse().ok().filter(|n| *n > 0)?;
-    number.checked_mul(unit)
 }
 
 pub fn run(data: &Folder, asked: Asked) -> Result<()> {
@@ -120,21 +100,6 @@ fn level(line: &Line) -> String {
     }
 }
 
-fn way(request: &Request) -> Option<&'static str> {
-    request.way.map(|way| match way {
-        Way::Browser => "browser",
-        Way::Token => "token",
-    })
-}
-
-fn kind(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Endpoint => "endpoint",
-        Kind::File => "file",
-        Kind::Page => "page",
-    }
-}
-
 fn request_text(request: &Request) -> String {
     let id = RequestId::from_number(request.id as u64);
     let time = timestamp(time_of(request.id) as u64);
@@ -193,77 +158,5 @@ fn show_one(id: i64, request: Option<&Request>, lines: &[Line]) {
     for line in lines {
         let message = line.message.replace('\n', "\n        ");
         println!("    {}{message}", level(line));
-    }
-}
-
-fn line_json(line: &Line) -> Value {
-    let mut value = json!({
-        "time": timestamp(time_of(line.id) as u64),
-        "level": LogLevel::from_number(line.level).name(),
-    });
-    if let Some(request) = line.request {
-        value["request"] = RequestId::from_number(request as u64).to_string().into();
-    }
-    if let Some(endpoint) = &line.endpoint {
-        value["endpoint"] = endpoint.as_str().into();
-    }
-    value["message"] = line.message.as_str().into();
-    value
-}
-
-fn recorded_json(id: i64, request: Option<&Request>, lines: &[Line]) -> Value {
-    let mut value = json!({
-        "request": RequestId::from_number(id as u64).to_string(),
-        "time": timestamp(time_of(id) as u64),
-    });
-    if let Some(request) = request {
-        let fields = json!({
-            "kind": kind(request.kind),
-            "name": request.name,
-            "method": request.method,
-            "status": request.status,
-            "error": request.error,
-            "tookMs": request.took_us as f64 / 1000.0,
-            "waitedMs": request.queued_us.map(|micros| micros as f64 / 1000.0),
-            "writingMs": request.writing_us.map(|micros| micros as f64 / 1000.0),
-            "memoryBytes": request.memory,
-            "bytesIn": request.bytes_in,
-            "bytesOut": request.bytes_out,
-            "user": request.user,
-            "way": way(request),
-            "proxyId": request.proxy_id,
-        });
-        for (name, field) in fields.as_object().expect("is an object") {
-            if !field.is_null() {
-                value[name] = field.clone();
-            }
-        }
-    }
-    let lines: Vec<Value> = lines.iter().map(line_json).collect();
-    value["lines"] = lines.into();
-    value
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn durations_have_a_unit() {
-        assert_eq!(duration("30m"), Some(1_800_000));
-        assert_eq!(duration(" 7d "), Some(604_800_000));
-        assert_eq!(duration("45s"), Some(45_000));
-        for wrong in [
-            "",
-            "m",
-            "30",
-            "-1h",
-            "0h",
-            "1.5h",
-            "1w",
-            "99999999999999999d",
-        ] {
-            assert_eq!(duration(wrong), None, "{wrong}");
-        }
     }
 }

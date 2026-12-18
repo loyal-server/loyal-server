@@ -612,7 +612,8 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
     if let (Some(socket), Some(data)) = (admin_socket, &data) {
         let passkeys = Passkeys::new(data.admins()?.into(), data.audit()?.into());
         let first = passkeys.first_code()?;
-        let dashboard = Dashboard::new(about, admin.url.clone(), Box::new(passkeys));
+        let dashboard =
+            Dashboard::new(about, admin.url.clone(), Box::new(passkeys)).with_data(data.clone());
         let listener = runtime::listen(socket)?;
         let address = listener.local_addr().map_err(|error| error.to_string())?;
         text += &admin_lines(address, admin.url.as_ref(), first.as_deref());

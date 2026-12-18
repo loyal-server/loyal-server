@@ -1,6 +1,9 @@
 //! The dashboard's client is built with our own toolchain, and kept in the
 //! repository, so that building the runtime needs no bundler. These tests keep it
 //! up to date. To update it: `UPDATE_ADMIN=1 cargo test -p script-server-runtime --test admin_client`
+//!
+//! Types are checked with `tsc -p crates/runtime/admin/client`, such as with the
+//! compiler that `script-server dev` downloads.
 
 use std::collections::BTreeMap;
 use std::path::Path;

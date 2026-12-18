@@ -19,6 +19,8 @@ struct Server {
     port: u16,
     /// For the first admin, if the server printed one.
     code: Option<String>,
+    /// Of the app, such as `127.0.0.1:4000`.
+    app: String,
     _bundle: NamedTempFile,
 }
 
@@ -73,7 +75,7 @@ impl Server {
             .spawn()
             .unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let (mut port, mut code) = (None, None);
+        let (mut port, mut code, mut app) = (None, None, None);
         let mut said = String::new();
         // The lines come in one piece, and the first admin's code last.
         loop {
@@ -82,6 +84,12 @@ impl Server {
                 break;
             }
             said += &line;
+            if app.is_none() {
+                app = line
+                    .trim()
+                    .rsplit_once("http://")
+                    .map(|(_, address)| address.to_string());
+            }
             if let Some(rest) = line.strip_prefix("Admin  http://localhost:") {
                 port = rest.split(' ').next().and_then(|port| port.parse().ok());
             }
@@ -98,6 +106,7 @@ impl Server {
             child,
             port,
             code,
+            app: app.unwrap_or_default(),
             _bundle: bundle,
         }
     }
@@ -620,4 +629,122 @@ fn the_dashboard_can_be_off_or_elsewhere() {
         let said = first_lines(&[(name, value)]);
         assert!(said.contains(name) && !said.contains("Admin  "), "{said}");
     }
+}
+
+/// Polls, since the server writes what happened a moment later.
+fn eventually(mut check: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !check() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "it never happened"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn admins_read_what_happened() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let server = Server::start(data, &[]);
+    let rob = server.join(&Authenticator::new(1), server.code.as_ref().unwrap(), "rob");
+    let code = admin(data, &["invite", "sam", "--role", "viewer"]).1;
+    let sam = server.join(&Authenticator::new(2), code.lines().next().unwrap(), "");
+    // Some traffic for the app.
+    for _ in 0..3 {
+        let mut stream = TcpStream::connect(&server.app).unwrap();
+        write!(
+            stream,
+            "GET /nothing HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n"
+        )
+        .unwrap();
+        stream.read_to_string(&mut String::new()).unwrap();
+    }
+
+    for path in ["/api/overview", "/api/logs", "/api/stats", "/api/audit"] {
+        assert_eq!(server.get(path, "").status, 401, "{path}");
+        assert_eq!(server.post(path, &sam, &json!({})).status, 405, "{path}");
+        // Viewers see everything.
+        assert_eq!(server.get(path, &sam).status, 200, "{path}");
+    }
+    let wrong = server.get("/api/logs?since=yesterday", &rob);
+    assert_eq!(
+        (wrong.status, wrong.json()["error"]["code"].as_str()),
+        (400, Some("invalid"))
+    );
+
+    let mut logs = Value::Null;
+    eventually(|| {
+        logs = server.get("/api/logs?limit=10", &rob).json();
+        logs["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|one| one["status"] == 404)
+            .count()
+            == 3
+    });
+    let entries = logs["entries"].as_array().unwrap();
+    let request = entries.iter().find(|one| one["status"] == 404).unwrap();
+    assert_eq!(
+        (request["kind"].as_str(), request["method"].as_str()),
+        (Some("file"), Some("GET"))
+    );
+    let id = request["request"].as_str().unwrap();
+    let one = server
+        .get(&format!("/api/logs?request={}", id.to_lowercase()), &rob)
+        .json();
+    assert_eq!(one["entries"][0]["request"], id);
+    assert_eq!(server.get("/api/logs?request=not-an-id", &rob).status, 400);
+    assert_eq!(
+        server.get("/api/logs?request=00000000000000", &rob).status,
+        400
+    );
+    assert_eq!(
+        server.get("/api/logs?request=0000000000000", &rob).status,
+        404
+    );
+    let errors = server.get("/api/logs?errors=1", &rob).json();
+    assert_eq!(errors["entries"], json!([]));
+    assert_eq!(
+        server.get("/api/logs?limit=1", &rob).json()["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Sums come every few seconds.
+    eventually(|| {
+        let stats = server.get("/api/stats?since=1h", &rob).json();
+        let pages = stats["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == "file")
+            .cloned();
+        pages.is_some_and(|pages| pages["calls"] == 3 && pages["refused"] == 3)
+    });
+    let overview = server.get("/api/overview", &sam).json();
+    assert_eq!(overview["lastHour"]["calls"], 3, "{overview}");
+    assert_eq!(overview["lastHour"]["refused"], 3);
+    assert_eq!(overview["admins"], 2);
+    assert!(overview["dataBytes"].as_u64().unwrap() > 0);
+    assert!(overview["nowMs"].as_i64() >= overview["startedMs"].as_i64());
+    // The app has no users.
+    assert_eq!(overview["users"], Value::Null);
+
+    let audit = server.get("/api/audit?user=sam", &sam).json();
+    let actions: Vec<&str> = audit["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, ["admin.invite", "admin.join"]);
+    assert_eq!(audit["entries"][1]["actor"]["shown"], "admin sam");
+    assert_eq!(audit["entries"][0]["subjectShown"], "admin sam");
+    let all = server.get("/api/audit?since=1h&limit=2", &sam).json();
+    assert_eq!(all["entries"].as_array().unwrap().len(), 2);
 }

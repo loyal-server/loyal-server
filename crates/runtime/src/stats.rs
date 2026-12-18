@@ -5,9 +5,8 @@ use app_data::Folder;
 use app_data::telemetry::{Kind, Summary};
 use clap::Args;
 use runtime::Result;
-use serde_json::{Value, json};
-
-use crate::logs::{duration, now};
+use runtime::report::{duration, now, summary_json};
+use serde_json::json;
 
 #[derive(Args)]
 pub struct Asked {
@@ -116,29 +115,6 @@ fn row(kind: Kind, found: &str, summary: &Summary) -> [String; 11] {
         average(summary.writing_us),
         megabytes(summary.memory),
     ]
-}
-
-fn summary_json(kind: Kind, found: &str, summary: &Summary) -> Value {
-    let milliseconds = |share| summary.took.percentile(share).map(|micros| micros / 1000.0);
-    let calls = summary.calls.max(1) as f64;
-    json!({
-        "kind": match kind {
-            Kind::Endpoint => "endpoint",
-            Kind::File => "file",
-            Kind::Page => "page",
-        },
-        "name": found,
-        "calls": summary.calls,
-        "errors": summary.errors,
-        "refused": summary.refused,
-        "limits": summary.limited,
-        "p50Ms": milliseconds(0.5),
-        "p95Ms": milliseconds(0.95),
-        "p99Ms": milliseconds(0.99),
-        "waitedMs": summary.queued_us as f64 / calls / 1000.0,
-        "writingMs": summary.writing_us as f64 / calls / 1000.0,
-        "memoryBytes": summary.memory,
-    })
 }
 
 #[cfg(test)]

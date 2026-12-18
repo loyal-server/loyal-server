@@ -139,6 +139,18 @@ impl Folder {
         }
     }
 
+    /// The bytes that the databases take, without snapshots. Only asks the system,
+    /// and opens no file.
+    pub fn size(&self) -> u64 {
+        let files = FILES.into_iter().chain([TELEMETRY, AUDIT, ADMINS]);
+        let paths =
+            files.flat_map(|file| ["", "-wal"].map(|end| self.path.join(format!("{file}{end}"))));
+        paths
+            .filter_map(|path| std::fs::metadata(path).ok())
+            .map(|file| file.len())
+            .sum()
+    }
+
     /// Whether the file `name` is here, such as [`AUDIT`].
     pub fn has(&self, name: &str) -> bool {
         self.path.join(name).exists()

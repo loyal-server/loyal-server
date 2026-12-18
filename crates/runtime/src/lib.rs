@@ -22,6 +22,7 @@ mod program;
 mod query;
 mod queue;
 mod rate;
+pub mod report;
 mod request;
 mod room;
 mod schema;
