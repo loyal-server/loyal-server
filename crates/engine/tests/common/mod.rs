@@ -136,7 +136,8 @@ fn describe((result, logs): (Result<String, Failure>, Logs)) -> String {
         Err(limit) => format!("stopped: {limit:?}"),
     };
     for line in logs.lines.iter().take(10) {
-        text += &format!("\nlog: {line}");
+        let level = ["debug", "log", "warn", "error"][line.level as usize];
+        text += &format!("\n{level}: {}", line.text);
     }
     if logs.dropped > 0 {
         text += &format!("\nkept {}, dropped {}", logs.lines.len(), logs.dropped);

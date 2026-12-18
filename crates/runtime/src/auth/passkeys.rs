@@ -22,7 +22,7 @@ use super::{
 };
 use crate::address::Address;
 use crate::http::{Server, error, json_response, not_found, read, wrong_method};
-use crate::log::log;
+use crate::log::{log, log_warn};
 use crate::room::Room;
 
 pub const SCRIPT: &str = "/auth/passkey.js";
@@ -348,7 +348,7 @@ impl Server {
                 Ok(response)
             }
             Entry::Taken => {
-                log!(
+                log_warn!(
                     "a passkey was refused, since its count did not go up. It may have been copied"
                 );
                 Err(refused())

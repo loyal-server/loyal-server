@@ -13,7 +13,7 @@ use serde_json::value::RawValue;
 
 use crate::app::App;
 use crate::auth::{Identity, Via};
-use crate::log::log;
+use crate::log::{log, log_error, log_warn};
 use crate::schema::Schema;
 use crate::text::printable;
 use crate::{Result, needs_data};
@@ -388,7 +388,7 @@ impl Settings {
                 };
                 if problem != last_problem {
                     if let Some(problem) = &problem {
-                        log!(
+                        log_error!(
                             "the settings stay as they are, because they cannot be read: {problem}"
                         );
                     }
@@ -436,7 +436,7 @@ impl Settings {
         } = self.declared.current(&stored);
         for problem in &ignored {
             if !last.ignored.contains(problem) {
-                log!("{problem}");
+                log_warn!("{problem}");
             }
         }
         *last = Last { stored, ignored };

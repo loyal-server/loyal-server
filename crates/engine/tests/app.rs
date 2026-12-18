@@ -78,12 +78,16 @@ fn an_error_cannot_be_endless() {
 #[test]
 fn logs_keep_their_order_and_have_a_limit() {
     let result = run("log('a', 1, { b: [2] }, null, undefined, Symbol('s')); console.error(new RangeError('bad'));
+        console.debug('d'); console.warn('w'); console.info('i');
         const c = {}; c.c = c; log(c); return 1;");
     assert!(
-        result.starts_with("returned: 1\nlog: a 1 {\"b\":[2]} null undefined Symbol(s)\nlog: RangeError: bad\n    at"),
+        result.starts_with("returned: 1\nlog: a 1 {\"b\":[2]} null undefined Symbol(s)\nerror: RangeError: bad\n    at"),
         "{result}"
     );
-    assert!(result.ends_with("\nlog: [object Object]"), "{result}");
+    assert!(
+        result.ends_with("\ndebug: d\nwarn: w\nlog: i\nlog: [object Object]"),
+        "{result}"
+    );
     let result = run("for (let i = 0; i < 1e5; i++) log('x'.repeat(100)); return 1;");
     assert!(result.contains("\nkept 1598, dropped 98402"), "{result}");
 }

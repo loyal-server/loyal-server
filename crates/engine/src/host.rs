@@ -41,7 +41,7 @@ const ALLOWED_OPS: &[&str] = &[
 /// logging cannot use up memory.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Logs {
-    pub lines: Vec<String>,
+    pub lines: Vec<Line>,
     pub dropped: u64,
     bytes: usize,
 }
@@ -51,8 +51,8 @@ impl Logs {
     /// Counted per line, so a flood of empty lines is limited too.
     const LINE_COST: usize = 64;
 
-    fn push(&mut self, line: String) {
-        let cost = line.len() + Self::LINE_COST;
+    fn push(&mut self, line: Line) {
+        let cost = line.text.len() + Self::LINE_COST;
         if self.bytes + cost > Self::MAX_BYTES {
             self.dropped += 1;
             return;
@@ -62,10 +62,20 @@ impl Logs {
     }
 }
 
+/// One logged line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    /// 0 for debug, 1 for info, 2 for warnings and 3 for errors. App code can
+    /// pass anything, so the server has to check it.
+    pub level: u32,
+    pub text: String,
+}
+
 pub type SharedLogs = Rc<RefCell<Logs>>;
 
 #[op2(fast)]
-fn op_log(state: &mut OpState, #[string] line: String) {
+fn op_log(state: &mut OpState, #[smi] level: u32, #[string] text: String) {
+    let line = Line { level, text };
     state.borrow::<SharedLogs>().borrow_mut().push(line);
 }
 

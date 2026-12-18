@@ -200,7 +200,11 @@ async fn run(
     };
     let reply = Reply {
         outcome: outcome(result),
-        logs: logs.lines,
+        logs: logs
+            .lines
+            .into_iter()
+            .map(|line| (line.level, line.text))
+            .collect(),
         logs_dropped: logs.dropped,
         kept: runtime.is_some(),
     };

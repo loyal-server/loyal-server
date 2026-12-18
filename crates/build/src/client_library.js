@@ -4,12 +4,13 @@
 export class CallError extends Error {
   name = "CallError";
 
-  constructor({ code, message, status, problems = [], detail }, options) {
+  constructor({ code, message, status, problems = [], detail, requestId }, options) {
     super(message, options);
     this.code = code;
     this.status = status;
     this.problems = problems;
     this.detail = detail;
+    this.requestId = requestId;
   }
 }
 

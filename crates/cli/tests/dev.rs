@@ -349,7 +349,7 @@ fn failed_calls_are_explained() {
     let detail = error["detail"].as_str().unwrap();
     assert!(detail.contains("Error: why"), "{detail}");
     assert!(detail.contains("endpoints/a.ts:2:21"), "{detail}");
-    dev.expect("a failed: Error: why");
+    dev.expect("a: failed: Error: why");
 
     let mut answer = String::new();
     let mut stream = dev.connect("POST /a", "evil.example");

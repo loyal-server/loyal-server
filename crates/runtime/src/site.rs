@@ -11,7 +11,7 @@ use lol_html::html_content::{ContentType, Element};
 use lol_html::{RewriteStrSettings, element, rewrite_str};
 use percent_encoding::percent_decode_str;
 
-use crate::log::log;
+use crate::log::{log_error, log_warn};
 
 /// The element with the values for `env` in `script-server/client`.
 const ENV_ID: &str = "script-server-env";
@@ -84,7 +84,7 @@ impl Site {
                 continue;
             };
             let Some(page) = fill(&page, &values) else {
-                log!("{name} is not a page in UTF-8, so it has no environment values");
+                log_warn!("{name} is not a page in UTF-8, so it has no environment values");
                 continue;
             };
             let page = page.into_bytes();
@@ -155,7 +155,7 @@ impl Site {
             None => (path, None),
         };
         let (Some(hash), Some(bytes)) = (self.hash(file), self.get(file)) else {
-            log!("{file} cannot be read from the bundle");
+            log_error!("{file} cannot be read from the bundle");
             return crate::http::error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",

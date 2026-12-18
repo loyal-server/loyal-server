@@ -31,11 +31,15 @@
     }
     return toText(value);
   };
-  const log = freeze((...values) => {
+  const logAt = (level) => freeze((...values) => {
     let line = "";
     for (let i = 0; i < values.length; i++) line += (i === 0 ? "" : " ") + format(values[i]);
-    op_log(line);
+    op_log(level, line);
   });
+  const debug = logAt(0);
+  const log = logAt(1);
+  const warn = logAt(2);
+  const logError = logAt(3);
   // The token of the open transaction. All other writes wait for it, so it must
   // not wait for anything else.
   let open = null;
@@ -355,7 +359,7 @@
 
   // V8's own console talks to the inspector. Replace it with ours.
   defineProperty(globalThis, "console", {
-    value: freeze({ log, info: log, warn: log, error: log, debug: log }),
+    value: freeze({ log, info: log, warn, error: logError, debug }),
     writable: true,
     enumerable: false,
     configurable: true,

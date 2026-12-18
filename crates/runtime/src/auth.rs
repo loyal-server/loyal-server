@@ -36,7 +36,7 @@ use crate::fetch::Outside;
 use crate::http::{
     Server, busy, error, json_response, not_found, read, wrong_method, wrong_origin,
 };
-use crate::log::log;
+use crate::log::{log_error, log_warn};
 use crate::mail::{Letter, Mail};
 use crate::room::Room;
 use crate::{Result, is_email, needs_data};
@@ -283,7 +283,7 @@ pub fn admit(
 type Answer = std::result::Result<Response<Body>, Response<Body>>;
 
 fn failed(problem: &str) -> Response<Body> {
-    log!("users cannot be read or changed: {problem}");
+    log_error!("users cannot be read or changed: {problem}");
     let status = StatusCode::INTERNAL_SERVER_ERROR;
     error(status, "internal", "Internal error")
 }
@@ -357,7 +357,7 @@ impl Server {
             let users = users.clone();
             tokio::task::spawn_blocking(move || {
                 if let Err(problem) = users.touch(&session, now) {
-                    log!("the use of a session cannot be noted: {problem}");
+                    log_warn!("the use of a session cannot be noted: {problem}");
                 }
             });
         }
@@ -455,7 +455,7 @@ impl Server {
                         let mut warned = auth.warned.lock().expect("nothing panics with it");
                         if warned.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
                             *warned = Some(Instant::now());
-                            log!(
+                            log_warn!(
                                 "an account gets too many wrong passwords. Until that ends, its owner may need a link to sign in"
                             );
                         }
@@ -609,7 +609,7 @@ impl Server {
             return;
         };
         let Ok(permit) = auth.letters.clone().try_acquire_owned() else {
-            log!("too many emails wait for the mail server, so one was not sent");
+            log_warn!("too many emails wait for the mail server, so one was not sent");
             return;
         };
         let role = match auth.sign_up {
@@ -633,7 +633,7 @@ impl Server {
                 return;
             };
             if let Err(problem) = post(letter(wanted, to, &app, &link, password)).await {
-                log!("an email could not be sent: {problem}");
+                log_error!("an email could not be sent: {problem}");
             }
         });
     }

@@ -26,6 +26,9 @@ const HOST_FUNCTIONS: &[&str] = &[
     "context.log",
     "globalThis.queueMicrotask",
     "context.sleep",
+    "globalThis.console.debug",
+    "globalThis.console.error",
+    "globalThis.console.warn",
 ];
 
 /// Any change to surface.txt is a change to what app code can reach, for example

@@ -941,6 +941,9 @@ globalThis.WeakSet.prototype.has
 globalThis.__proto__
 globalThis.__proto__.constructor
 globalThis.console
+globalThis.console.debug
+globalThis.console.error
+globalThis.console.warn
 globalThis.decodeURI
 globalThis.decodeURIComponent
 globalThis.encodeURI

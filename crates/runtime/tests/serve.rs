@@ -60,6 +60,8 @@ impl Server {
             .args(["serve", "--port", "0"])
             .args(arguments)
             .arg(bundle.path())
+            // Tests read the lines as people would. One test reads JSON.
+            .env("LOG_FORMAT", "text")
             .envs(environment.iter().copied())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -268,7 +270,7 @@ fn runs_endpoints() {
     );
 
     assert_eq!(server.call("large", "").status, 500);
-    server.expect_log("large failed: the result is larger than 8 MB");
+    server.expect_log("large: failed: the result is larger than 8 MB");
 
     // Calls in one worker run side by side.
     let start = Instant::now();
@@ -297,6 +299,81 @@ fn runs_endpoints() {
 }
 
 #[test]
+fn requests_have_ids_in_answers_errors_and_the_log() {
+    let files = app(&[
+        (
+            "ok",
+            "console.debug('hidden'); log('seen'); console.warn('careful'); return 1;",
+        ),
+        ("bad", "throw new Error('broken');"),
+    ]);
+    let server = Server::start_with(&files, &[], &[("LOG_FORMAT", "json")]);
+    let health = server.get("/_app/health");
+    let id = |answer: &Answer| answer.header("x-request-id").unwrap().to_string();
+    assert_eq!(id(&health).len(), 13);
+    let ok = server.call("ok", "");
+    assert_eq!(ok.status, 200);
+    let bad = server.call("bad", "");
+    assert_eq!(bad.status, 500);
+    let body: serde_json::Value = serde_json::from_str(&bad.body).unwrap();
+    assert_eq!(body["error"]["requestId"], id(&bad));
+    let missing = server.get("/nothing");
+    let body: serde_json::Value = serde_json::from_str(&missing.body).unwrap();
+    assert_eq!(body["error"]["requestId"], id(&missing));
+    assert!(
+        id(&health) < id(&ok) && id(&ok) < id(&bad),
+        "they grow with time"
+    );
+
+    server.expect_log("broken");
+    let log = server.log.lock().unwrap().clone();
+    let lines: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("{line}")))
+        .collect();
+    let find = |message: &str| {
+        let found = lines.iter().find(|line| {
+            let text = line["message"].as_str().unwrap();
+            text.starts_with(message)
+        });
+        found
+            .unwrap_or_else(|| panic!("no {message:?} in {log}"))
+            .clone()
+    };
+    let seen = find("seen");
+    assert_eq!(seen["level"], "info");
+    assert_eq!(seen["request"], id(&ok));
+    assert_eq!(seen["endpoint"], "ok");
+    assert!(seen["time"].as_str().unwrap().ends_with('Z'), "{seen}");
+    assert_eq!(find("careful")["level"], "warn");
+    let failed = find("failed: Error: broken");
+    assert_eq!(failed["level"], "error");
+    assert_eq!(failed["request"], id(&bad));
+    assert_eq!(failed["endpoint"], "bad");
+    assert!(!log.contains("hidden"), "{log}");
+    drop(server);
+
+    let server = Server::start_with(&files, &[], &[("LOG_LEVEL", "debug")]);
+    let ok = server.call("ok", "");
+    server.expect_log(&format!("debug: [{}] ok: hidden\n", id(&ok)));
+    server.expect_log(&format!("[{}] ok: seen\n", id(&ok)));
+    server.expect_log(&format!("warn: [{}] ok: careful\n", id(&ok)));
+
+    let bundle = save(&files);
+    for (name, value) in [("LOG_FORMAT", "yaml"), ("LOG_LEVEL", "loud")] {
+        let output = Command::new(RUNTIME)
+            .args(["serve", "--port", "0"])
+            .arg(bundle.path())
+            .env(name, value)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(&format!("{name} must be")), "{error}");
+    }
+}
+
+#[test]
 fn errors_stay_in_the_log_and_name_the_source() {
     let project = TempDir::new().unwrap();
     let write = |name: &str, text: &str| {
@@ -322,7 +399,7 @@ fn errors_stay_in_the_log_and_name_the_source() {
     assert_eq!(answer.status, 500);
     assert!(!answer.body.contains("secret"), "{}", answer.body);
     server.expect_log("a: one\n    two \\u{1b}[31m\n");
-    server.expect_log("a failed: Error: secret \\u{1b}[2J\n");
+    server.expect_log("a: failed: Error: secret \\u{1b}[2J\n");
     server.expect_log("lib/check.ts:5:9");
     server.expect_log("endpoints/a.ts:7:5");
     assert!(!server.log.lock().unwrap().contains("host:setup"));
@@ -381,9 +458,9 @@ fn checks_input_and_output() {
         assert!(!answer.body.contains("secret"), "{}", answer.body);
         assert!(!answer.body.contains("hash"), "{}", answer.body);
     }
-    server.expect_log("leak returned something that its \"output\" schema does not allow:");
+    server.expect_log("leak: returned something that its \"output\" schema does not allow:");
     server.expect_log("    hash is not a known field");
-    server.expect_log("undeclared returned something, but has no \"output\" schema");
+    server.expect_log("undeclared: returned something, but has no \"output\" schema");
 
     assert_eq!(server.call("optional", "").body, "0");
     for (input, status) in [("null", 500), ("{}", 500), ("[]", 400), ("{\"a\":1}", 400)] {
@@ -418,8 +495,14 @@ fn declared_errors_and_queries() {
         &[],
     );
     let gone = server.call("gone", "");
-    let expected = r#"{"error":{"code":"gone","message":"It is gone"}}"#;
-    assert_eq!((gone.status, gone.body.as_str()), (410, expected));
+    let mut body: serde_json::Value = serde_json::from_str(&gone.body).unwrap();
+    let id = body["error"].as_object_mut().unwrap().remove("requestId");
+    assert_eq!(
+        id.as_ref().and_then(|id| id.as_str()),
+        gone.header("x-request-id")
+    );
+    let expected = serde_json::json!({ "error": { "code": "gone", "message": "It is gone" } });
+    assert_eq!((gone.status, body), (410, expected));
     let forged = server.call("forged", "");
     assert_eq!(forged.status, 500);
     assert!(!forged.body.contains("secret"), "{}", forged.body);
@@ -506,8 +589,8 @@ fn misbehaving_endpoints_do_not_hurt_others() {
         assert_eq!(looped.join().unwrap().status, 504);
         assert_eq!(memory.join().unwrap().status, 500);
     });
-    server.expect_log("loop was stopped: it took too long");
-    server.expect_log("memory was stopped: it used too much memory");
+    server.expect_log("loop: was stopped: it took too long");
+    server.expect_log("memory: was stopped: it used too much memory");
 
     let start = Instant::now();
     let stuck = server.call("stuck", "");
@@ -1378,7 +1461,15 @@ fn pages_have_the_public_values() {
     let known = format!("if-none-match: {tag}\r\n");
     assert_eq!(server.send("GET /", &known, "").status, 304);
     assert_eq!(other.send("GET /", &known, "").status, 200);
-    assert_eq!(start("there").get("/").head, other.get("/").head);
+    // The same, but for the ID of the request.
+    let head = |answer: Answer| {
+        let lines = answer
+            .head
+            .lines()
+            .filter(|line| !line.starts_with("x-request-id:"));
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    assert_eq!(head(start("there").get("/")), head(other.get("/")));
 }
 
 #[test]
@@ -1712,7 +1803,7 @@ fn endpoints_use_the_database() {
         assert_eq!(text.is_empty(), expected.is_empty(), "{text}");
     }
     assert_eq!(server.call("returns", "{}").status, 500);
-    server.expect_log("returns failed: DatabaseError: no such column: nam");
+    server.expect_log("returns: failed: DatabaseError: no such column: nam");
     server.expect_log("endpoints/returns.ts:5:15");
     assert_eq!(server.call("none", "{}").status, 500);
     server.expect_log("this endpoint has no \"db\"");

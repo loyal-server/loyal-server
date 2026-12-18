@@ -42,8 +42,11 @@ pub use auth::{LINK_TIME, Need, SIGN_IN, escape, go_to, hash, new_id, next_page,
 pub use client::{Proxies, TRUSTED_PROXIES};
 pub use database::{Queries, Question as DatabaseQuestion, refusal};
 pub use fetch::{Answer as FetchAnswer, Outside, Question as FetchQuestion};
-pub use http::{Detail, Endpoints, Server, error, needs_data, needs_no_data, serve};
-pub use log::finish as finish_log;
+pub use http::{Detail, Endpoints, REQUEST_ID, Server, error, needs_data, needs_no_data, serve};
+pub use log::{
+    LOG_FORMAT, LOG_LEVEL, Level as LogLevel, RequestId, Style as LogStyle, finish as finish_log,
+    set_style as set_log_style,
+};
 pub use mail::{Letter, MAIL_FROM, Mail, Post, SMTP_URL, Smtp};
 pub use pool::{Answer, Caller, Given, Options, QUEUE_TIME, Rules, Terms};
 pub use program::{Failure, Passed, Program};

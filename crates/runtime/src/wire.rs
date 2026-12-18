@@ -73,7 +73,8 @@ pub enum FromWorker {
 #[derive(Serialize, Deserialize)]
 pub struct Reply {
     pub outcome: Outcome,
-    pub logs: Vec<String>,
+    /// Each with its level, as `log::Level::from_number` reads it.
+    pub logs: Vec<(u32, String)>,
     pub logs_dropped: u64,
     /// Whether the runtime now waits for another call of the same endpoint.
     pub kept: bool,

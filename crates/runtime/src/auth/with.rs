@@ -22,7 +22,7 @@ use super::{
 use crate::address::Address;
 use crate::app::SignUp;
 use crate::http::{Server, busy, not_found, wrong_method};
-use crate::log::log;
+use crate::log::log_warn;
 
 /// Followed by the provider's name, and then by [`BACK`] where it sends people.
 pub const WITH: &str = "/auth/with/";
@@ -209,7 +209,7 @@ impl Server {
         let address = match provider.authorize(fetcher, &back, &Proof::of(&value)).await {
             Ok(address) => address,
             Err(problem) => {
-                log!("{} cannot be reached: {problem}", provider.label);
+                log_warn!("{} cannot be reached: {problem}", provider.label);
                 let text = format!(
                     "<p>{} cannot be reached right now. Try again later.</p>",
                     escape(&provider.label)
@@ -267,7 +267,7 @@ impl Server {
         let claims = match claims.await {
             Ok(claims) => claims,
             Err(problem) => {
-                log!("signing in with {} failed: {problem}", provider.label);
+                log_warn!("signing in with {} failed: {problem}", provider.label);
                 let text = format!(
                     "<p>Signing in with {label} did not work. <a href=\"{SIGN_IN}\">Try again</a></p>"
                 );

@@ -20,7 +20,10 @@ use std::sync::Arc;
 use app_bundle::Bundle;
 use app_data::Folder;
 use fresh::Fresh;
-use runtime::{Address, Endpoints, Letter, Mail, Need, Options, Outside, Proxies, Result, Server};
+use runtime::{
+    Address, Endpoints, Letter, LogLevel, LogStyle, Mail, Need, Options, Outside, Proxies, Result,
+    Server,
+};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
@@ -58,6 +61,12 @@ fn main() -> ExitCode {
     // Must come before Tokio starts threads: workers lock themselves down, which
     // is refused once there are several.
     let result = runtime::worker().unwrap_or_else(|| {
+        // For the developer, who reads it on a terminal or in the CLI.
+        let style = LogStyle {
+            json: false,
+            least: LogLevel::Debug,
+        };
+        runtime::set_log_style(style);
         let tokio = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;
         let arguments: Vec<String> = std::env::args().skip(1).collect();
         let result = tokio.block_on(async {

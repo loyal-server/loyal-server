@@ -8,7 +8,7 @@ use serde_json::value::RawValue;
 
 use crate::env::Env;
 use crate::load::Loaded;
-use crate::log::log;
+use crate::log::{self, Level};
 pub use crate::pool::Passed;
 use crate::pool::{Options, Pool, Refused, Rules, Terms};
 use crate::positions::Positions;
@@ -108,11 +108,15 @@ impl Program {
             let text = self.env.hide(text);
             printable(&self.positions.translate(&text))
         };
-        for line in reply.logs {
-            log!("{name}: {}", translate(&line));
+        for (level, line) in reply.logs {
+            let level = Level::from_number(level.try_into().unwrap_or(u8::MAX));
+            if log::shows(level) {
+                log::add_from(level, Some(name), &translate(&line));
+            }
         }
         if reply.logs_dropped > 0 {
-            log!("{name}: {} more log lines were dropped", reply.logs_dropped);
+            let dropped = format!("{} more log lines were dropped", reply.logs_dropped);
+            log::add_from(Level::Warn, Some(name), &dropped);
         }
         match reply.outcome {
             Outcome::Done(output) => Ok(output),

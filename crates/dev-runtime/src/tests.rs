@@ -304,6 +304,10 @@ async fn send(server: &Server, call: Call) -> Value {
         return json!({ "output": body });
     }
     let mut error = body["error"].take();
+    // It differs every time, so tests could not compare errors.
+    if let Some(error) = error.as_object_mut() {
+        error.remove("requestId");
+    }
     error["status"] = status.as_u16().into();
     if let Some(Detail(reason)) = detail {
         error["detail"] = reason.into();

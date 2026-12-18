@@ -74,7 +74,7 @@ Phase 10 adds which agent called which tool for which user. It is shown to that 
 
 Each ends with something that runs:
 
-1. **Request IDs and the log.** IDs in answers and errors, levels, JSON lines, and the request's ID on every line.
+1. **Request IDs and the log.** IDs in answers and errors, levels, JSON lines, and the request's ID on every line. *Built:* 13 letters of Crockford's base 32, from the time in milliseconds and 20 random bits, so they sort as text. `CallError.requestId` in front ends. `console.debug`, `warn` and `error` give their levels, `log` and `console.log` info. A worker that names another level gets error. Server lines have levels too: failures of handlers are errors, limits that were hit are warnings. Text looks like `warn: [01KCQ6Z8P3V2D] orders.create: careful`, JSON like `{"time":"2026-12-18T09:30:00.250Z","level":"warn","request":"01KCQ6Z8P3V2D","endpoint":"orders.create","message":"careful"}`. A wrong `LOG_FORMAT` or `LOG_LEVEL` stops the start. Tests made with `script-server test` do not see the ID, so that they can compare errors.
 2. **Telemetry.** `telemetry.db` with requests and lines, the writer that drops instead of waiting, retention, and `my-app logs`.
 3. **Metrics.** Summaries per minute, time spent waiting for workers and writes, worker memory, and `my-app stats`. The benchmark measures the cost against the commit before.
 4. **Audit trail.** `audit.db`, entries for the operator's commands and users' own changes, and `my-app audit`.

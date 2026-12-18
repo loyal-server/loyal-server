@@ -289,6 +289,7 @@ declare module "script-server" {
     /** Which features are on, as they were when the call began. */
     features: Features;
     crypto: Crypto;
+    /** Writes a line to the server's log, as `console.log` does. `console.debug`, `warn` and `error` give lines other levels. */
     log(...values: unknown[]): void;
     /** Time spent waiting counts towards the time limit. */
     sleep(milliseconds: number): Promise<void>;
@@ -554,6 +555,8 @@ declare module "script-server/client" {
     readonly problems: { path: string; message: string }[];
     /** Why the handler failed. Only `dev` tells. */
     readonly detail?: string;
+    /** Finds the request in the server's log. Missing if the server was not reached. */
+    readonly requestId?: string;
   }
 }
 

@@ -27,7 +27,7 @@ use crate::connection::{self, Limits};
 use crate::database::{self, Queries};
 use crate::env::Env;
 use crate::fetch::{Fetcher, Outside};
-use crate::log::log;
+use crate::log::{self, Level, RequestId, log, log_warn};
 use crate::mail::Mail;
 use crate::pool::{Answer, Options, QUEUE_TIME, Rules};
 use crate::program::{Failure, Passed, Program};
@@ -46,6 +46,8 @@ const CALL: &str = "/_app/call/";
 /// Whether this process answers, and whether it can run endpoints.
 const HEALTH: &str = "/_app/health";
 const READY: &str = "/_app/ready";
+/// The header that carries the ID of the request in each answer.
+pub const REQUEST_ID: &str = "x-request-id";
 const MINUTE: Duration = Duration::from_secs(60);
 const BODY_TIME: Duration = Duration::from_secs(10);
 /// Bytes of input that all calls together can hold.
@@ -96,7 +98,7 @@ impl Endpoints {
         let rules = |app: &App| {
             let env = Env::read(&app.env, env, |name| std::env::var_os(name))?;
             if let Some(problem) = mail.check(app)? {
-                log!("{problem}");
+                log_warn!("{problem}");
             }
             migrate(data, &migrations, &app.version)?;
             let declared = Declared::of(app);
@@ -232,9 +234,17 @@ async fn asked_to_stop() {
     }
 }
 
+/// With the ID of the request, which whoever reports the problem can give.
 pub fn error(status: StatusCode, code: &str, message: &str) -> Response<Body> {
-    let body = json!({ "error": { "code": code, "message": message } });
-    json_response(status, body.to_string())
+    let error = json!({ "code": code, "message": message });
+    json_response(status, with_request(error).to_string())
+}
+
+fn with_request(mut error: serde_json::Value) -> serde_json::Value {
+    if let Some(id) = log::request() {
+        error["requestId"] = id.to_string().into();
+    }
+    json!({ "error": error })
 }
 
 pub fn json_response(status: StatusCode, body: String) -> Response<Body> {
@@ -278,6 +288,14 @@ impl Server {
 
     /// `peer` is where the request came from. Without it, there are no rate limits.
     pub async fn answer(&self, request: Request, peer: Option<IpAddr>) -> Response<Body> {
+        let id = RequestId::new();
+        let mut response = log::within(id, self.answer_as(request, peer)).await;
+        let id = HeaderValue::from_str(&id.to_string()).expect("is ASCII");
+        response.headers_mut().insert(REQUEST_ID, id);
+        response
+    }
+
+    async fn answer_as(&self, request: Request, peer: Option<IpAddr>) -> Response<Body> {
         let mut response = match self.address.check(&request) {
             // Whoever watches the server asks at its own address, not the public one.
             _ if [HEALTH, READY].contains(&request.uri().path()) => {
@@ -307,7 +325,7 @@ impl Server {
         if client.is_none() {
             static FIRST: std::sync::Once = std::sync::Once::new();
             FIRST.call_once(|| {
-                log!(
+                log_warn!(
                     "the proxy does not say who its visitors are, so there are no rate limits for them. It must set the X-Forwarded-For header"
                 );
             });
@@ -342,7 +360,7 @@ fn refuse(address: &Address, foreign: Foreign) -> Response<Body> {
     static FIRST: std::sync::Once = std::sync::Once::new();
     if foreign == Foreign::Host {
         FIRST.call_once(|| {
-            log!(
+            log_warn!(
                 "refused a request for another host name. The app answers only at {}. A proxy must pass on the Host header, and add the client to X-Forwarded-For. Later ones are not logged",
                 match address {
                     Address::Local => "localhost, until PUBLIC_URL is set".into(),
@@ -543,7 +561,7 @@ fn input(
             let message = "The input does not match what this endpoint accepts";
             let error =
                 json!({ "code": "invalid_input", "message": message, "problems": problems });
-            json_response(bad, json!({ "error": error }).to_string())
+            json_response(bad, with_request(error).to_string())
         }
     })
 }
@@ -571,7 +589,7 @@ fn too_many(endpoints: &Endpoints, index: usize, client: IpAddr) -> Option<Respo
     if warned.is_none_or(|at| at.elapsed() > MINUTE) {
         *warned = Some(Instant::now());
         let name = &endpoint.name;
-        log!("{name} refused a client that called more than {most} times a minute");
+        log_warn!("{name} refused a client that called more than {most} times a minute");
     }
     let seconds = wait.as_secs_f64().ceil();
     let message = format!("Too many calls. Try again in {seconds} s");
@@ -643,7 +661,7 @@ async fn call(
         Err(failure) => failure,
     };
     // The log gets the reason, and the client only an outline.
-    log!("{name} {failure}");
+    log::add_from(Level::Error, Some(name), &failure.to_string());
     let internal = StatusCode::INTERNAL_SERVER_ERROR;
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
     let (status, code, message) = match failure {

@@ -18,7 +18,7 @@ use crate::Result;
 use crate::auth::Identity;
 use crate::env::Env;
 use crate::load::{last_words, pair, spawn};
-use crate::log::log;
+use crate::log::{log_error, log_warn};
 use crate::queue::{Permit, Queue};
 use crate::settings::Values;
 use crate::wire::{Call, Connection, FromWorker, Reply, Requests, ToWorker};
@@ -293,7 +293,7 @@ impl Pool {
                     if let Some(reason) =
                         run(worker, &queue, &rules, calls, &preparing, &send).await
                     {
-                        log!("a worker was replaced: {reason}");
+                        log_warn!("a worker was replaced: {reason}");
                     }
                 }
             }));
@@ -366,7 +366,7 @@ async fn keep_spare(starter: Starter, first: Worker, spares: mpsc::Sender<Worker
                 pause = Duration::from_millis(100);
             }
             Err(error) => {
-                log!("a worker did not start: {error}");
+                log_error!("a worker did not start: {error}");
                 tokio::time::sleep(pause).await;
                 pause = (pause * 2).min(Duration::from_secs(10));
             }

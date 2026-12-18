@@ -11,7 +11,7 @@ use tokio::sync::Semaphore;
 use crate::Result;
 use crate::app::Endpoint;
 use crate::http::needs_data;
-use crate::log::log;
+use crate::log::log_error;
 use crate::pool::{Caller, Given};
 use crate::room::Room;
 
@@ -117,7 +117,7 @@ impl Queries {
             }
             Err(problem) => {
                 if problem.is_ours {
-                    log!("the database failed: {}", problem.message);
+                    log_error!("the database failed: {}", problem.message);
                 }
                 Given {
                     json: failed(&problem),

@@ -18,7 +18,7 @@ use super::{
 use crate::Result;
 use crate::app::App;
 use crate::http::{Server, wrong_method};
-use crate::log::log;
+use crate::log::log_warn;
 
 /// Of one user. Each is a row on the account page.
 const MOST: usize = 50;
@@ -72,7 +72,7 @@ impl Server {
             let users = users.clone();
             tokio::task::spawn_blocking(move || {
                 if let Err(problem) = users.touch_token(&token, now) {
-                    log!("the use of a token cannot be noted: {problem}");
+                    log_warn!("the use of a token cannot be noted: {problem}");
                 }
             });
         }

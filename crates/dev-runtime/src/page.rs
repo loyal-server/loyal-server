@@ -11,7 +11,7 @@ use axum::http::header;
 use axum::http::{Response, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use runtime::{Address, Detail, error};
+use runtime::{Address, Detail, REQUEST_ID, error};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -96,14 +96,19 @@ async fn body(response: Response<Body>) -> Bytes {
 /// Adds the reason that a finished app only writes to its log.
 async fn explain(response: Response<Body>, reason: &str) -> Response<Body> {
     let status = response.status();
+    let id = response.headers().get(REQUEST_ID).cloned();
     let mut content: Value = serde_json::from_slice(&body(response).await).unwrap_or_default();
     content["error"]["detail"] = reason.into();
-    (
+    let mut response = (
         status,
         [(header::CONTENT_TYPE, "application/json")],
         content.to_string(),
     )
-        .into_response()
+        .into_response();
+    if let Some(id) = id {
+        response.headers_mut().insert(REQUEST_ID, id);
+    }
+    response
 }
 
 /// Tells a page about the current state, and then about every change.

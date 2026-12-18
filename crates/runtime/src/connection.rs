@@ -19,7 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::log::log;
+use crate::log::{log_error, log_warn};
 
 /// How long unfinished requests get when the server stops.
 const STOP_TIME: Duration = Duration::from_secs(10);
@@ -262,7 +262,7 @@ pub async fn serve<A>(
                 && warned.is_none_or(|at| at.elapsed() > Duration::from_secs(60))
             {
                 warned = Some(Instant::now());
-                log!(
+                log_warn!(
                     "all {} connections are in use, so new ones have to wait",
                     limits.most
                 );
@@ -293,7 +293,7 @@ pub async fn serve<A>(
                 );
                 if !is_theirs {
                     // Most likely too many open files. Some close soon.
-                    log!("cannot accept a connection: {error}");
+                    log_error!("cannot accept a connection: {error}");
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use app_data::Folder;
 
-use crate::log::log;
+use crate::log::{log, log_error};
 
 /// How often to look whether it is another day.
 const PAUSE: Duration = Duration::from_secs(10 * 60);
@@ -24,7 +24,7 @@ pub fn snapshot_daily(data: Arc<Folder>) {
                     PAUSE
                 }
                 Err(problem) => {
-                    log!("there is no snapshot for today: {problem}");
+                    log_error!("there is no snapshot for today: {problem}");
                     LONG_PAUSE
                 }
             };
@@ -33,6 +33,6 @@ pub fn snapshot_daily(data: Arc<Folder>) {
     };
     let thread = std::thread::Builder::new().name("snapshots".into());
     if let Err(error) = thread.spawn(work) {
-        log!("there will be no daily snapshots: {error}");
+        log_error!("there will be no daily snapshots: {error}");
     }
 }

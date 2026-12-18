@@ -3,7 +3,7 @@
 mod users;
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -13,8 +13,9 @@ use app_bundle::{ABOUT, About, Bundle};
 use app_data::{Folder, Status};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use runtime::{
-    Address, App, DATA_DIR, Declared, Endpoints, MAIL_FROM, Mail, Need, Options, Outside,
-    PUBLIC_URL, Proxies, Result, SMTP_URL, SNAPSHOTS, Server, Smtp, TRUSTED_PROXIES,
+    Address, App, DATA_DIR, Declared, Endpoints, LOG_FORMAT, LOG_LEVEL, LogStyle, MAIL_FROM, Mail,
+    Need, Options, Outside, PUBLIC_URL, Proxies, Result, SMTP_URL, SNAPSHOTS, Server, Smtp,
+    TRUSTED_PROXIES,
 };
 
 /// Lets the CLI read our version and system from the file.
@@ -242,6 +243,10 @@ impl Environment {
             Some("off") => data.map(Folder::without_snapshots),
             Some(_) => return Err(format!("{SNAPSHOTS} can only be \"on\" or \"off\"")),
         };
+        let format = value(LOG_FORMAT)?;
+        let terminal = std::io::stderr().is_terminal();
+        let style = LogStyle::from_env(format.as_deref(), value(LOG_LEVEL)?.as_deref(), terminal);
+        runtime::set_log_style(style?);
         Ok(Self {
             public: Address::parse(value(PUBLIC_URL)?.as_deref())?,
             proxies: Proxies::parse(value(TRUSTED_PROXIES)?.as_deref())?,

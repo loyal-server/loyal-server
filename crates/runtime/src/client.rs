@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, HeaderName};
 
 use crate::Result;
 use crate::fetch::is_public;
-use crate::log::log;
+use crate::log::log_warn;
 
 /// The environment value that lists them.
 pub const TRUSTED_PROXIES: &str = "TRUSTED_PROXIES";
@@ -93,7 +93,7 @@ impl Proxies {
             if is_passed_on && !is_public(peer) {
                 static FIRST: Once = Once::new();
                 FIRST.call_once(|| {
-                    log!(
+                    log_warn!(
                         "a proxy at {peer} is not trusted, so rate limits count all its visitors as one. If it is yours, set {TRUSTED_PROXIES}"
                     );
                 });
