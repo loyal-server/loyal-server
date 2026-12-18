@@ -15,7 +15,9 @@ use super::pages::{Form, alert, button, escape, new_password_fields, password_fi
 use super::tokens::{RECENT, ends, named};
 use super::webauthn::decode;
 use super::with::{WITH, add_check};
-use super::{ACCOUNT, Answer, Client, EMAIL, SIGN_IN, blocking, failed, go_to, now, session};
+use super::{
+    ACCOUNT, AGENTS, Answer, Client, EMAIL, SIGN_IN, blocking, failed, go_to, now, session,
+};
 use crate::Result;
 use crate::http::{Server, wrong_method};
 
@@ -299,6 +301,12 @@ impl Server {
         let passkeys = self.passkey_list(users, user, is_recent);
         let passkeys = passkeys.map_err(|e| failed(&e))?;
         let tokens = self.token_list(users, user).map_err(|e| failed(&e))?;
+        let agents = match self.has_agents() {
+            true => format!(
+                "<h2>Connected agents</h2>\n<p><a href=\"{AGENTS}\">See and change what your agents can do</a></p>\n"
+            ),
+            false => String::new(),
+        };
         let body = format!(
             "{note}<p>You are signed in as <strong>{}</strong>.</p>
 {}
@@ -306,7 +314,7 @@ impl Server {
 <ul>
 {rows}</ul>
 {end_others}
-{tokens}<p><a href=\"/\">Back to the app</a></p>",
+{tokens}{agents}<p><a href=\"/\">Back to the app</a></p>",
             escape(&user.email),
             button("sign-out", "", "Sign out"),
         );

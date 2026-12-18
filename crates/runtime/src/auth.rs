@@ -63,6 +63,8 @@ const ACCOUNT: &str = "/auth/account";
 const NEW_TOKEN: &str = "/auth/account/token";
 const SIGN_OUT: &str = "/auth/sign-out";
 const USER: &str = "/auth/user";
+/// The user's Connected agents.
+pub const AGENTS: &str = "/auth/agents";
 /// Where everything for passkeys begins.
 const PASSKEY: &str = "/auth/passkey";
 
@@ -130,6 +132,8 @@ pub struct Auth {
     /// The documents of agents that users connect.
     clients: agents::Clients,
     consents: agents::Consents,
+    /// Only to read what agents did.
+    data: Option<Folder>,
 }
 
 impl Auth {
@@ -176,6 +180,7 @@ impl Auth {
             warned: Mutex::default(),
             clients: agents::Clients::new(fetcher),
             consents: agents::Consents::default(),
+            data: data.map(agents::reading),
         })
     }
 }
@@ -488,6 +493,7 @@ impl Server {
             EMAIL => self.email(users, request, body, client).await,
             ACCOUNT => self.account(users, request, body, client).await,
             NEW_TOKEN => self.token_page(users, request, body, client).await,
+            AGENTS => self.agents_page(users, request, body).await,
             path if path.starts_with(PASSKEY) => self.passkey(users, request, body, client).await,
             path => match (path.strip_prefix(LINK), path.strip_prefix(WITH)) {
                 (Some(secret), _) => self.link(users, request, body, secret).await,

@@ -114,6 +114,10 @@ impl Folder {
         }
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn for_development(path: impl Into<PathBuf>) -> Self {
         Self {
             is_development: true,

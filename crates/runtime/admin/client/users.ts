@@ -91,7 +91,7 @@ export async function users(): Promise<Node[]> {
               user.state === "disabled"
                 ? button("Enable", "/api/users/enable", `Let ${user.email} sign in again`)
                 : user.state !== "invited"
-                  ? button("Disable", "/api/users/disable", `Disable ${user.email}, and end their sessions and tokens`)
+                  ? button("Disable", "/api/users/disable", `Disable ${user.email}, and end their sessions, tokens and agents`)
                   : null,
               button(
                 "Delete",

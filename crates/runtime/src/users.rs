@@ -30,7 +30,7 @@ pub enum Change {
         #[arg(long)]
         tokens: bool,
     },
-    /// Keep a user out, but keep the account. Ends sessions and API tokens
+    /// Keep a user out, but keep the account. Ends sessions, API tokens and agents
     Disable { email: String },
     /// Let a disabled user in again
     Enable { email: String },

@@ -26,8 +26,8 @@ pub use migrations::{Checked, Migration, check, new_name};
 pub use snapshots::{Restore, Snapshot, now};
 pub use system::{Stored, System};
 pub use users::{
-    AGENT_ACCESS, Agent, Code, Connected, Exchanged, Grant, Issued, NewCode, NewGrant, NewPair,
-    REFRESH_GRACE, Revoked,
+    AGENT_ACCESS, Agent, Code, Connected, ConnectedAgent, Exchanged, Grant, Issued, NewCode,
+    NewGrant, NewPair, REFRESH_GRACE, Revoked,
 };
 pub use users::{
     Ends, Entering, Entry, Hash, LONGEST as LONGEST_SESSION, Linked, Listed, NewIdentity,

@@ -59,6 +59,21 @@ pub struct Grant {
     pub ends: i64,
 }
 
+/// A grant, as its user sees it.
+#[derive(Debug, PartialEq)]
+pub struct ConnectedAgent {
+    pub id: String,
+    /// The address of the agent's document.
+    pub client: String,
+    pub name: String,
+    pub scopes: Vec<String>,
+    /// Days.
+    pub created: String,
+    pub ends: String,
+    /// To the hour, if it was ever used.
+    pub used: Option<String>,
+}
+
 /// What a code holds, to check before it is exchanged.
 pub struct Code {
     pub challenge: String,
@@ -223,6 +238,63 @@ impl Users {
                     ends: row.get(2)?,
                 })
             });
+            found.optional()
+        })
+    }
+
+    /// The newest first.
+    pub fn connections(&self, id: &str, now: i64) -> Result<Vec<ConnectedAgent>> {
+        self.read(|read| {
+            let mut query = read.prepare(
+                "SELECT id, client, name, scopes, strftime('%Y-%m-%d', created, 'unixepoch'),
+                 strftime('%Y-%m-%d', ends, 'unixepoch'),
+                 strftime('%Y-%m-%d %H:00 UTC', used, 'unixepoch')
+                 FROM grants WHERE user = ? AND ends > ? ORDER BY created DESC, id",
+            )?;
+            let rows = query.query_map(params![id, now], |row| {
+                Ok(ConnectedAgent {
+                    id: row.get(0)?,
+                    client: row.get(1)?,
+                    name: row.get(2)?,
+                    scopes: scopes(&row.get::<_, String>(3)?),
+                    created: row.get(4)?,
+                    ends: row.get(5)?,
+                    used: row.get(6)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Of this user only. Without scopes left, the grant ends. Returns the scopes
+    /// left, or nothing if there was no such grant.
+    pub fn remove_scope(&self, id: &str, grant: &str, scope: &str) -> Result<Option<Vec<String>>> {
+        self.write(|write| {
+            let sql = "SELECT scopes FROM grants WHERE id = ? AND user = ?";
+            let found = write.query_row(sql, [grant, id], |row| row.get::<_, String>(0));
+            let Some(found) = found.optional()? else {
+                return Ok(None);
+            };
+            let left: Vec<String> = scopes(&found)
+                .into_iter()
+                .filter(|one| one != scope)
+                .collect();
+            match left.is_empty() {
+                true => drop(write.execute("DELETE FROM grants WHERE id = ?", [grant])?),
+                false => {
+                    let sql = "UPDATE grants SET scopes = ? WHERE id = ?";
+                    write.execute(sql, [&left.join(" "), grant])?;
+                }
+            }
+            Ok(Some(left))
+        })
+    }
+
+    /// Of this user only. Returns its agent's address, if there was such a grant.
+    pub fn disconnect(&self, id: &str, grant: &str) -> Result<Option<String>> {
+        self.write(|write| {
+            let sql = "DELETE FROM grants WHERE id = ? AND user = ? RETURNING client";
+            let found = write.query_row(sql, [grant, id], |row| row.get(0));
             found.optional()
         })
     }
@@ -556,9 +628,12 @@ mod tests {
         let refresh = users.refresh(&[101; 32], CLIENT, &pair(2), NOW).unwrap();
         assert_eq!(refresh, Exchanged::Refused);
         users.set_disabled("a@a.example", false).unwrap();
-        assert!(is_valid(&users, 1, NOW));
+        assert!(!is_valid(&users, 1, NOW), "disabling ended the grant");
+        assert!(users.connections("a", NOW).unwrap().is_empty());
 
         // An access token ends alone; a refresh token ends the grant.
+        connect(&users, "a", &["shop:read"], 1).unwrap();
+        assert!(matches!(use_code(&users, 1, 1), Exchanged::Pair(_)));
         assert!(
             users
                 .revoke_agent_token(&[1; 32], "https://other.example/c")
@@ -578,5 +653,62 @@ mod tests {
         assert!(matches!(use_code(&users, 2, 2), Exchanged::Pair(_)));
         assert!(users.delete("b@a.example").unwrap());
         assert!(!is_valid(&users, 2, NOW));
+    }
+
+    #[test]
+    fn users_see_change_and_end_their_grants() {
+        let (_parent, users) = start();
+        let first = connect(&users, "a", &["shop:read", "shop:write"], 1)
+            .unwrap()
+            .id;
+        assert!(matches!(use_code(&users, 1, 1), Exchanged::Pair(_)));
+        let listed = users.connections("a", NOW).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].name.as_str(), listed[0].client.as_str()),
+            ("Agent", CLIENT)
+        );
+        assert_eq!(
+            (listed[0].created.as_str(), listed[0].used.as_deref()),
+            ("2027-01-15", None)
+        );
+        users.touch_agent(&[1; 32], NOW).unwrap();
+        let used = users.connections("a", NOW).unwrap()[0].used.clone();
+        assert_eq!(used.as_deref(), Some("2027-01-15 08:00 UTC"));
+        assert!(users.connections("b", NOW).unwrap().is_empty());
+
+        // Only the user's own, and the last scope ends it.
+        assert_eq!(users.remove_scope("b", &first, "shop:write").unwrap(), None);
+        let left = users.remove_scope("a", &first, "shop:write").unwrap();
+        assert_eq!(left, Some(vec!["shop:read".to_string()]));
+        let (agent, _) = users.find_agent(&[1; 32], NOW).unwrap().unwrap();
+        assert_eq!(
+            agent.scopes,
+            ["shop:read"],
+            "the token has what the grant has"
+        );
+        assert_eq!(
+            users.remove_scope("a", &first, "shop:read").unwrap(),
+            Some(vec![])
+        );
+        assert!(!is_valid(&users, 1, NOW) && users.connections("a", NOW).unwrap().is_empty());
+
+        let second = connect(&users, "a", &["shop:read"], 2).unwrap().id;
+        assert_eq!(users.disconnect("b", &second).unwrap(), None);
+        assert_eq!(
+            users.disconnect("a", &second).unwrap().as_deref(),
+            Some(CLIENT)
+        );
+        assert_eq!(users.disconnect("a", &second).unwrap(), None);
+
+        // A new password can end them too.
+        connect(&users, "a", &["shop:read"], 3).unwrap();
+        assert!(matches!(use_code(&users, 3, 3), Exchanged::Pair(_)));
+        let mut ends = crate::Ends::default();
+        users.set_password("a", "hash", &[9; 32], ends).unwrap();
+        assert!(is_valid(&users, 3, NOW));
+        ends.agents = true;
+        users.set_password("a", "hash", &[9; 32], ends).unwrap();
+        assert!(!is_valid(&users, 3, NOW) && users.connections("a", NOW).unwrap().is_empty());
     }
 }

@@ -2,6 +2,7 @@
 //! screen. What a user allows is a grant; tokens only point at it.
 
 mod clients;
+mod connected;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,7 @@ use url::Url;
 
 pub use clients::Clients;
 use clients::{Client, host};
+pub use connected::reading;
 
 use super::pages::{Form, alert, escape};
 use super::tokens::{TIMES, USUAL};

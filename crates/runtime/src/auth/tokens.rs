@@ -254,6 +254,12 @@ impl Server {
                 escape(&providers)
             );
         }
+        let agents = self.agent_count(users, id)?;
+        if agents > 0 {
+            question += &format!(
+                "<label class=\"choice\"><input type=\"checkbox\" name=\"agents\" value=\"end\"> <span>Also disconnect my agents ({agents}). Do this if somebody else may have connected one.</span></label>\n"
+            );
+        }
         let passkeys = users.passkeys(id)?.len();
         if passkeys > 0 {
             question += &format!(
@@ -270,6 +276,7 @@ pub fn ends(form: &Form) -> Ends {
         tokens: form.get("tokens") == "end",
         identities: form.get("linked") == "remove",
         passkeys: form.get("passkeys") == "remove",
+        agents: form.get("agents") == "end",
     }
 }
 

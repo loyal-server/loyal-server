@@ -957,3 +957,167 @@ async fn agents_call_the_tools_that_users_allow() {
         "{error:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn users_see_and_change_what_their_agents_do() {
+    let (documents, _) = documents();
+    let client = format!("{documents}/client.json");
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().to_str().unwrap();
+    let files = shop();
+    let server = Server::start(&files, data);
+    let cookie = sign_in(&files, data, &server, "sam@a.example");
+    let page = |cookie: &str| server.get("/auth/agents", cookie);
+    assert_eq!(
+        page("").header("location"),
+        Some("/auth/sign-in?next=/auth/agents")
+    );
+    assert!(page(&cookie).body.contains("No agent is connected"));
+    let account = server.get("/auth/account", &cookie).body;
+    assert!(account.contains("href=\"/auth/agents\""), "{account}");
+
+    let scopes = ["orders:read", "orders:write"];
+    let agent = agent::Agent::connect(&server, &cookie, &client, &scopes).await;
+    agent.call("orders.list", json!({})).await.unwrap();
+    agent
+        .call("orders.place", json!({ "sku": "none" }))
+        .await
+        .unwrap();
+    // The page reads the log, which is written soon after.
+    let mut body = String::new();
+    for _ in 0..100 {
+        body = page(&cookie).body;
+        if body.contains("Places an order") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(body.contains("<h2>Example &lt;Agent&gt;</h2>"), "{body}");
+    assert!(body.contains("From <strong>127.0.0.1</strong>"), "{body}");
+    assert!(
+        body.contains(&format!("<code>{}/mcp</code>", server.base())),
+        "{body}"
+    );
+    assert!(
+        body.contains("See your orders") && body.contains("Place orders"),
+        "{body}"
+    );
+    assert!(
+        body.contains("Lists your orders <small>Done</small>"),
+        "{body}"
+    );
+    assert!(
+        body.contains("Places an order <small>Not done (sold_out)</small>"),
+        "{body}"
+    );
+    let id = body
+        .split("name=\"id\" value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+
+    // Only Sam can change Sam's agents, and only from the app's own pages.
+    let remove = format!("action=remove&id={id}&scope=orders:write");
+    let headers = format!(
+        "origin: https://evil.example\r\ncookie: {cookie}\r\ncontent-type: application/x-www-form-urlencoded\r\n"
+    );
+    assert_eq!(
+        server.send("POST /auth/agents", &headers, &remove).status,
+        403
+    );
+    let ann = sign_in(&files, data, &server, "ann@a.example");
+    server.post_form("/auth/agents", &ann, &remove);
+    assert!(page(&cookie).body.contains("Place orders"));
+    let removed = server.post_form("/auth/agents", &cookie, &remove);
+    assert_eq!(removed.header("location"), Some("/auth/agents?removed"));
+    let body = page(&cookie).body;
+    assert!(
+        !body.contains("Place orders") && body.contains("See your orders"),
+        "{body}"
+    );
+    // At once, since tokens only point at the grant.
+    let error = agent
+        .call("orders.place", json!({ "sku": "tea" }))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .auth_challenge()
+            .is_some_and(|asked| asked.contains("insufficient_scope")),
+        "{error:?}"
+    );
+    assert!(agent.call("orders.list", json!({})).await.is_ok());
+
+    // A new password asks about them, and can end them.
+    let account = server.get("/auth/account", &cookie).body;
+    assert!(
+        account.contains("Also disconnect my agents (1)"),
+        "{account}"
+    );
+    let change = "action=password&email=sam%40a.example&password=kettle-lamp-orbit&new=lamp-orbit-kettle&again=lamp-orbit-kettle&agents=end";
+    let changed = server.post_form("/auth/account", &cookie, change);
+    assert_eq!(
+        changed.header("location"),
+        Some("/auth/account?changed"),
+        "{}",
+        changed.body
+    );
+    assert!(agent.call("orders.list", json!({})).await.is_err());
+    assert!(page(&cookie).body.contains("No agent is connected"));
+
+    // Disconnecting ends every token at once.
+    let agent = agent::Agent::connect(&server, &cookie, &client, &["orders:read"]).await;
+    assert!(agent.call("orders.list", json!({})).await.is_ok());
+    let body = page(&cookie).body;
+    let id = body
+        .split("name=\"id\" value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let gone = server.post_form(
+        "/auth/agents",
+        &cookie,
+        &format!("action=disconnect&id={id}"),
+    );
+    assert_eq!(gone.header("location"), Some("/auth/agents?disconnected"));
+    assert!(agent.call("orders.list", json!({})).await.is_err());
+
+    // Disabling the account ends them too, so enabling it brings none back.
+    let agent = agent::Agent::connect(&server, &cookie, &client, &["orders:read"]).await;
+    let users = |arguments: &[&str]| {
+        let output = runtime()
+            .args(["users", "--bundle"])
+            .arg(save(&files).path())
+            .args(arguments)
+            .env("DATA_DIR", data)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    users(&["disable", "sam@a.example"]);
+    users(&["enable", "sam@a.example"]);
+    assert!(agent.call("orders.list", json!({})).await.is_err());
+
+    let output = runtime()
+        .args(["audit", "--since", "1h"])
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    let all = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        all.contains("sam@a.example  agent.change  (127.0.0.1 orders:read)"),
+        "{all}"
+    );
+    assert!(
+        all.contains("sam@a.example  agent.disconnect  (127.0.0.1)"),
+        "{all}"
+    );
+}

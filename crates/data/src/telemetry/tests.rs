@@ -361,3 +361,40 @@ fn a_file_of_the_first_version_gets_summaries() {
     let reader = folder.telemetry_reader().unwrap().unwrap();
     assert!(reader.summaries(0).unwrap().is_empty());
 }
+
+#[test]
+fn an_agent_s_calls_are_found_by_its_grant() {
+    let parent = TempDir::new().unwrap();
+    let folder = Folder::new(parent.path().join("data"));
+    let mut telemetry = folder.telemetry().unwrap();
+    let with = |at_ms, name: &str, grant: Option<&str>, kind| Request {
+        grant: grant.map(String::from),
+        kind,
+        way: grant.map(|_| Way::Agent),
+        ..request(at_ms, name, 200)
+    };
+    let requests = [
+        with(NOW - 10 * MINUTE, "old", Some("g1"), Kind::Endpoint),
+        with(NOW - 5 * MINUTE, "a", Some("g1"), Kind::Endpoint),
+        with(NOW - 4 * MINUTE, "/mcp", Some("g1"), Kind::Page),
+        with(NOW - 3 * MINUTE, "b", Some("g2"), Kind::Endpoint),
+        with(NOW - 2 * MINUTE, "c", None, Kind::Endpoint),
+        with(NOW - MINUTE, "d", Some("g1"), Kind::Endpoint),
+    ];
+    telemetry.write(&requests, &[]).unwrap();
+    let reader = folder.telemetry_reader().unwrap().unwrap();
+    let names = |since, limit| {
+        let found = reader.of_grant("g1", since, limit).unwrap();
+        found
+            .into_iter()
+            .map(|request| request.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(NOW - 6 * MINUTE, 10), ["d", "a"]);
+    assert_eq!(names(0, 1), ["d"]);
+    let found = reader.of_grant("g1", 0, 1).unwrap();
+    assert_eq!(
+        (found[0].way, found[0].grant.as_deref()),
+        (Some(Way::Agent), Some("g1"))
+    );
+}

@@ -12,8 +12,8 @@ use crate::{Result, text};
 mod agents;
 
 pub use agents::{
-    ACCESS as AGENT_ACCESS, Agent, Code, Connected, Exchanged, GRACE as REFRESH_GRACE, Grant,
-    Issued, NewCode, NewGrant, NewPair, Revoked,
+    ACCESS as AGENT_ACCESS, Agent, Code, Connected, ConnectedAgent, Exchanged,
+    GRACE as REFRESH_GRACE, Grant, Issued, NewCode, NewGrant, NewPair, Revoked,
 };
 
 pub type Hash = [u8; 32];
@@ -98,6 +98,8 @@ pub struct Ends {
     /// Accounts at other providers.
     pub identities: bool,
     pub passkeys: bool,
+    /// Agents' grants, and so their tokens.
+    pub agents: bool,
 }
 
 pub struct NewPasskey {
@@ -406,6 +408,9 @@ impl Users {
             if entering.ends.passkeys {
                 write.execute("DELETE FROM passkeys WHERE user = ?", [&id])?;
             }
+            if entering.ends.agents {
+                write.execute("DELETE FROM grants WHERE user = ?", [&id])?;
+            }
             if let Some(password) = entering.password {
                 let sql = "UPDATE users SET password = ? WHERE id = ?";
                 write.execute(sql, [password, &id])?;
@@ -647,6 +652,9 @@ impl Users {
             if ends.passkeys {
                 write.execute("DELETE FROM passkeys WHERE user = ?", [id])?;
             }
+            if ends.agents {
+                write.execute("DELETE FROM grants WHERE user = ?", [id])?;
+            }
             let sql = "UPDATE users SET password = ? WHERE id = ?";
             write.execute(sql, [password, id])?;
             let sql = "DELETE FROM sessions WHERE user = ? AND hash <> ?";
@@ -828,6 +836,9 @@ impl Users {
             let email = normalize(email);
             if is_disabled {
                 sign_out(write, &email, true)?;
+                // Enabling the account again must not bring them back.
+                let sql = "DELETE FROM grants WHERE user = (SELECT id FROM users WHERE email = ?)";
+                write.execute(sql, [&email])?;
             }
             let sql = "UPDATE users SET is_disabled = ? WHERE email = ?";
             Ok(write.execute(sql, params![is_disabled, email])? > 0)
@@ -984,6 +995,7 @@ mod tests {
             tokens: true,
             identities: false,
             passkeys: false,
+            agents: false,
         };
         users.set_password("a", "hash", &[0; 32], ends).unwrap();
         assert!(find(2, NOW).is_none() && find(3, NOW).is_some());
@@ -1194,6 +1206,7 @@ mod tests {
                 tokens: false,
                 identities: true,
                 passkeys: false,
+                agents: false,
             },
             ..Entering::default()
         };
