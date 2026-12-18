@@ -25,6 +25,8 @@ const BACK: &str = "http://127.0.0.1:53682/callback";
 struct Server {
     child: Child,
     port: u16,
+    /// Of the dashboard.
+    admin_port: u16,
     log: Arc<Mutex<String>>,
     _bundle: NamedTempFile,
 }
@@ -100,9 +102,24 @@ impl Server {
         let address = line.trim().rsplit_once(':');
         let port = address.and_then(|(_, port)| port.parse().ok());
         let port = port.unwrap_or_else(|| panic!("{line}{}", log.lock().unwrap()));
+        // The dashboard's line comes in the same piece, after hints.
+        let mut admin_port = None;
+        let mut said = String::new();
+        while admin_port.is_none() {
+            let mut admin = String::new();
+            if stdout.read_line(&mut admin).unwrap() == 0 {
+                panic!("no dashboard in {said:?}");
+            }
+            admin_port = admin
+                .strip_prefix("Admin  http://localhost:")
+                .and_then(|rest| rest.split(' ').next()?.parse().ok());
+            said += &admin;
+        }
+        let admin_port = admin_port.expect("found");
         Self {
             child,
             port,
+            admin_port,
             log,
             _bundle: bundle,
         }
@@ -693,10 +710,22 @@ mod agent {
     pub struct Agent {
         pub client: RunningService<RoleClient, ()>,
         pub auth: AuthClient<reqwest::Client>,
+        /// The consent screen that the user saw.
+        pub seen: String,
     }
 
     /// What a person does on the consent screen, given where the agent sends them.
     pub fn consent(server: &Server, cookie: &str, url: &str, scopes: &[&str]) -> String {
+        consent_seen(server, cookie, url, scopes).1
+    }
+
+    /// Also the screen.
+    pub fn consent_seen(
+        server: &Server,
+        cookie: &str,
+        url: &str,
+        scopes: &[&str],
+    ) -> (String, String) {
         let path = &url[url.find("/oauth/").unwrap()..];
         let page = server.get(path, cookie);
         assert_eq!(page.status, 200, "{}", page.body);
@@ -709,7 +738,7 @@ mod agent {
         let body = format!("key={key}&choice=connect&days=90{scopes}");
         let answer = server.post_form("/oauth/authorize", cookie, &body);
         assert_eq!(answer.status, 303, "{}", answer.body);
-        answer.header("location").unwrap().to_string()
+        (page.body, answer.header("location").unwrap().to_string())
     }
 
     impl Agent {
@@ -736,7 +765,7 @@ mod agent {
                 .with_challenge(challenge);
             state.start_authorization(request).await.unwrap();
             let url = state.get_authorization_url().await.unwrap();
-            let back = consent(server, cookie, &url, scopes);
+            let (seen, back) = consent_seen(server, cookie, &url, scopes);
             state.handle_callback_url(&back).await.unwrap();
             let auth = AuthClient::new(
                 reqwest::Client::new(),
@@ -747,7 +776,34 @@ mod agent {
             Self {
                 client: ().serve(transport).await.unwrap(),
                 auth,
+                seen,
             }
+        }
+
+        /// As a client does after a 403 that names more scopes: back to the
+        /// consent screen, which the user agrees to. Returns the screen.
+        pub async fn allow_more(&self, server: &Server, cookie: &str, scopes: &[&str]) -> String {
+            let manager = self.auth.auth_manager.lock().await;
+            let url = manager
+                .request_scope_upgrade(&scopes.join(" "))
+                .await
+                .unwrap();
+            let (seen, back) = consent_seen(server, cookie, &url, scopes);
+            let back = url::Url::parse(&back).unwrap();
+            let pairs: std::collections::HashMap<String, String> =
+                back.query_pairs().into_owned().collect();
+            let exchanged = manager.exchange_code_for_token_with_issuer(
+                &pairs["code"],
+                &pairs["state"],
+                pairs.get("iss").map(String::as_str),
+            );
+            exchanged.await.unwrap();
+            seen
+        }
+
+        pub async fn token(&self) -> String {
+            let manager = self.auth.auth_manager.lock().await;
+            manager.get_access_token().await.unwrap()
         }
 
         pub async fn tools(&self) -> Vec<String> {
@@ -1213,4 +1269,243 @@ async fn operators_turn_agents_off_and_disconnect_them() {
         .unwrap();
     let all = String::from_utf8(output.stdout).unwrap();
     assert!(all.contains("  users.disconnect  sam@a.example\n"), "{all}");
+}
+
+/// The example app, as `build` bundles it.
+async fn example() -> Files {
+    use app_build::Mode;
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/orders");
+    let mut files = app_build::server(&project, Mode::Production).await.unwrap();
+    files.extend(app_build::client(&project, Mode::Production).await.unwrap());
+    files
+}
+
+fn users_command(files: &Files, data: &str, arguments: &[&str]) -> String {
+    let output = runtime()
+        .args(["users", "--bundle"])
+        .arg(save(files).path())
+        .args(arguments)
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Flow 1 of the plan, with the example app: connect, allow more later, review
+/// and disconnect, and what goes wrong.
+#[tokio::test(flavor = "multi_thread")]
+async fn flow_1_with_the_example_app() {
+    use app_data::admins::Switch;
+
+    let (documents, _) = documents();
+    let client = format!("{documents}/client.json");
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().to_str().unwrap();
+    let files = example().await;
+    let server = Server::start(&files, data);
+    let cookie = sign_in(&files, data, &server, "sam@a.example");
+    let page = || server.get("/auth/agents", &cookie).body;
+
+    // Connect: the address is on Sam's page, and the screen asks for reading only.
+    assert!(
+        server
+            .get("/auth/account", &cookie)
+            .body
+            .contains("href=\"/auth/agents\"")
+    );
+    let address = format!("{}/mcp", server.base());
+    assert!(page().contains(&format!("<code>{address}</code>")));
+    let agent = agent::Agent::connect(&server, &cookie, &client, &["orders:read"]).await;
+    let seen = &agent.seen;
+    assert!(seen.contains("Example &lt;Agent&gt;"), "{seen}");
+    assert!(
+        seen.contains("We can't verify who made this agent"),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("See products, prices and your orders"),
+        "{seen}"
+    );
+    assert!(seen.contains("value=\"orders:read\" checked"), "{seen}");
+    assert!(
+        seen.contains("Place orders for you")
+            && seen.contains("without asking you")
+            && !seen.contains("value=\"orders:write\" checked"),
+        "{seen}"
+    );
+    assert!(seen.contains("<option value=\"90\" selected>"), "{seen}");
+    let mut tools = agent.tools().await;
+    tools.sort();
+    assert_eq!(tools, ["orders.create", "orders.list", "prices.list"]);
+    let prices = agent.call("prices.list", json!({})).await.unwrap();
+    assert!(agent::text(&prices).contains("A1"), "{prices:?}");
+
+    // Allow more later: the tool is there, the call names the scope it lacks.
+    let order = json!({ "sku": "A1", "quantity": 1 });
+    let error = agent
+        .call("orders.create", order.clone())
+        .await
+        .unwrap_err();
+    let asked = error.auth_challenge().expect("a challenge");
+    assert!(
+        asked.contains("scope=\"orders:read orders:write\""),
+        "{asked}"
+    );
+    let seen = agent
+        .allow_more(&server, &cookie, &["orders:read", "orders:write"])
+        .await;
+    assert!(seen.contains("It can already:"), "{seen}");
+    assert!(!seen.contains("value=\"orders:write\" checked"), "{seen}");
+    let placed = agent.call("orders.create", order.clone()).await.unwrap();
+    assert_eq!(
+        placed.structured_content.as_ref().unwrap()["total"],
+        250,
+        "{placed:?}"
+    );
+    let listed = agent.call("orders.list", json!({})).await.unwrap();
+    assert!(
+        agent::text(&listed).contains("\"sku\":\"A1\""),
+        "{listed:?}"
+    );
+    let refused = agent
+        .call("orders.create", json!({ "sku": "ZZ", "quantity": 1 }))
+        .await
+        .unwrap();
+    assert!(agent::text(&refused).starts_with("There is no product with this code"));
+
+    // Review: what it can do, when, and what it did.
+    let mut body = String::new();
+    for _ in 0..100 {
+        body = page();
+        if body.contains("Not done (unknown_sku)") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for expected in [
+        "From <strong>127.0.0.1</strong>",
+        "See products, prices and your orders",
+        "Place orders for you",
+        "Last used ",
+        "Access ends ",
+        "Place an order. <small>Done</small>",
+        "List your orders, the newest first. <small>Done</small>",
+        "Place an order. <small>Not done (unknown_sku)</small>",
+    ] {
+        assert!(body.contains(expected), "{expected} in {body}");
+    }
+
+    // The operator turns agents off: tools go, calls are refused, the grant stays
+    // and the page says why.
+    let admins = app_data::Folder::new(data).admins().unwrap();
+    admins.set_agents(&Switch::App, false).unwrap();
+    assert!(agent.tools().await.is_empty());
+    let off = agent.call("orders.list", json!({})).await.unwrap();
+    assert!(
+        agent::text(&off).contains("turned off agent access"),
+        "{off:?}"
+    );
+    let body = page();
+    assert!(
+        body.contains("turned off agents for now") && body.contains("Disconnect"),
+        "{body}"
+    );
+    admins.set_agents(&Switch::App, true).unwrap();
+    admins
+        .set_agents(&Switch::Tool("orders.create".into()), false)
+        .unwrap();
+    assert!(
+        page().contains("turned off these for agents for now:</p>\n<ul><li>Place an order.</li>")
+    );
+    admins
+        .set_agents(&Switch::Tool("orders.create".into()), true)
+        .unwrap();
+    assert!(!page().contains("turned off"));
+
+    // Its token is for the app's MCP only.
+    let token = agent.token().await;
+    let mut stream = TcpStream::connect(("127.0.0.1", server.admin_port)).unwrap();
+    let hello = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    write!(
+        stream,
+        "POST /mcp HTTP/1.1\r\nhost: localhost:{}\r\nconnection: close\r\ncontent-type: application/json\r\nauthorization: Bearer {token}\r\ncontent-length: {}\r\n\r\n{hello}",
+        server.admin_port,
+        hello.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+
+    // Removing a permission applies to the next call, and so does disconnecting.
+    let id = body_id(&page());
+    let removed = server.post_form(
+        "/auth/agents",
+        &cookie,
+        &format!("action=remove&id={id}&scope=orders:write"),
+    );
+    assert_eq!(removed.header("location"), Some("/auth/agents?removed"));
+    let error = agent
+        .call("orders.create", order.clone())
+        .await
+        .unwrap_err();
+    assert!(error.auth_challenge().is_some(), "{error:?}");
+    assert!(agent.call("orders.list", json!({})).await.is_ok());
+    server.post_form(
+        "/auth/agents",
+        &cookie,
+        &format!("action=disconnect&id={id}"),
+    );
+    assert!(agent.call("orders.list", json!({})).await.is_err());
+    assert!(page().contains("No agent is connected"));
+
+    // A disabled account stops every agent.
+    let agent = agent::Agent::connect(&server, &cookie, &client, &["orders:read"]).await;
+    assert!(agent.call("orders.list", json!({})).await.is_ok());
+    users_command(&files, data, &["disable", "sam@a.example"]);
+    assert!(agent.call("orders.list", json!({})).await.is_err());
+}
+
+fn body_id(body: &str) -> String {
+    let after = body.split("name=\"id\" value=\"").nth(1).expect("an agent");
+    after.split('"').next().unwrap().to_string()
+}
+
+/// A role that changes keeps the grant, and calls are checked against the role.
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_lose_what_their_users_lose() {
+    let (documents, _) = documents();
+    let client = format!("{documents}/client.json");
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().to_str().unwrap();
+    let files = shop();
+    let server = Server::start(&files, data);
+    let cookie = sign_in(&files, data, &server, "sam@a.example");
+    users_command(&files, data, &["role", "sam@a.example", "staff"]);
+    let scopes = ["orders:read", "staff:read"];
+    let agent = agent::Agent::connect(&server, &cookie, &client, &scopes).await;
+    let all = agent.call("orders.all", json!({})).await.unwrap();
+    assert_eq!(agent::text(&all), "\"all\"", "{all:?}");
+
+    users_command(&files, data, &["role", "sam@a.example", "customer"]);
+    assert!(!agent.tools().await.contains(&"orders.all".to_string()));
+    let refused = agent.call("orders.all", json!({})).await.unwrap();
+    assert!(
+        agent::text(&refused).contains("more access would not help"),
+        "{refused:?}"
+    );
+    assert!(agent.call("orders.list", json!({})).await.is_ok());
+    let body = server.get("/auth/agents", &cookie).body;
+    assert!(
+        body.contains("See everything<br><small>Your account cannot do this now.</small>"),
+        "{body}"
+    );
+    // Back again, it can.
+    users_command(&files, data, &["role", "sam@a.example", "staff"]);
+    assert!(agent.call("orders.all", json!({})).await.is_ok());
 }

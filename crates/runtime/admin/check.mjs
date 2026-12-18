@@ -1,5 +1,5 @@
-// Checks every screen of the admin dashboard with axe-core and by keyboard, in
-// headless Chrome, light and dark. Runs on a developer's machine, like the passkey
+// Checks every screen of the admin dashboard, and the app's own pages for agents,
+// with axe-core and by keyboard, in headless Chrome, light and dark. Runs on a developer's machine, like the passkey
 // checks: Chrome's virtual authenticator signs in.
 //
 //   node crates/runtime/admin/check.mjs PROGRAM AXE
@@ -9,10 +9,13 @@
 // axe-core package. CHROME names Chrome, if it is not in the usual place.
 //
 // The app runs with a data folder of its own, which is deleted at the end. Exits
-// with 1 if anything is found.
+// with 1 if anything is found. With SCREENSHOTS naming a folder, a picture of
+// each page goes there too.
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -94,7 +97,11 @@ socket.onmessage = ({ data }) => {
   const message = JSON.parse(data);
   if (message.method === "Page.javascriptDialogOpening") send("Page.handleJavaScriptDialog", { accept: true });
   if (message.method === "Runtime.exceptionThrown") browserSaid.push(message.params.exceptionDetails.exception?.description ?? "an exception");
-  if (message.method === "Log.entryAdded" && message.params.entry.level === "error") browserSaid.push(message.params.entry.text);
+  if (message.method === "Log.entryAdded" && message.params.entry.level === "error") {
+    const { text, url } = message.params.entry;
+    // Whether an app has an icon is up to the app.
+    if (!url?.endsWith("/favicon.ico")) browserSaid.push(url ? `${text}: ${url}` : text);
+  }
   waiting.get(message.id)?.(message);
   waiting.delete(message.id);
 };
@@ -110,7 +117,10 @@ async function run(expression) {
   return answer.result.result.value;
 }
 async function go(path) {
-  await send("Page.navigate", { url: base + path });
+  await goTo(base + path);
+}
+async function goTo(url) {
+  await send("Page.navigate", { url });
   await settle();
 }
 /// Until the dashboard has drawn the screen.
@@ -150,9 +160,9 @@ async function audit() {
   return found;
 }
 
-/// Tabs through the page. The skip link comes first; every control can be
-/// reached; and each one shows that it has focus.
-async function keyboard() {
+/// Tabs through the page. The skip link comes first, where there is a menu to
+/// skip; every control can be reached; and each one shows that it has focus.
+async function keyboard(hasMenu) {
   const problems = [];
   // Tab starts where the last click was, unless something else gets focus.
   await run(`(() => {
@@ -188,7 +198,7 @@ async function keyboard() {
       return { control: one.dataset.control, group, shows, name, isSkip: one.classList.contains("skip") };
     })()`);
     if (!focused) break;
-    if (stop === 0 && !focused.isSkip) problems.push(`the first stop is "${focused.name}", not the link past the menu`);
+    if (hasMenu && stop === 0 && !focused.isSkip) problems.push(`the first stop is "${focused.name}", not the link past the menu`);
     if (!focused.shows) problems.push(`"${focused.name}" does not show that it has focus`);
     if (reached.has(focused.control)) break;
     reached.add(focused.control);
@@ -205,14 +215,120 @@ async function keyboard() {
   return problems;
 }
 
-async function check(name) {
+/// The app's own pages have no menu to skip.
+async function check(name, hasMenu = true) {
   for (const scheme of ["light", "dark"]) {
     await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
     await pause(100);
-    const problems = [...(await audit()), ...(scheme === "light" ? await keyboard() : [])];
+    const problems = [...(await audit()), ...(scheme === "light" ? await keyboard(hasMenu) : [])];
+    if (process.env.SCREENSHOTS) {
+      const { result } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+      mkdirSync(process.env.SCREENSHOTS, { recursive: true });
+      writeFileSync(join(process.env.SCREENSHOTS, `${name.replaceAll(/[^a-z0-9]+/g, "-")}-${scheme}.png`), Buffer.from(result.data, "base64"));
+    }
     failures += problems.length;
     console.log(`${problems.length ? "FAIL" : "ok  "}  ${name} (${scheme})`);
     for (const problem of problems) console.log(`        ${problem}`);
+  }
+}
+
+/// What an agent on this computer serves: its document, and the page that the
+/// browser comes back to.
+async function agentServer() {
+  let back;
+  const codes = [];
+  const server = createServer((request, answer) => {
+    const url = new URL(request.url, back);
+    if (url.pathname === "/client.json") {
+      answer.setHeader("content-type", "application/json");
+      answer.end(JSON.stringify({ client_id: `${back}/client.json`, client_name: "Checking agent", redirect_uris: [`${back}/callback`] }));
+    } else if (url.pathname === "/callback") {
+      codes.push(url.searchParams.get("code"));
+      answer.setHeader("content-type", "text/html");
+      answer.end("<!doctype html><html lang=en><title>Connected</title><main><h1>Connected</h1></main></html>");
+    } else {
+      answer.statusCode = url.pathname === "/favicon.ico" ? 204 : 404;
+      answer.end();
+    }
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  back = `http://127.0.0.1:${server.address().port}`;
+  return { server, back, codes };
+}
+
+/// Flow 1 in the browser: an invited user chooses a password, connects an
+/// agent, which calls a tool, and looks at what it did.
+async function agentPages() {
+  await go("/users");
+  await run(`document.querySelector("#email").value = "sam@a.example"`);
+  await click("Invite");
+  const link = await run(`document.querySelector("input.copy")?.value`);
+  if (!link) throw new Error("the dashboard made no link");
+  const app = new URL(link).origin;
+  await goTo(link);
+  await check("choose a password", false);
+  await run(`(() => {
+    for (const name of ["new", "again"]) document.querySelector(\`input[name=\${name}]\`).value = "kettle-lamp-orbit";
+    document.querySelector("form").requestSubmit();
+  })()`);
+  await settle();
+
+  const agent = await agentServer();
+  try {
+    const verifier = randomBytes(32).toString("base64url");
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const asked = new URL(`${app}/oauth/authorize`);
+    for (const [name, value] of Object.entries({
+      response_type: "code",
+      client_id: `${agent.back}/client.json`,
+      redirect_uri: `${agent.back}/callback`,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      scope: "orders:read orders:write",
+      state: "checking",
+      resource: `${app}/mcp`,
+    })) {
+      asked.searchParams.set(name, value);
+    }
+    await goTo(asked.href);
+    await check("consent", false);
+    await click("Connect");
+    const code = agent.codes.at(-1);
+    if (!code) throw new Error("the consent screen did not send the browser back");
+    const token = await fetch(`${app}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: `${agent.back}/callback`,
+        code_verifier: verifier,
+        client_id: `${agent.back}/client.json`,
+        resource: `${app}/mcp`,
+      }),
+    }).then((answer) => answer.json());
+    if (!token.access_token) throw new Error(`no token: ${JSON.stringify(token)}`);
+    for (const name of ["prices.list", "orders.list"]) {
+      const called = await fetch(`${app}/mcp`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token.access_token}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }),
+      });
+      if (called.status !== 200) throw new Error(`${name}: ${called.status} ${await called.text()}`);
+    }
+    await pause(1500);
+    await goTo(`${app}/auth/agents`);
+    const shown = await run(`document.body.textContent`);
+    if (!shown.includes("List products and their prices.")) throw new Error(`the page shows no calls: ${shown}`);
+    await check("connected agents", false);
+    await goTo(`${app}/auth/account`);
+    await check("account", false);
+  } finally {
+    agent.server.close();
   }
 }
 
@@ -276,6 +392,7 @@ try {
   await check("audit trail");
   await go("/admins");
   await check("admins");
+  await agentPages();
   await go("/nothing");
   await check("a screen that does not exist");
   await click("Sign out");

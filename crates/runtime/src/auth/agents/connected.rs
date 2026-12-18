@@ -193,9 +193,35 @@ impl Server {
         if agents.is_empty() {
             list = "<p>No agent is connected.</p>\n".into();
         }
+        // Grants stay while the operator has agents off, so say why they do nothing.
+        let off = self.auth().agents_off();
+        let stopped = match () {
+            _ if agents.is_empty() => String::new(),
+            _ if off.app || off.roles.contains(&user.role) => {
+                "<p role=\"status\"><strong>The app's operators have turned off agents for now.</strong> \
+                 Your agents stay connected, but can do nothing until agents are on again.</p>\n"
+                    .to_string()
+            }
+            _ => {
+                let tools: Vec<String> = (app.endpoints.iter())
+                    .filter(|endpoint| endpoint.mcp.is_some() && off.tools.contains(&endpoint.name))
+                    .map(|endpoint| {
+                        let what = endpoint.description.as_deref().unwrap_or(&endpoint.name);
+                        format!("<li>{}</li>", escape(what))
+                    })
+                    .collect();
+                match tools.is_empty() {
+                    true => String::new(),
+                    false => format!(
+                        "<p role=\"status\">The app's operators have turned off these for agents for now:</p>\n<ul>{}</ul>\n",
+                        tools.join("")
+                    ),
+                }
+            }
+        };
         let address = format!("{}{}", self.base(request), super::MCP);
         let body = format!(
-            "{note}<p>To connect an agent, give it this address: <code>{}</code></p>
+            "{note}{stopped}<p>To connect an agent, give it this address: <code>{}</code></p>
 {list}<p><a href=\"{}\">Back to your account</a></p>",
             escape(&address),
             super::super::ACCOUNT,
