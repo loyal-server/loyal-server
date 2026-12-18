@@ -73,6 +73,16 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 67 | **The admin MCP uses tokens that owners make in the dashboard, and cannot query app data** | It is read-only and on a private listener; text in rows could instruct the operator's agent. | 10 |
 | 68 | **The consent screen and Connected agents are the server's own pages** | Apps must not be able to weaken consent. | 10 |
 | 69 | **Tests use agents built on `rmcp`. Claude Code and claude.ai are tried by hand** | Nothing registers servers with them or changes their settings. | 10 |
+| 70 | **The new name is chosen first, and replaces `script-server` everywhere at once** | Nothing public should carry a name that is taken. | 11 |
+| 71 | **License: MIT OR Apache-2.0**, without a CLA | Permissive and well understood; Apache-2.0 adds a patent grant. | 11 |
+| 72 | **Releases are built only by GitHub Actions from a tag**, with checksums, a dependency list, attestations and notes. The CLI checks runtimes against checksums built into it | Nobody's own machine makes what strangers run. | 03, 11 |
+| 73 | **Linux releases are built with glibc 2.28** (`manylinux_2_28`). macOS x64 is not in v1 | As spike E measured; Intel Macs are untested. | 11 |
+| 74 | **Only our own CLI and development runtime are notarized** | Apps run on macOS only for development, where Gatekeeper does not check them. | 11 |
+| 75 | **Security fixes ship within 7 days, 2 if exploited.** `check`, `build` and the dashboard warn from an advisory file; `UPDATE_CHECK=off` stops the server reading it | Every app must be rebuilt to get a fix, so operators must hear of it. | 11 |
+| 76 | **Deployment: a printed systemd unit, and a tested Dockerfile** | The memory limit needs `Delegate=yes`; Docker is the common alternative. | 11 |
+| 77 | **Security: threat model, fuzzing, an outside review before v1, and `SECURITY.md`** | The OAuth server and the worker boundary are where mistakes cost most. | 11 |
+| 78 | **What app code and operators touch follows semantic versioning**; the data folder is only upgraded forward | Developers must be able to upgrade without surprises. | 11 |
+| 79 | **Docs are Markdown in the repository, and tests run the quick start and deployment guide** | Docs that are run stay true. | 11 |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 
