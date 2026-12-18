@@ -24,6 +24,7 @@ fn request(at_ms: i64, name: &str, status: u16) -> Request {
         user: Some("u1".into()),
         way: Some(Way::Token),
         proxy_id: None,
+        grant: None,
     }
 }
 
@@ -338,7 +339,10 @@ fn a_file_of_the_first_version_gets_summaries() {
     // As step 2 of phase 08 left it.
     telemetry
         .connection
-        .execute_batch("DROP TABLE minutes; PRAGMA user_version = 1;")
+        .execute_batch(
+            "DROP TABLE minutes; DROP INDEX requests_of_grant;
+             ALTER TABLE requests DROP COLUMN grant_id; PRAGMA user_version = 1;",
+        )
         .unwrap();
     telemetry
         .connection

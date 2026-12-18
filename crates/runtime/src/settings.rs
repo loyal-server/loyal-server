@@ -134,6 +134,7 @@ impl Values {
             None => "null",
             Some(Via::Browser) => "\"browser\"",
             Some(Via::Token(_)) => "\"token\"",
+            Some(Via::Agent { .. }) => "\"agent\"",
         };
         let features = values.features.iter().map(|(name, gate)| {
             let is_on = if gate.is_on(name, user) {

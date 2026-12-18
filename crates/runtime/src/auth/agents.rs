@@ -92,7 +92,7 @@ impl Consents {
 
 /// The scopes of the endpoints that agents can call, for a user with this role,
 /// or for anyone.
-fn agent_scopes<'a>(app: &'a App, role: Option<&str>) -> Vec<(&'a String, &'a Scope)> {
+pub(crate) fn agent_scopes<'a>(app: &'a App, role: Option<&str>) -> Vec<(&'a String, &'a Scope)> {
     let scopes = app.scopes.iter().filter(|(name, _)| {
         app.endpoints.iter().any(|endpoint| {
             endpoint.mcp.is_some()
@@ -162,14 +162,14 @@ fn send_back(
 impl Server {
     /// Where agents find the OAuth server. Without a public address, only
     /// `localhost` works.
-    fn base(&self, request: &Parts) -> String {
+    pub(crate) fn base(&self, request: &Parts) -> String {
         match &*self.address {
             Address::Public(url) => url.origin().ascii_serialization(),
             Address::Local => format!("http://localhost:{}", self.address.port(&request.headers)),
         }
     }
 
-    fn has_agents(&self) -> bool {
+    pub(crate) fn has_agents(&self) -> bool {
         self.auth().users.is_some() && !agent_scopes(self.app(), None).is_empty()
     }
 
@@ -200,6 +200,50 @@ impl Server {
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         }
         response
+    }
+
+    /// For tests, where nobody proves who they are: an access token of an agent
+    /// with these scopes. Makes the user too.
+    pub fn agent_as(&self, user: &app_data::User, scopes: &[String]) -> crate::Result<String> {
+        let users = match self.auth().users.as_ref() {
+            Some(users) if self.has_agents() => users,
+            _ => return Err("no endpoint is for agents. Use \"mcp: { expose: true }\"".into()),
+        };
+        if let Some(name) = scopes
+            .iter()
+            .find(|name| !self.app().scopes.contains_key(*name))
+        {
+            return Err(format!("the app has no scope \"{name}\""));
+        }
+        let now = now();
+        users.put(user, now)?;
+        let (code, access, id) = (secret(), secret(), new_id());
+        // Each its own agent, so that one test's grant never changes another's.
+        let client = format!("https://agent.test/{id}");
+        let grant = NewGrant {
+            id: &id,
+            client: &client,
+            name: "Test agent",
+            scopes,
+            ends: now + DAY,
+        };
+        let new_code = NewCode {
+            hash: hash(&code),
+            challenge: String::new(),
+            redirect: String::new(),
+            ends: now + CODE_TIME,
+        };
+        if users.connect(&user.id, &grant, &new_code, now)?.is_none() {
+            return Err("the user is disabled".into());
+        }
+        let pair = NewPair {
+            access: hash(&access),
+            refresh: hash(&secret()),
+        };
+        match users.use_code(&hash(&code), grant.client, |_| true, &pair, now)? {
+            Exchanged::Pair(_) => Ok(access),
+            _ => Err("the agent's token could not be made".into()),
+        }
     }
 
     fn resource_metadata(&self, request: &Parts) -> Response<Body> {

@@ -26,7 +26,17 @@ pub struct App {
     pub env: BTreeMap<String, Variable>,
     /// Lists of other sites that pages can use.
     pub browser: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub scopes: BTreeMap<String, Scope>,
 }
+
+#[derive(Deserialize)]
+pub struct Scope {
+    pub access: String,
+}
+
+#[derive(Deserialize)]
+pub struct Exposed {}
 
 #[derive(Deserialize)]
 pub struct Variable {
@@ -41,12 +51,41 @@ pub struct Endpoint {
     pub access: serde_json::Value,
     pub scope: Option<String>,
     pub db: Option<app_data::Rights>,
+    pub name: String,
+    /// Whether agents can call it.
+    pub mcp: Option<Exposed>,
 }
 
 #[derive(Deserialize)]
 pub struct Client {
     pub command: String,
     pub output: String,
+}
+
+impl App {
+    /// What agents can see, as `dev` lists it. Empty if they see nothing.
+    pub fn agent_tools(&self, port: u16) -> String {
+        let tools: Vec<&Endpoint> = (self.endpoints.iter())
+            .filter(|endpoint| endpoint.mcp.is_some())
+            .collect();
+        if tools.is_empty() || self.roles.is_empty() {
+            return String::new();
+        }
+        let width = |text: fn(&Endpoint) -> usize| tools.iter().map(|one| text(one)).max();
+        let names = width(|endpoint| endpoint.name.len()).unwrap_or_default();
+        let scopes = width(|endpoint| endpoint.scope.as_ref().map_or(0, String::len));
+        let scopes = scopes.unwrap_or_default();
+        let mut list = format!("\n\nAgent tools  http://localhost:{port}/mcp");
+        for endpoint in tools {
+            let scope = endpoint.scope.as_deref().unwrap_or_default();
+            let access = self
+                .scopes
+                .get(scope)
+                .map_or("", |scope| scope.access.as_str());
+            list += &format!("\n  {:<names$}  {scope:<scopes$}  {access}", endpoint.name);
+        }
+        list
+    }
 }
 
 impl std::fmt::Display for App {
@@ -178,4 +217,43 @@ pub fn test(app: &Files, tests: &Files, seed: Option<&Files>, env: &Values) -> R
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_lists_what_agents_see() {
+        let endpoint = |name: &str, scope: &str, mcp: bool| {
+            serde_json::json!({
+                "file": "a.js", "name": name, "method": "POST", "path": format!("/{name}"),
+                "access": "user", "scope": scope, "db": null,
+                "mcp": if mcp { serde_json::json!({ "readOnly": false }) } else { serde_json::Value::Null },
+            })
+        };
+        let app = |endpoints: Vec<serde_json::Value>| -> App {
+            serde_json::from_value(serde_json::json!({
+                "name": "shop", "version": "1", "client": null, "roles": ["customer"],
+                "endpoints": endpoints, "warnings": [], "env": {}, "browser": {},
+                "scopes": { "orders:read": { "access": "read" }, "orders:write": { "access": "write" } },
+            }))
+            .unwrap()
+        };
+        let listed = app(vec![
+            endpoint("orders.list", "orders:read", true),
+            endpoint("orders.create", "orders:write", true),
+            endpoint("secret", "orders:read", false),
+        ]);
+        assert_eq!(
+            listed.agent_tools(3000),
+            "\n\nAgent tools  http://localhost:3000/mcp
+  orders.list    orders:read   read
+  orders.create  orders:write  write"
+        );
+        assert_eq!(
+            app(vec![endpoint("secret", "orders:read", false)]).agent_tools(3000),
+            ""
+        );
+    }
 }

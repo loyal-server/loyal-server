@@ -201,8 +201,9 @@ pub async fn run(project: &Path, port: u16, admin: u16, reset: bool) -> Result<(
         match dev.update().await? {
             Ok(()) => {
                 let (_, app) = dev.server.as_ref().expect("is shown");
+                let tools = app.agent_tools(port);
                 let list = format!(
-                    "\n{app}\n  http://localhost:{port}\n\nAdmin  http://localhost:{admin} (no sign-in in development)\n"
+                    "\n{app}\n  http://localhost:{port}{tools}\n\nAdmin  http://localhost:{admin} (no sign-in in development)\n"
                 );
                 if list != listed {
                     println!("{list}");

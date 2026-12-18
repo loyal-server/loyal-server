@@ -647,3 +647,313 @@ fn apps_without_agents_have_no_oauth_server() {
         assert_eq!(server.get(path, "").status, 404, "{path}");
     }
 }
+
+/// An app whose tools do something, as agents see them.
+fn shop() -> Files {
+    let list = "{ type: 'object', additionalProperties: false, required: ['orders'], properties: { orders: { type: 'array', items: { type: 'string' } } } }";
+    let sku = "{ type: 'object', additionalProperties: false, required: ['sku'], properties: { sku: { type: 'string', maxLength: 10 } } }";
+    let code = format!(
+        "export default {{ config: {{ name: 'shop', version: '1', roles: ['customer', 'staff'],
+         signIn: {{ signUp: 'invited', password: true }},
+         scopes: {{
+           'orders:read': {{ access: 'read', description: 'See your orders' }},
+           'orders:write': {{ access: 'write', description: 'Place orders' }},
+           'staff:read': {{ access: 'read', description: 'See everything' }},
+         }} }},
+         endpoints: [
+           ['orders.js', {{ name: 'orders.list', path: '/api/orders', method: 'GET', access: 'user',
+             scope: 'orders:read', mcp: {{ expose: true, readOnly: true }}, description: 'Lists your orders',
+             output: {list}, limits: {{ perMinute: 3 }},
+             handler: ({{ user, via, log }}) => {{ log(`listed for ${{via}}`); return {{ orders: [user.email] }}; }} }}],
+           ['order.js', {{ name: 'orders.place', path: '/api/order', access: 'user', scope: 'orders:write',
+             mcp: {{ expose: true }}, description: 'Places an order', input: {sku}, output: {{ type: 'string' }},
+             errors: {{ sold_out: {{ status: 409, message: 'That is sold out' }} }},
+             handler: ({{ input, error }}) => {{ if (input.sku === 'none') throw error('sold_out'); return `ordered ${{input.sku}}`; }} }}],
+           ['all.js', {{ name: 'orders.all', path: '/api/all', access: ['staff'], scope: 'staff:read',
+             mcp: {{ expose: true, readOnly: true }}, description: 'Lists all orders', output: {{ type: 'string' }},
+             handler: () => 'all' }}],
+           ['secret.js', {{ name: 'secret', path: '/api/secret', access: 'user', scope: 'orders:read',
+             output: {{ type: 'string' }}, handler: () => 'secret' }}],
+         ] }};"
+    );
+    Files::from([(SERVER.to_string(), code.into())])
+}
+
+mod agent {
+    use rmcp::model::{CallToolRequestParams, CallToolResult};
+    use rmcp::service::{RunningService, ServiceError};
+    use rmcp::transport::StreamableHttpClientTransport;
+    use rmcp::transport::auth::{AuthClient, AuthorizationRequest, OAuthState};
+    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+    use rmcp::{RoleClient, ServiceExt};
+    use serde_json::Value;
+
+    use super::{BACK, Server};
+
+    pub struct Agent {
+        pub client: RunningService<RoleClient, ()>,
+        pub auth: AuthClient<reqwest::Client>,
+    }
+
+    /// What a person does on the consent screen, given where the agent sends them.
+    pub fn consent(server: &Server, cookie: &str, url: &str, scopes: &[&str]) -> String {
+        let path = &url[url.find("/oauth/").unwrap()..];
+        let page = server.get(path, cookie);
+        assert_eq!(page.status, 200, "{}", page.body);
+        let key = page.body.split("name=\"key\" value=\"").nth(1).unwrap();
+        let key = key.split('"').next().unwrap();
+        let scopes: String = scopes
+            .iter()
+            .map(|scope| format!("&scope={scope}"))
+            .collect();
+        let body = format!("key={key}&choice=connect&days=90{scopes}");
+        let answer = server.post_form("/oauth/authorize", cookie, &body);
+        assert_eq!(answer.status, 303, "{}", answer.body);
+        answer.header("location").unwrap().to_string()
+    }
+
+    impl Agent {
+        /// From nothing to a connection, as flow 1 describes.
+        pub async fn connect(
+            server: &Server,
+            cookie: &str,
+            client_id: &str,
+            scopes: &[&str],
+        ) -> Self {
+            let resource = format!("{}/mcp", server.base());
+            let started = ().serve(StreamableHttpClientTransport::from_uri(resource.clone()));
+            let Err(error) = started.await else {
+                panic!("no token, no connection");
+            };
+            let challenge = error
+                .auth_challenge()
+                .expect("the refusal says where to sign in");
+            let mut state = OAuthState::new(resource.clone(), None).await.unwrap();
+            // rmcp sends only https addresses of documents as such. The server
+            // fetches this one all the same, since it is on this computer.
+            let request = AuthorizationRequest::new(BACK)
+                .with_preregistered_client(client_id)
+                .with_challenge(challenge);
+            state.start_authorization(request).await.unwrap();
+            let url = state.get_authorization_url().await.unwrap();
+            let back = consent(server, cookie, &url, scopes);
+            state.handle_callback_url(&back).await.unwrap();
+            let auth = AuthClient::new(
+                reqwest::Client::new(),
+                state.into_authorization_manager().unwrap(),
+            );
+            let config = StreamableHttpClientTransportConfig::with_uri(resource);
+            let transport = StreamableHttpClientTransport::with_client(auth.clone(), config);
+            Self {
+                client: ().serve(transport).await.unwrap(),
+                auth,
+            }
+        }
+
+        pub async fn tools(&self) -> Vec<String> {
+            let tools = self.client.list_all_tools().await.unwrap();
+            tools
+                .into_iter()
+                .map(|tool| tool.name.into_owned())
+                .collect()
+        }
+
+        pub async fn call(
+            &self,
+            tool: &str,
+            arguments: Value,
+        ) -> Result<CallToolResult, ServiceError> {
+            let mut params = CallToolRequestParams::new(tool.to_string());
+            if let Value::Object(arguments) = arguments {
+                params = params.with_arguments(arguments);
+            }
+            self.client.call_tool(params).await
+        }
+    }
+
+    pub fn text(result: &CallToolResult) -> String {
+        result.content[0].as_text().unwrap().text.clone()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_call_the_tools_that_users_allow() {
+    let (documents, _) = documents();
+    let client = format!("{documents}/client.json");
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().to_str().unwrap();
+    let files = shop();
+    let server = Server::start(&files, data);
+    let cookie = sign_in(&files, data, &server, "sam@a.example");
+
+    // Without a token: where to sign in, and with what.
+    let answer = server.send("POST /mcp", "content-type: application/json\r\n", "{}");
+    assert_eq!(answer.status, 401);
+    let asked = answer.header("www-authenticate").unwrap();
+    assert!(
+        asked.contains(&format!(
+            "resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
+            server.base()
+        )),
+        "{asked}"
+    );
+    let answer = server.send("POST /mcp", "authorization: Bearer nothing\r\n", "{}");
+    assert!(
+        answer
+            .header("www-authenticate")
+            .unwrap()
+            .contains("invalid_token")
+    );
+    assert_eq!(server.get("/mcp", "").status, 405);
+
+    let agent = agent::Agent::connect(&server, &cookie, &client, &["orders:read"]).await;
+    // Its role may call these, also without the scope. Others are not tools.
+    assert_eq!(agent.tools().await, ["orders.list", "orders.place"]);
+    let tools = agent.client.list_all_tools().await.unwrap();
+    let list = &tools[0];
+    assert_eq!(list.description.as_deref(), Some("Lists your orders"));
+    assert_eq!(
+        list.annotations
+            .as_ref()
+            .and_then(|hints| hints.read_only_hint),
+        Some(true)
+    );
+    assert!(list.output_schema.is_some() && tools[1].output_schema.is_none());
+    assert_eq!(tools[1].input_schema["required"], json!(["sku"]));
+
+    let listed = agent.call("orders.list", json!({})).await.unwrap();
+    assert_ne!(
+        listed.is_error,
+        Some(true),
+        "{listed:?}\n{}",
+        server.log.lock().unwrap()
+    );
+    assert_eq!(
+        listed.structured_content,
+        Some(json!({ "orders": ["sam@a.example"] }))
+    );
+    assert_eq!(agent::text(&listed), r#"{"orders":["sam@a.example"]}"#);
+
+    // A missing scope is an HTTP 403 that names everything the agent should have.
+    let error = agent
+        .call("orders.place", json!({ "sku": "tea" }))
+        .await
+        .unwrap_err();
+    let asked = error.auth_challenge().expect("a challenge");
+    assert!(
+        asked.contains("insufficient_scope")
+            && asked.contains("scope=\"orders:read orders:write\""),
+        "{asked}"
+    );
+
+    // The user allows more, and the same agent goes on.
+    let wanted = "orders:read orders:write";
+    let url = agent
+        .auth
+        .auth_manager
+        .lock()
+        .await
+        .request_scope_upgrade(wanted)
+        .await
+        .unwrap();
+    let back = agent::consent(&server, &cookie, &url, &["orders:read", "orders:write"]);
+    let back = Url::parse(&back).unwrap();
+    let pairs: HashMap<String, String> = back.query_pairs().into_owned().collect();
+    let manager = agent.auth.auth_manager.lock().await;
+    let exchanged = manager.exchange_code_for_token_with_issuer(
+        &pairs["code"],
+        &pairs["state"],
+        pairs.get("iss").map(String::as_str),
+    );
+    exchanged.await.unwrap();
+    drop(manager);
+    let placed = agent
+        .call("orders.place", json!({ "sku": "tea" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        (agent::text(&placed), placed.is_error),
+        ("\"ordered tea\"".to_string(), Some(false))
+    );
+
+    // What the endpoint refuses comes back as a tool error, with its message.
+    let refused = agent
+        .call("orders.place", json!({ "sku": "none" }))
+        .await
+        .unwrap();
+    assert_eq!(refused.is_error, Some(true));
+    assert!(
+        agent::text(&refused).starts_with("That is sold out (request "),
+        "{refused:?}"
+    );
+    let invalid = agent
+        .call("orders.place", json!({ "sku": "far too long for it" }))
+        .await
+        .unwrap();
+    assert!(
+        agent::text(&invalid).contains("does not match what this endpoint accepts"),
+        "{invalid:?}"
+    );
+    assert!(agent.call("secret", json!({})).await.is_err(), "not a tool");
+    // Not for this role: more access could not help, so it is no 403.
+    let refused = agent.call("orders.all", json!({})).await.unwrap();
+    assert!(
+        agent::text(&refused).contains("more access would not help"),
+        "{refused:?}"
+    );
+
+    // Limits count for each grant.
+    for _ in 0..2 {
+        assert_ne!(
+            agent.call("orders.list", json!({})).await.unwrap().is_error,
+            Some(true)
+        );
+    }
+    let limited = agent.call("orders.list", json!({})).await.unwrap();
+    assert!(
+        agent::text(&limited).starts_with("Too many calls"),
+        "{limited:?}"
+    );
+
+    // The logs say that it was an agent, with which grant.
+    let output = runtime()
+        .args(["logs", "--json", "--limit", "100"])
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    let logs = String::from_utf8(output.stdout).unwrap();
+    let line = logs
+        .lines()
+        .find(|line| line.contains("\"name\":\"orders.place\"") && line.contains("sold_out"));
+    let line: Value = serde_json::from_str(line.unwrap_or_else(|| panic!("{logs}"))).unwrap();
+    assert_eq!(
+        (line["way"].as_str(), line["kind"].as_str()),
+        (Some("agent"), Some("endpoint"))
+    );
+    assert!(
+        line["grant"]
+            .as_str()
+            .is_some_and(|grant| !grant.is_empty()),
+        "{line}"
+    );
+    assert!(logs.contains("listed for agent"), "{logs}");
+
+    // A disabled user's agent is asked to sign in again.
+    let output = runtime()
+        .args(["users", "--bundle"])
+        .arg(save(&files).path())
+        .args(["disable", "sam@a.example"])
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let error = agent.call("orders.list", json!({})).await.unwrap_err();
+    assert!(
+        error.auth_challenge().is_some() || format!("{error:?}").contains("Auth"),
+        "{error:?}"
+    );
+}

@@ -81,7 +81,7 @@ fn the_example_is_in_order() {
     );
     assert_eq!(app["endpoints"][4]["scope"], "orders:read");
     let (is_ok, text) = run("test", &project);
-    assert!(is_ok && text.contains("12 passed"), "{text}");
+    assert!(is_ok && text.contains("13 passed"), "{text}");
 }
 
 #[test]
@@ -901,7 +901,15 @@ export default defineEndpoint({ name: 'gate', path: '/gate', access: 'public', o
         "endpoints/how.ts",
         "import { defineEndpoint, schema } from 'script-server';
 export default defineEndpoint({ name: 'how', path: '/how', access: 'public', scope: 'a:read', output: schema.string(),
-  handler: ({ user, via }) => { const how: 'browser' | 'token' | null = via; return `${how} ${user?.id ?? 'visitor'}`; } });",
+  handler: ({ user, via }) => { const how: 'browser' | 'token' | 'agent' | null = via; return `${how} ${user?.id ?? 'visitor'}`; } });",
+    );
+    save(
+        &project,
+        "endpoints/look.ts",
+        "import { defineEndpoint, schema } from 'script-server';
+export default defineEndpoint({ name: 'look', path: '/look', method: 'GET', access: ['staff'], scope: 'a:read', description: 'Looks around',
+  mcp: { expose: true, readOnly: true }, output: schema.object({ via: schema.string(), id: schema.string() }),
+  handler: ({ user, via }) => ({ via, id: user.id }) });",
     );
     let test = "import { expect, test } from 'script-server/test';
 test('opens for some', async ({ app }) => {
@@ -926,6 +934,15 @@ test('uses tokens', async ({ app }) => {
   expect((await app.withToken('staff', ['a:write']).call('how')).error?.code).toBe('missing_scope');
   expect((await app.withToken('staff', ['a:read']).call('staff')).error?.code).toBe('not_allowed');
   await expect(app.withToken('staff', ['a:other']).call('how')).toThrow('the app has no scope \"a:other\"');
+});
+test('uses agents', async ({ app }) => {
+  const agent = app.agentFor('staff', { scopes: ['a:read'], name: 'sam' });
+  const seen: { via: string; id: string } = await agent.call('look');
+  expect(seen).toEqual({ via: 'agent', id: 'dev-sam' });
+  await expect(app.agentFor('customer', { scopes: ['a:read'] }).call('look')).toThrow('more access would not help');
+  await expect(app.agentFor('staff', { scopes: ['a:write'] }).call('look')).toThrow('needs more access: a:write a:read');
+  await expect(agent.call('how')).toThrow('There is no tool how');
+  await expect(app.agentFor('staff', { scopes: ['a:other'] }).call('look')).toThrow('the app has no scope \"a:other\"');
 });
 test('is anyone', async ({ app }) => {
   expect((await app.call('anyone')).output).toBe('nobody');

@@ -45,6 +45,7 @@ pub fn way_name(request: &Request) -> Option<&'static str> {
         Way::Browser => "browser",
         Way::Token => "token",
         Way::Admin => "admin",
+        Way::Agent => "agent",
     })
 }
 
@@ -85,6 +86,7 @@ pub fn recorded_json(id: i64, request: Option<&Request>, lines: &[Line]) -> Valu
             "user": request.user,
             "way": way_name(request),
             "proxyId": request.proxy_id,
+            "grant": request.grant,
         });
         for (name, field) in fields.as_object().expect("is an object") {
             if !field.is_null() {

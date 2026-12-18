@@ -16,6 +16,7 @@ mod http;
 mod load;
 mod log;
 mod mail;
+mod mcp;
 mod pool;
 mod positions;
 mod program;

@@ -49,7 +49,8 @@ use pages::{Form, browser, choose_password_form};
 use password::Passwords;
 pub use providers::Need;
 use providers::Providers;
-use tokens::{bearer, ends};
+pub(crate) use tokens::bearer;
+use tokens::ends;
 use tries::{TooMany, Tries};
 use with::WITH;
 
@@ -217,6 +218,11 @@ pub enum Via {
     Browser,
     /// With these scopes.
     Token(Vec<String>),
+    /// An agent, with the scopes of this grant.
+    Agent {
+        grant: String,
+        scopes: Vec<String>,
+    },
 }
 
 /// Who makes a call. Never only a user, so that nothing forgets to look at the rest.
@@ -275,7 +281,7 @@ fn challenge(mut response: Response<Body>, reason: &str) -> Response<Body> {
 }
 
 /// Whether users with this role may call an endpoint.
-fn admits(audience: &Audience, roles: &[String], role: &str) -> bool {
+pub(crate) fn admits(audience: &Audience, roles: &[String], role: &str) -> bool {
     let is_listed = |list: &[String]| list.iter().any(|one| one == role);
     is_listed(roles)
         && match audience {
@@ -292,7 +298,11 @@ pub fn admit(
     roles: &[String],
     caller: Option<Identity>,
 ) -> std::result::Result<Option<Identity>, Refusal> {
-    if let Some(Via::Token(scopes)) = caller.as_ref().map(|caller| &caller.via) {
+    let scopes = caller.as_ref().and_then(|caller| match &caller.via {
+        Via::Browser => None,
+        Via::Token(scopes) | Via::Agent { scopes, .. } => Some(scopes),
+    });
+    if let Some(scopes) = scopes {
         let scope = scope.ok_or(Refusal::Token)?;
         if !scopes.iter().any(|one| one == scope) {
             return Err(Refusal::Scope(scope.into()));

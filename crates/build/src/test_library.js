@@ -30,6 +30,21 @@ export const test = (name, run) => {
       }
       return { call: callAs({ role, name, scopes }) };
     };
+    const agentFor = (role, options) => {
+      const { scopes, name, ...other } = options ?? {};
+      if (typeof role !== "string" || !Array.isArray(scopes) || Object.keys(other).length > 0) {
+        throw new TypeError('use app.agentFor("role", { scopes: ["orders:read"] }), with a name if you like');
+      }
+      const call = async (tool, input) => {
+        if (typeof tool !== "string") throw new TypeError("use agent.call(name, input)");
+        const user = { role, name, scopes, agent: true };
+        const { problem, output, error } = await request({ call: { name: tool, input, user } });
+        if (problem) throw fail(problem, call);
+        if (error) throw fail(error.message, call);
+        return output;
+      };
+      return { call };
+    };
     const set = async (values) => {
       if (!isObject(values)) throw new TypeError("use app.set({ name: value })");
       const { problem } = await request({ set: values });
@@ -38,7 +53,7 @@ export const test = (name, run) => {
     const fetches = answerFetches(request);
     let failure;
     try {
-      await run({ app: { call: callAs(), as, withToken, set, onFetch: fetches.on }, db });
+      await run({ app: { call: callAs(), as, withToken, agentFor, set, onFetch: fetches.on }, db });
     } catch (error) {
       failure = { error };
     }

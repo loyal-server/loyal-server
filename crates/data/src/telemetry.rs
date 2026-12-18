@@ -20,7 +20,7 @@ pub const LONGEST_NAME: usize = 200;
 
 /// Each brings the tables to the next version. A file of a newer version is not
 /// used: deleting it loses nothing.
-const STEPS: [&str; 2] = [TABLES, MINUTES];
+const STEPS: [&str; 3] = [TABLES, MINUTES, GRANTS];
 const VERSION: i64 = STEPS.len() as i64;
 /// How long summaries per minute are kept, at least.
 pub const SUMMARY_DAYS: i64 = 90;
@@ -79,6 +79,11 @@ const MINUTES: &str = "
         PRIMARY KEY (minute, kind, name)
     ) STRICT, WITHOUT ROWID;";
 
+const GRANTS: &str = "
+    -- way 2 is the admin dashboard, and 3 an agent, which acts with a grant.
+    ALTER TABLE requests ADD COLUMN grant_id TEXT;
+    CREATE INDEX requests_of_grant ON requests (grant_id, id) WHERE grant_id IS NOT NULL;";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Endpoint,
@@ -106,6 +111,8 @@ pub enum Way {
     Token,
     /// From the admin dashboard. Stored as 2.
     Admin,
+    /// Stored as 3.
+    Agent,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +135,8 @@ pub struct Request {
     pub way: Option<Way>,
     /// What a trusted proxy calls it.
     pub proxy_id: Option<String>,
+    /// The grant with which an agent called.
+    pub grant: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -220,8 +229,8 @@ impl Telemetry {
             let mut insert = transaction
                 .prepare_cached(
                     "INSERT OR IGNORE INTO requests (id, kind, name, method, status, error, took,
-                        queued, writing, memory, bytes_in, bytes_out, user, way, proxy_id)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        queued, writing, memory, bytes_in, bytes_out, user, way, proxy_id, grant_id)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 )
                 .map_err(text)?;
             for request in requests {
@@ -242,6 +251,7 @@ impl Telemetry {
                         request.user,
                         request.way.map(|way| way as i64),
                         request.proxy_id,
+                        request.grant,
                     ])
                     .map_err(text)?;
             }
@@ -378,7 +388,7 @@ pub struct Reader {
 }
 
 const REQUEST_COLUMNS: &str = "id, kind, name, method, status, error, took, queued, writing,
-    memory, bytes_in, bytes_out, user, way, proxy_id";
+    memory, bytes_in, bytes_out, user, way, proxy_id, grant_id";
 
 fn request(row: &rusqlite::Row) -> rusqlite::Result<Request> {
     Ok(Request {
@@ -398,9 +408,11 @@ fn request(row: &rusqlite::Row) -> rusqlite::Result<Request> {
         way: row.get::<_, Option<i64>>(13)?.map(|way| match way {
             0 => Way::Browser,
             2 => Way::Admin,
+            3 => Way::Agent,
             _ => Way::Token,
         }),
         proxy_id: row.get(14)?,
+        grant: row.get(15)?,
     })
 }
 

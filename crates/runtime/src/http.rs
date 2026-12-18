@@ -22,7 +22,7 @@ use tokio::sync::Semaphore;
 
 use crate::address::{Address, Foreign};
 use crate::app::{App, Endpoint};
-use crate::auth::agents::is_agent_path;
+use crate::auth::agents::{MCP, is_agent_path};
 use crate::auth::{Auth, Identity, Need, admit};
 use crate::client::Proxies;
 use crate::connection::{self, Limits};
@@ -400,6 +400,7 @@ pub(crate) fn record(
             user: facts.user,
             way: facts.way,
             proxy_id,
+            grant: facts.grant,
         };
         telemetry::request(request, store);
     }
@@ -460,6 +461,9 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
     if path.starts_with("/auth/") {
         let (request, body) = request.into_parts();
         return server.auth_page(&request, body, client).await;
+    }
+    if path == MCP {
+        return server.mcp(request).await;
     }
     if is_agent_path(path) {
         let (request, body) = request.into_parts();
@@ -742,6 +746,54 @@ pub(crate) async fn call_from_admin(
     let most_kb = endpoint.limits.body_kb;
     if body.len() > most_kb * 1024 {
         let message = format!("The request is larger than {most_kb} kB");
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", &message);
+    }
+    let input = match input(endpoint, Way::Name, "", body) {
+        Ok(input) => RawValue::from_string(input).expect("was just written"),
+        Err(response) => return response,
+    };
+    run(endpoints, index, caller, input).await
+}
+
+/// Calls an agent can make in a minute with one grant, whatever the endpoints allow.
+pub(crate) const AGENT_PER_MINUTE: u32 = 120;
+
+impl Endpoints {
+    /// Counts a call of an agent with this grant, or says why it must wait. Limits
+    /// count for each grant, not each network.
+    pub(crate) fn agent_limit(&self, index: usize, grant: &str) -> std::result::Result<(), String> {
+        let endpoint = &self.app.endpoints[index];
+        let wait = |wait: Duration| {
+            let seconds = wait.as_secs_f64().ceil();
+            format!("Too many calls. Try again in {seconds} s")
+        };
+        let all = self.rates.count(("agent", grant), AGENT_PER_MINUTE, MINUTE);
+        let all = all.map_err(wait)?;
+        let most = endpoint.limits.per_minute;
+        if let Err(waiting) = self.rates.count(("agent", grant, index), most, MINUTE) {
+            self.rates.give_back(all);
+            return Err(wait(waiting));
+        }
+        Ok(())
+    }
+}
+
+/// A call of an agent, with the tool's arguments as JSON. Who may call was checked.
+pub(crate) async fn call_from_agent(
+    endpoints: &Endpoints,
+    index: usize,
+    caller: Identity,
+    body: &[u8],
+) -> Response<Body> {
+    let endpoint = &endpoints.app.endpoints[index];
+    let (access, scope) = (&endpoint.access, endpoint.scope.as_deref());
+    let caller = match admit(access, scope, &endpoints.app.roles, Some(caller)) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal.response(),
+    };
+    let most_kb = endpoint.limits.body_kb;
+    if body.len() > most_kb * 1024 {
+        let message = format!("The input is larger than {most_kb} kB");
         return error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", &message);
     }
     let input = match input(endpoint, Way::Name, "", body) {

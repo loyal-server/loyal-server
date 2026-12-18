@@ -90,6 +90,8 @@ pub struct Facts {
     pub error: Option<String>,
     pub user: Option<String>,
     pub way: Option<Way>,
+    /// The grant with which an agent calls.
+    pub grant: Option<String>,
     /// Waiting for a worker.
     pub queued: Duration,
     /// Of the heap when the call ended.

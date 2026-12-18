@@ -145,6 +145,7 @@ fn show_one(id: i64, request: Option<&Request>, lines: &[Line]) {
                 request.bytes_out.map(|bytes| bytes.to_string()),
             );
             add("proxy's ID", request.proxy_id.clone());
+            add("agent's grant", request.grant.clone());
             for (name, value) in facts {
                 println!("    {name}: {value}");
             }

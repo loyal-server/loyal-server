@@ -263,7 +263,7 @@ declare module "script-server" {
     ): Schema<Record<string, GotOf<S>>, Record<string, GivenOf<S>>>;
   };
 
-  export type Via = "browser" | "token";
+  export type Via = "browser" | "token" | "agent";
 
   /** What a handler can use. */
   export interface Context<Input, Code extends string, Who extends Access = Access> {
@@ -602,6 +602,18 @@ declare module "script-server/test" {
     ): Promise<Result<Endpoints[Name]["output"]>>;
   }
 
+  export interface AgentCaller {
+    /**
+     * Calls a tool as an agent does, through the same gates: the user's role, the
+     * agent's scopes and the endpoint's own checks. What the agent would get as an
+     * error is thrown, with the message that the agent sees.
+     */
+    call<Name extends keyof Endpoints>(
+      name: Name,
+      ...input: InputOf<Name>
+    ): Promise<Endpoints[Name]["output"]>;
+  }
+
   export interface TestContext {
     /** Its own `call` is that of a visitor who is not signed in. */
     app: Caller & {
@@ -612,6 +624,8 @@ declare module "script-server/test" {
       as(role: Role, name?: string): Caller;
       /** Calls with an API token of this user, which has these scopes. */
       withToken(role: Role, scopes: `${string}:${string}`[], name?: string): Caller;
+      /** An agent that this user has connected, with these scopes. */
+      agentFor(role: Role, options: { scopes: `${string}:${string}`[]; name?: string }): AgentCaller;
       /**
        * Changes settings and features, such as `{ newCheckout: true }`, until the end
        * of this test. Each test starts with the defaults. A feature can also be on for
