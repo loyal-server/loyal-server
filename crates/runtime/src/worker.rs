@@ -34,6 +34,7 @@ fn prepare(given: &str) -> Result<(Vec<u8>, Vec<UnixStream>)> {
     let file = files.pop().ok_or(not_by_hand)?;
     let bytes = read(file).map_err(|error| format!("cannot read the app: {error}"))?;
     engine::use_system_randomness();
+    engine::ask_the_kernel_first();
     // Tokio opens one pair of sockets the first time it is used. New sockets are
     // refused after this.
     drop(event_loop()?);
