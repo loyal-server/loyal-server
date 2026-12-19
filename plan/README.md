@@ -34,7 +34,7 @@ The original notes are in [pre.plan.md](pre.plan.md). Where they differ from thi
 | 11 | [Release](11-release.md): CI/CD, security review, docs, naming, manual testing | all |
 | 12 | [Finishing v1](12-v1.md): what is left before 1.0, and what the owner needs ready | 11 |
 
-After v1: [nested servers](later/nesting.md), the [Tauri client](later/tauri-client.md) and [per-action agent approvals](later/agent-approvals.md).
+After v1: [admin site changes](later/admin-polish.md), [nested servers](later/nesting.md), the [Tauri client](later/tauri-client.md) and [per-action agent approvals](later/agent-approvals.md).
 
 ## Changes from the original order
 
