@@ -22,7 +22,7 @@ RUN set -e; \
     cp "$program" /server; \
     mkdir /data
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=program /server /app/server
 # Owned by the user that the app runs as, as is a new volume there.
 COPY --from=program --chown=nonroot:nonroot /data /data

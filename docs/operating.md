@@ -1,0 +1,129 @@
+# Operating
+
+What whoever runs an app needs: its settings, its dashboard and commands,
+upgrades and going back, and security updates. `my-app` here is the app's
+program, which `build` made. [Deploying](deploying.md) says how to install it.
+
+## Settings
+
+The server reads these from its environment. The app's own values, which
+`env` in its `app.config.ts` declares, come from there too. `my-app check`
+says what is missing or wrong, and changes nothing.
+
+| | |
+|---|---|
+| `DATA_DIR` | The folder for the app's data. Apps with migrations or users need it |
+| `PUBLIC_URL` | The address people use, such as `https://my-app.example`. Without it, only this computer can use the app. Passkeys, agents, email links and other sign-in providers use it |
+| `TRUSTED_PROXIES` | Proxies on other computers whose `X-Forwarded-For` counts, such as `10.0.0.5` or `172.16.0.0/12`. Those on this computer always do |
+| `SMTP_URL`, `MAIL_FROM` | For email, such as `smtps://user:password@mail.example` and `My app <shop@my-app.example>`. `smtp://` must switch to TLS, except on this computer. Apps where anyone can sign up need them |
+| `ENVIRONMENT_NAME` | Such as `staging`, which the dashboard shows on every screen |
+| `ADMIN_ADDRESS` | Where the dashboard listens: `127.0.0.1:3001` if not set, or `off` |
+| `ADMIN_URL` | The dashboard's `https` address, for offering it to other computers on purpose |
+| `SNAPSHOTS` | `off` stops [snapshots](data.md#snapshots), for those with backups of their own |
+| `UPDATE_CHECK` | `off` stops [looking for security problems](#security-updates) |
+| `LOG_FORMAT` | `json`, or `text` for people. JSON if the log is not a terminal |
+| `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. `info` if not set |
+| `TELEMETRY_DAYS`, `TELEMETRY_MB` | How long and how much of the requests and log lines to keep: 14 days and 1024 MB if not set |
+| `AUDIT_DAYS` | How long to keep the audit trail: 730 days if not set |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and the like | For [other sign-in providers](users.md#signing-up-and-in) |
+
+Apps cannot declare values with these names.
+
+`serve` also takes options: `--host` and `--port`, `--workers`, the number of
+processes for the app's code, one per processor up to 8 if not set,
+`--calls-per-worker`, 16 if not set, and on Linux `--worker-memory`, the most
+memory in MB that one worker may use.
+
+## The dashboard
+
+The dashboard listens on its own port, 3001, on the server's computer only.
+Reach it through SSH, as [Deploying](deploying.md#the-dashboard) says. The
+first time it starts, the server logs a code, which makes whoever enters it
+the first admin, with a passkey. `my-app admin invite` prints a code for
+another admin, or for one who needs another passkey. Admins are owners,
+admins or viewers: viewers only look, and only owners manage admins.
+
+| Screen | |
+|---|---|
+| Overview | Requests, errors and times, the version and age of the runtime, and known security problems |
+| Endpoints | Each endpoint with its calls, errors and times |
+| Data | Tables and their columns, migrations and snapshots |
+| Users | Users, invitations, roles, and disabling or deleting accounts |
+| Agents | The switches that turn agents off, and every user's agents |
+| Settings | The app's settings and features |
+| Logs | Requests and log lines, by endpoint, status and time |
+| Metrics | Calls, errors and times over time |
+| Audit trail | Who changed what: the operator, users, admins |
+| Admins | Admins and their roles, for owners |
+
+## Commands
+
+The app's program has commands for everything the dashboard does, which also
+work while the app runs. Run them as the user that runs the app, with its
+`DATA_DIR`:
+
+```sh
+my-app check                 # the environment and the data folder
+my-app logs --errors --since 1h
+my-app logs --request 1MA7DZN1VVTAM
+my-app stats --since 24h
+my-app audit --user sam@example.com
+my-app users
+my-app settings set banner "Closed on Monday"
+my-app settings set newCheckout 20%
+my-app snapshot create
+my-app admin invite
+my-app verify                # that no file of the app is damaged
+```
+
+The [program's reference](reference/program.md) has all of them. With `--json`,
+`logs`, `stats` and `audit` print one JSON object per line, for other
+programs.
+
+## Upgrades
+
+1. Run the new version's `check` while the old one still runs. It lists the
+   new migrations, and says whether the old version will still work after
+   them.
+2. Stop the old version and start the new one. It makes a snapshot, runs the
+   migrations, and then takes requests.
+
+The app is down between the two. A long migration makes that longer, so try
+the new version on staging first, with as much data as production has.
+
+If a migration fails, nothing has changed, the new version stops, and the old
+one can start again.
+
+## Going back
+
+| Migrations since the old version | Going back |
+|---|---|
+| None, or all marked `-- rollback: safe` | Stop the new version and start the old one. Nothing is lost |
+| Any not marked | The old version refuses to start, and names the snapshot to restore |
+
+```sh
+my-app snapshot restore before-1.5.0
+```
+
+A restore loses everything written since the snapshot, so the command says
+how much and asks first. It keeps the data it replaces as another snapshot.
+It signs everyone out and ends all API tokens and agents.
+
+A new version of loyal-server can change the server's own database too.
+`check` says so, and versions built with an older loyal-server then work only
+after a restore.
+
+## Security updates
+
+A security fix in loyal-server or in V8 reaches an app only when it is built
+again with the new version, and deployed. We publish such fixes within 7 days,
+or 2 if the problem is being used. Each release publishes a list of known
+problems, with the versions that have them and the one that fixes them.
+
+- `loyal-server check` and `build` warn when the version you use has one.
+- The server reads the list when it starts and then daily, logs a warning,
+  and the dashboard's overview shows the problem and what fixes it.
+
+Reading the list is a `GET` of one file from GitHub, and sends nothing about
+the app or its users. `UPDATE_CHECK=off` stops it. See
+[SECURITY.md](../SECURITY.md) for reporting problems.

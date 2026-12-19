@@ -43,7 +43,9 @@ code from strangers is out of scope: one app is one developer's code.
 
 - The app's data, and each user's part of it.
 - Accounts: passwords, sessions, passkeys, API tokens and agents' grants.
-- Secrets in environment values, which only endpoints that declare them see.
+- Secrets in environment values, which only the app's code sees, during its
+  calls. Every endpoint sees all of them, so they are not kept from one
+  endpoint's packages.
 - The machine the app runs on.
 - The admin dashboard, and what admins can do there.
 - The programs themselves, from the release to the operator's machine.
@@ -61,8 +63,9 @@ is malicious, or that an attacker exploits V8 and runs native code in a worker.
   if the other has a mistake. A worker that cannot lock itself down never runs
   app code. On macOS, where apps run only for development, `sandbox_init` with a
   deny-all profile.
-- **Workers have no secrets.** They get only the environment values their
-  endpoint declares, and only during its call.
+- **Workers have no secrets of the server's.** They get only the environment
+  values that the app declares under `env`, and only during a call. Every
+  endpoint of the app gets all of them.
 - **The server checks every message from a worker.** Messages are framed and
   limited in size. Input is checked against the endpoint's schema before the
   worker sees it, and output after; undeclared fields are refused (decisions 35
