@@ -1020,12 +1020,57 @@ impl App {
                 settings,
                 features,
                 endpoints,
-                warnings,
+                warnings: [warnings, deprecated_keys(description, DEPRECATED)].concat(),
             })
         } else {
             Err(problems.0.join("\n"))
         }
     }
+}
+
+/// A key that still works, until a major version removes it.
+pub struct Deprecated {
+    /// In `app.config.ts`, such as `signIn.password`, or in each endpoint's
+    /// definition, after `endpoint.`, such as `endpoint.limits`.
+    pub key: &'static str,
+    /// What to use instead.
+    pub instead: &'static str,
+}
+
+/// Nothing yet. Each entry stays for at least one minor version.
+const DEPRECATED: &[Deprecated] = &[];
+
+/// Where the app's declarations use a deprecated key, as warnings.
+fn deprecated_keys(description: &str, table: &[Deprecated]) -> Vec<String> {
+    let Ok(declared) = serde_json::from_str::<Value>(description) else {
+        return Vec::new();
+    };
+    let has = |at: &Value, key: &str| {
+        let found = key.split('.').try_fold(at, |at, part| at.get(part));
+        found.is_some_and(|value| !value.is_null())
+    };
+    let warning = |file: &str, key: &str, instead: &str| {
+        printable(&format!(
+            "{file}: \"{key}\" is deprecated. It still works, until a major version removes it. {instead}"
+        ))
+    };
+    let mut warnings = Vec::new();
+    for Deprecated { key, instead } in table {
+        match key.strip_prefix("endpoint.") {
+            Some(key) => {
+                let endpoints = declared["endpoints"].as_array().into_iter().flatten();
+                for endpoint in endpoints.filter(|endpoint| has(endpoint, key)) {
+                    let file = endpoint["file"].as_str().unwrap_or("an endpoint");
+                    warnings.push(warning(file, key, instead));
+                }
+            }
+            None if has(&declared["config"], key) => {
+                warnings.push(warning("app.config.ts", key, instead));
+            }
+            None => {}
+        }
+    }
+    warnings
 }
 
 #[cfg(test)]
@@ -1042,6 +1087,36 @@ mod tests {
         let changes = changes.as_object().unwrap().clone();
         endpoint.as_object_mut().unwrap().extend(changes);
         endpoint
+    }
+
+    #[test]
+    fn deprecated_keys_are_warned_of_where_they_are() {
+        let table = [
+            Deprecated {
+                key: "signIn.openSignUp",
+                instead: "Use signIn.signUp.",
+            },
+            Deprecated {
+                key: "endpoint.limits.calls",
+                instead: "Use limits.perMinute.",
+            },
+        ];
+        let description = json!({
+            "config": { "name": "a", "signIn": { "openSignUp": true } },
+            "endpoints": [
+                { "file": "endpoints/a.ts", "limits": { "calls": 5 } },
+                { "file": "endpoints/b.ts", "limits": {} },
+            ],
+        });
+        assert_eq!(
+            deprecated_keys(&description.to_string(), &table),
+            [
+                "app.config.ts: \"signIn.openSignUp\" is deprecated. It still works, until a major version removes it. Use signIn.signUp.",
+                "endpoints/a.ts: \"limits.calls\" is deprecated. It still works, until a major version removes it. Use limits.perMinute.",
+            ]
+        );
+        let none = json!({ "config": { "signIn": { "openSignUp": null } }, "endpoints": [] });
+        assert!(deprecated_keys(&none.to_string(), &table).is_empty());
     }
 
     fn parse(config: Value, endpoints: &[Value]) -> Result<App> {

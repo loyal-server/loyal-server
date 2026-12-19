@@ -26,8 +26,9 @@ notes say how.
 ## How something stable changes
 
 Something stable that goes away is deprecated first, for at least one minor
-version: it still works, the release notes say what replaces it, and `check`
-warns where it is used. Only a new major version removes it.
+version: it still works, the release notes say what replaces it, your editor
+crosses it out, and `loyal-server check` and `build` warn where it is used,
+with the file and line. Only a new major version removes it.
 
 Security fixes are the exception. If something stable cannot stay as it is
 without leaving users open to attack, it changes in a minor or patch

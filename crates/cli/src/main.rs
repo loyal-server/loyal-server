@@ -225,11 +225,28 @@ async fn check_code(project: &Path) -> Result<Checked> {
     let types = typescript::problems(project, has_own_client).await;
     let types = types.map_err(|error| error.to_string())?.join("\n");
     match built {
-        Ok(built) if types.is_empty() => Ok(built),
+        Ok(mut built) if types.is_empty() => {
+            built.app.warnings.extend(deprecated(project).await);
+            Ok(built)
+        }
         Ok(_) => Err(types.into()),
         // TypeScript has its own words for what the bundler found.
         Err(error) if types.is_empty() || error.is::<Problems>() => Err(error),
         Err(error) => Err(format!("{error}\n\n{types}").into()),
+    }
+}
+
+/// Where the app uses what loyal-server has deprecated. Not a reason to stop.
+async fn deprecated(project: &Path) -> Vec<String> {
+    let ours = project.join(project::FOLDER);
+    let uses = typescript::deprecated_uses(project, &ours);
+    match tokio::time::timeout(std::time::Duration::from_secs(60), uses).await {
+        Ok(Ok(uses)) => uses
+            .into_iter()
+            .map(|place| format!("{place} It still works, until a major version removes it. Your editor shows what replaces it"))
+            .collect(),
+        Ok(Err(error)) => vec![format!("uses of deprecated parts of loyal-server are not checked: {error}")],
+        Err(_) => vec!["uses of deprecated parts of loyal-server are not checked: TypeScript took more than a minute".into()],
     }
 }
 
