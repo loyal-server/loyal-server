@@ -1,0 +1,3 @@
+# cargo-fuzz needs a nightly compiler. This one was tried.
+[toolchain]
+channel = "nightly-2026-12-15"

@@ -41,6 +41,72 @@ fn free_port() -> u16 {
     }
 }
 
+/// `dev` on `port`, with what it says in the output.
+fn start(
+    base: &Command,
+    port: u16,
+    project: &TempDir,
+    arguments: &[&str],
+) -> (Child, Arc<Mutex<String>>) {
+    let mut command = Command::new(base.get_program());
+    command.args(base.get_args());
+    for (name, value) in base.get_envs() {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    if let Some(folder) = base.get_current_dir() {
+        command.current_dir(folder);
+    }
+    let mut child = command
+        .args(["dev", "--port", &port.to_string(), "--admin-port", "0"])
+        .args(arguments)
+        .arg(project.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = Arc::new(Mutex::new(String::new()));
+    let pipes: [Box<dyn Read + Send>; 2] = [
+        Box::new(child.stdout.take().unwrap()),
+        Box::new(child.stderr.take().unwrap()),
+    ];
+    for pipe in pipes {
+        let output = output.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                *output.lock().unwrap() += &format!("{line}\n");
+            }
+        });
+    }
+    (child, output)
+}
+
+/// Waits for `dev` to start or stop, and is false if the port was taken. A
+/// program listening there is no proof that `dev` does. After a while it gives
+/// up, and the test's own waiting says what went wrong.
+fn listens(child: &mut Child, output: &Mutex<String>, port: u16) -> bool {
+    let start = Instant::now();
+    let taken = format!("cannot listen on 127.0.0.1:{port}");
+    while start.elapsed() < Duration::from_secs(20) {
+        let said = output.lock().unwrap().clone();
+        if said.contains(&taken) {
+            return false;
+        }
+        if child.try_wait().unwrap().is_some() {
+            // What it said last may still be on its way.
+            std::thread::sleep(Duration::from_millis(200));
+            return !output.lock().unwrap().contains(&taken);
+        }
+        if said.contains("ready in") || said.contains("does not build") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
 impl Dev {
     fn start(files: &[(&str, &str)]) -> Self {
         let project = TempDir::new().unwrap();
@@ -55,35 +121,24 @@ impl Dev {
         Self::start_with(command, project, arguments)
     }
 
-    fn start_with(mut command: Command, project: TempDir, arguments: &[&str]) -> Self {
-        let port = free_port();
-        let mut child = command
-            .args(["dev", "--port", &port.to_string(), "--admin-port", "0"])
-            .args(arguments)
-            .arg(project.path())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let output = Arc::new(Mutex::new(String::new()));
-        let pipes: [Box<dyn Read + Send>; 2] = [
-            Box::new(child.stdout.take().unwrap()),
-            Box::new(child.stderr.take().unwrap()),
-        ];
-        for pipe in pipes {
-            let output = output.clone();
-            std::thread::spawn(move || {
-                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                    *output.lock().unwrap() += &format!("{line}\n");
-                }
-            });
+    /// Another program can take the port between `free_port` and `dev`, so
+    /// that happens again on another port.
+    fn start_with(command: Command, project: TempDir, arguments: &[&str]) -> Self {
+        for _ in 0..5 {
+            let port = free_port();
+            let (mut child, output) = start(&command, port, &project, arguments);
+            if listens(&mut child, &output, port) {
+                return Self {
+                    child,
+                    project,
+                    output,
+                    port,
+                };
+            }
+            let _ = child.kill();
+            let _ = child.wait();
         }
-        Self {
-            child,
-            project,
-            output,
-            port,
-        }
+        panic!("no port to listen on");
     }
 
     fn save(&self, name: &str, text: &str) {

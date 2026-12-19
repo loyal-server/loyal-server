@@ -1,0 +1,1 @@
+{"fetch":{"url":"https://example.com/a","method":"POST","headers":{"x-a":"b"},"body":"go:https://evil.example/"}}

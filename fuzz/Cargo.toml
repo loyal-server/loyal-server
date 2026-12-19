@@ -1,0 +1,76 @@
+# Fuzz targets for what strangers and app code can send the server. Run with
+# cargo-fuzz, from this folder: cargo fuzz run TARGET. See ../SECURITY.md.
+[package]
+name = "loyal-server-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Apart from the project's, since it needs a nightly compiler.
+[workspace]
+
+[dependencies]
+app-bundle = { path = "../crates/bundle" }
+app-data = { path = "../crates/data" }
+app-executable = { path = "../crates/executable" }
+bytes = "1"
+libfuzzer-sys = "0.4.13"
+runtime = { path = "../crates/runtime", package = "loyal-server-runtime" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "bundle"
+path = "fuzz_targets/bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "executable"
+path = "fuzz_targets/executable.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "worker_messages"
+path = "fuzz_targets/worker_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "schemas"
+path = "fuzz_targets/schemas.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sql"
+path = "fuzz_targets/sql.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oauth_forms"
+path = "fuzz_targets/oauth_forms.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_documents"
+path = "fuzz_targets/agent_documents.rs"
+test = false
+doc = false
+bench = false

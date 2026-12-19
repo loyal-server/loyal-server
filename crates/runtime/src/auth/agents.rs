@@ -1,7 +1,7 @@
 //! The OAuth server with which users connect their agents, and the consent
 //! screen. What a user allows is a grant; tokens only point at it.
 
-mod clients;
+pub(crate) mod clients;
 mod connected;
 
 use std::collections::{BTreeSet, HashMap};
@@ -117,7 +117,7 @@ pub fn challenge(verifier: &str) -> String {
     BASE64_URL_SAFE_NO_PAD.encode(hash.as_ref())
 }
 
-fn is_verifier(text: &str) -> bool {
+pub(crate) fn is_verifier(text: &str) -> bool {
     let is_allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte);
     (43..=128).contains(&text.len()) && text.bytes().all(is_allowed)
 }
@@ -143,7 +143,7 @@ fn public_json(value: serde_json::Value) -> Response<Body> {
 
 /// Sends the browser back to the agent. Only for addresses that its document
 /// lists.
-fn send_back(
+pub(crate) fn send_back(
     base: &str,
     redirect: &str,
     state: Option<&str>,

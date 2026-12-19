@@ -12,6 +12,9 @@ mod connection;
 mod database;
 mod env;
 mod fetch;
+/// Entry points for the fuzz targets in fuzz/. Only in their builds.
+#[cfg(fuzzing)]
+pub mod fuzzing;
 mod http;
 mod load;
 mod log;

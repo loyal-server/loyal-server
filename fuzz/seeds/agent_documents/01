@@ -1,0 +1,3 @@
+https://agent.example/client.json
+http://127.0.0.1:5555/callback
+{"client_id":"https://agent.example/client.json","client_name":"Agent","redirect_uris":["http://127.0.0.1/callback"],"token_endpoint_auth_method":"none"}

@@ -766,7 +766,9 @@ mod agent {
             state.start_authorization(request).await.unwrap();
             let url = state.get_authorization_url().await.unwrap();
             let (seen, back) = consent_seen(server, cookie, &url, scopes);
-            state.handle_callback_url(&back).await.unwrap();
+            if let Err(error) = state.handle_callback_url(&back).await {
+                panic!("{error:?} for {back}\n{}", server.log.lock().unwrap());
+            }
             let auth = AuthClient::new(
                 reqwest::Client::new(),
                 state.into_authorization_manager().unwrap(),
@@ -972,15 +974,23 @@ async fn agents_call_the_tools_that_users_allow() {
     );
 
     // The logs say that it was an agent, with which grant.
-    let output = runtime()
-        .args(["logs", "--json", "--limit", "100"])
-        .env("DATA_DIR", data)
-        .output()
-        .unwrap();
-    let logs = String::from_utf8(output.stdout).unwrap();
-    let line = logs
-        .lines()
-        .find(|line| line.contains("\"name\":\"orders.place\"") && line.contains("sold_out"));
+    // The server writes them a moment after it answers.
+    let is_it =
+        |line: &&str| line.contains("\"name\":\"orders.place\"") && line.contains("sold_out");
+    let mut logs = String::new();
+    for _ in 0..250 {
+        let output = runtime()
+            .args(["logs", "--json", "--limit", "100"])
+            .env("DATA_DIR", data)
+            .output()
+            .unwrap();
+        logs = String::from_utf8(output.stdout).unwrap();
+        if logs.lines().any(|line| is_it(&line)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let line = logs.lines().find(is_it);
     let line: Value = serde_json::from_str(line.unwrap_or_else(|| panic!("{logs}"))).unwrap();
     assert_eq!(
         (line["way"].as_str(), line["kind"].as_str()),

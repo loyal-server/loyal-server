@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # Throwaway code with its own workspace. Nothing here may depend on it.
-exclude = ["spikes"]
+exclude = ["spikes", "fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +22,8 @@ sandbox = { path = "crates/sandbox" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+# cargo-fuzz builds with it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [profile.release]
 debug = false

@@ -103,7 +103,7 @@ fn encode(message: &impl Serialize) -> io::Result<Vec<u8>> {
     Ok(frame)
 }
 
-fn length(header: [u8; 4]) -> io::Result<usize> {
+pub(crate) fn length(header: [u8; 4]) -> io::Result<usize> {
     let length = u32::from_be_bytes(header) as usize;
     if length > MAX_FRAME {
         return Err(io::Error::other("message too long"));

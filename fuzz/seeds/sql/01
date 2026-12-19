@@ -1,0 +1,1 @@
+UPDATE open SET x = x + 1

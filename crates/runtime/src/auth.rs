@@ -960,7 +960,7 @@ pub fn next_page(query: Option<&str>) -> String {
 }
 
 /// Only a place in the app, since anyone can make a link to another.
-fn local_page(next: &str) -> String {
+pub(crate) fn local_page(next: &str) -> String {
     let base = Url::parse("http://app.invalid").expect("is an address");
     // As the parser understood it, so that browsers cannot read it in another way.
     let next = base.join(next).ok();

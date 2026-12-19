@@ -1,0 +1,1 @@
+{"db":{"run":[{"text":"SELECT 1","values":[1,"a",null,{"base64":"AA=="}],"want":"all"}]}}

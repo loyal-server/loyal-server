@@ -72,7 +72,7 @@ pub struct Clients {
 }
 
 /// `local` allows documents on this computer, for an app without a public address.
-fn check_address(id: &str, local: bool) -> Result<Url, String> {
+pub fn check_address(id: &str, local: bool) -> Result<Url, String> {
     let url = Url::parse(id).map_err(|_| "the client ID is not a web address")?;
     let is_plain = url.path() != "/"
         && url.fragment().is_none()
@@ -86,6 +86,23 @@ fn check_address(id: &str, local: bool) -> Result<Url, String> {
         true => Ok(url),
         false => Err("the client ID is not a plain https address".into()),
     }
+}
+
+/// The document at `id`, if it is one that the server can use.
+pub fn read(id: &str, text: &str) -> Result<Client, String> {
+    let client: Client =
+        serde_json::from_str(text).map_err(|_| "the agent's document is not valid")?;
+    if client.client_id != id {
+        return Err("the agent's document belongs to another address".into());
+    }
+    if client.client_name.trim().is_empty() || client.client_name.contains(char::is_control) {
+        return Err("the agent's document does not name it".into());
+    }
+    let method = client.token_endpoint_auth_method.as_deref();
+    if method.is_some_and(|method| method != "none") {
+        return Err("agents that use a secret or a key are not supported".into());
+    }
+    Ok(client)
 }
 
 impl Clients {
@@ -104,19 +121,7 @@ impl Clients {
             return Ok(client.clone());
         }
         let url = check_address(id, local)?;
-        let text = self.fetch(&url).await?;
-        let client: Client =
-            serde_json::from_str(&text).map_err(|_| "the agent's document is not valid")?;
-        if client.client_id != id {
-            return Err("the agent's document belongs to another address".into());
-        }
-        if client.client_name.trim().is_empty() || client.client_name.contains(char::is_control) {
-            return Err("the agent's document does not name it".into());
-        }
-        let method = client.token_endpoint_auth_method.as_deref();
-        if method.is_some_and(|method| method != "none") {
-            return Err("agents that use a secret or a key are not supported".into());
-        }
+        let client = read(id, &self.fetch(&url).await?)?;
         let mut kept = self.kept.lock().unwrap();
         kept.retain(|_, (_, found)| found.elapsed() < KEPT);
         if kept.len() < MOST_KEPT {

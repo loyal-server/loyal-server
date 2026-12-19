@@ -174,7 +174,7 @@ impl Endpoints {
 /// What a worker asks for during a call.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Question {
+pub(crate) enum Question {
     Fetch(Box<RawValue>),
     Db(database::Question),
 }

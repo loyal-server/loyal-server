@@ -157,8 +157,14 @@ jobs:
           rm -f "$RUNNER_TEMP/api-key.p8"
           if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/signing.keychain-db"; fi
 
+  # Nothing is released while a fuzz target finds a problem.
+  fuzz:
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      seconds: "3600"
+
   release:
-    needs: cli
+    needs: [cli, fuzz]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
