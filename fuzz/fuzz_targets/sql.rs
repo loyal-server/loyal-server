@@ -85,8 +85,9 @@ fuzz_target!(|bytes: &[u8]| {
         Ok(answer) => answer,
         Err(problem) => problem,
     };
-    // libFuzzer learns the marker from this check, and errors quote the
-    // query back: only a marker the input did not hold was read.
+    // libFuzzer learns the marker from this check, and errors and column
+    // names quote the query back, escaped as JSON, where `\u0012` ends in a
+    // digit: only a marker the input did not hold, either way, was read.
     let hex: String = place
         .marker
         .bytes()
@@ -97,7 +98,10 @@ fuzz_target!(|bytes: &[u8]| {
         text.contains(&place.marker.to_ascii_uppercase()) || text.contains(&hex)
     };
     assert!(
-        !holds(&answer) || texts.iter().any(|text| holds(text)),
+        !holds(&answer)
+            || texts
+                .iter()
+                .any(|text| holds(text) || holds(&serde_json::to_string(text).unwrap())),
         "{texts:?} read the secret"
     );
     let secret = run(place, OWNER, &["SELECT x FROM secret"]).unwrap();
