@@ -5,8 +5,8 @@ what a change needs.
 
 ## Where to go
 
-- **A question, or an idea:** [Discussions](https://github.com/OWNER/REPO/discussions).
-- **A bug:** an [issue](https://github.com/OWNER/REPO/issues/new/choose), with
+- **A question, or an idea:** [Discussions](https://github.com/loyal-server/loyal-server/discussions).
+- **A bug:** an [issue](https://github.com/loyal-server/loyal-server/issues/new/choose), with
   the version and what `check` says. The form asks for both.
 - **A security problem:** never in public. [SECURITY.md](SECURITY.md) says
   where.

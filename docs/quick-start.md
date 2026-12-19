@@ -10,13 +10,13 @@ app below has none.
 ## Install
 
 Download the release for your system from the
-[releases page](https://github.com/OWNER/REPO/releases), check it, and put its
+[releases page](https://github.com/loyal-server/loyal-server/releases), check it, and put its
 folder on your `PATH`. For version 0.1.0 on a Mac:
 
 <!-- not run: there is no published release yet -->
 ```sh
-curl -LO https://github.com/OWNER/REPO/releases/download/v0.1.0/loyal-server-0.1.0-macos-arm64.tar.gz
-curl -LO https://github.com/OWNER/REPO/releases/download/v0.1.0/SHA256SUMS
+curl -LO https://github.com/loyal-server/loyal-server/releases/download/v0.1.0/loyal-server-0.1.0-macos-arm64.tar.gz
+curl -LO https://github.com/loyal-server/loyal-server/releases/download/v0.1.0/SHA256SUMS
 shasum -a 256 --check --ignore-missing SHA256SUMS
 tar -xzf loyal-server-0.1.0-macos-arm64.tar.gz
 export PATH="$PWD/loyal-server-0.1.0-macos-arm64:$PATH"

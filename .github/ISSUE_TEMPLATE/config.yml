@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: A question or an idea
-    url: https://github.com/OWNER/REPO/discussions
+    url: https://github.com/loyal-server/loyal-server/discussions
     about: Ask in Discussions.
   - name: A security problem
-    url: https://github.com/OWNER/REPO/security/advisories/new
+    url: https://github.com/loyal-server/loyal-server/security/advisories/new
     about: Report it privately, as SECURITY.md says. Never in an issue.

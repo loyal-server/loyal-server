@@ -56,7 +56,7 @@ app's own endpoints.
 Each release has `SHA256SUMS` and build attestations:
 
     sha256sum -c SHA256SUMS
-    gh attestation verify FILE --repo OWNER/REPO
+    gh attestation verify FILE --repo loyal-server/loyal-server
 
 ## Fuzzing
 

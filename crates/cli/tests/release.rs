@@ -66,18 +66,37 @@ fn the_repository_is_filled_in_before_a_release() {
         assert!(done.status.success(), "git {arguments:?}: {done:?}");
     };
     git(&["init", "-q"]);
-    let mut files = waiting(&root);
-    assert!(files.contains(&"release/make.sh".to_string()), "{files:?}");
-    files.extend([
-        "release/advisories.json".into(),
-        "plan/11-release.md".into(),
-    ]);
-    for file in &files {
+    // The copy names the placeholder again, wherever the repository is named.
+    let placeholder = ["OWNER", "REPO"].join("/");
+    let name = read("release/make.sh")
+        .lines()
+        .find_map(|line| line.strip_prefix("REPOSITORY="))
+        .unwrap()
+        .to_string();
+    for file in [
+        "release/make.sh",
+        "Cargo.toml",
+        "docs/quick-start.md",
+        "release/advisories.json",
+        "plan/11-release.md",
+    ] {
         let to = copy.path().join(file);
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-        std::fs::copy(root.join(file), to).unwrap();
+        let mut text = read(file);
+        if !file.starts_with("plan/") {
+            text = text.replace(&name, &placeholder);
+        }
+        std::fs::write(&to, text).unwrap();
     }
+    std::fs::set_permissions(
+        copy.path().join("release/make.sh"),
+        std::fs::metadata(root.join("release/make.sh"))
+            .unwrap()
+            .permissions(),
+    )
+    .unwrap();
     git(&["add", "."]);
+    assert!(waiting(copy.path()).contains(&"release/make.sh".to_string()));
     let make = |arguments: &[&str]| {
         std::process::Command::new(copy.path().join("release/make.sh"))
             .args(arguments)

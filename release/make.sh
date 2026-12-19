@@ -40,7 +40,7 @@ CYCLONEDX=0.5.10
 # The newest glibc that Linux programs may need.
 GLIBC=2.28
 # Where the project is on GitHub. `repository` fills it in.
-REPOSITORY=OWNER/REPO
+REPOSITORY=loyal-server/loyal-server
 # What `repository` replaces, in pieces so that it does not replace itself here.
 PLACEHOLDER="OWNER""/""REPO"
 
