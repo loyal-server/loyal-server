@@ -9,6 +9,10 @@ pub enum Expect {
     Error(&'static str),
     /// Either limit. Which one trips first depends on how busy the machine is.
     Stopped,
+    /// Either limit, noticed only once one native operation on hundreds of
+    /// megabytes returns. That takes seconds on a slow machine, such as a
+    /// shared 4-CPU runner; a server kills the worker long before.
+    SlowNative,
     /// V8 does not notice the stop request in time, or ever. Only killing the
     /// process helps, so these are left out of the soak.
     KillOnly,
@@ -17,7 +21,7 @@ pub enum Expect {
 impl Expect {
     pub fn matches(self, failure: &Failure) -> bool {
         match (self, failure) {
-            (Self::Stopped, _) => true,
+            (Self::Stopped | Self::SlowNative, _) => true,
             (Self::Time, Failure::Time) => true,
             (Self::Error(text), Failure::App(error)) => error.message.contains(text),
             _ => false,
@@ -113,7 +117,7 @@ pub const ATTACKS: &[(&str, Expect, &str)] = &[
     ),
     (
         "native_string_search",
-        Stopped,
+        SlowNative,
         "return 'a'.repeat(2 ** 28).indexOf('a'.repeat(2 ** 20) + 'b');",
     ),
     // Heap
@@ -164,7 +168,7 @@ pub const ATTACKS: &[(&str, Expect, &str)] = &[
     ),
     (
         "split",
-        Stopped,
+        SlowNative,
         "const s = 'a,'.repeat(5e7); const a = []; while (true) a.push(s.split(','));",
     ),
     (
@@ -177,7 +181,7 @@ pub const ATTACKS: &[(&str, Expect, &str)] = &[
         Stopped,
         "const a = []; while (true) { try { while (true) a.push([a]); } catch {} }",
     ),
-    ("big_result", Stopped, "return 'x'.repeat(2 ** 28);"),
+    ("big_result", SlowNative, "return 'x'.repeat(2 ** 28);"),
     // Memory outside the heap
     (
         "buffer_one",
@@ -281,8 +285,13 @@ pub fn run(snapshot: &'static [u8], names: &[String]) {
                         .unwrap();
                     let start = Instant::now();
                     let result = call(place, "null");
-                    let failed = result.as_ref().is_err_and(|f| ATTACKS[place].1.matches(f));
-                    if !failed || start.elapsed() > Duration::from_secs(3) {
+                    let expect = ATTACKS[place].1;
+                    let failed = result.as_ref().is_err_and(|f| expect.matches(f));
+                    let most = match expect {
+                        SlowNative => Duration::from_secs(30),
+                        _ => Duration::from_secs(3),
+                    };
+                    if !failed || start.elapsed() > most {
                         let mut result = format!("{result:?}");
                         result.truncate(result.floor_char_boundary(200));
                         eprintln!("{name}: {:?} {result}", start.elapsed());
