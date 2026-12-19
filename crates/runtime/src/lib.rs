@@ -93,8 +93,15 @@ pub fn worker() -> Option<Result<()>> {
     match &arguments[..] {
         [command, given] if command == "load" => Some(worker::load(given)),
         [command, given] if command == "work" => Some(worker::work(given)),
+        [command, given] if command == "probe" => Some(worker::probe(given)),
         _ => None,
     }
+}
+
+/// Whether workers can lock themselves down here, and are then refused what
+/// app code must not do.
+pub async fn test_sandbox() -> Result<()> {
+    load::probe().await
 }
 
 /// Loads an app to see what it declares.

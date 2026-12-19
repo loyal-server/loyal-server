@@ -63,6 +63,38 @@ pub fn load(given: &str) -> Result<()> {
         .map_err(|error| format!("the server is gone: {error}"))
 }
 
+/// Locks down as every worker does, then tries what the sandbox must refuse,
+/// and sends back what it was not refused. For `check`.
+pub fn probe(given: &str) -> Result<()> {
+    let (_, mut sockets) = prepare(given)?;
+    let mut socket = sockets.pop().ok_or("no socket")?;
+    let allowed = not_refused(&std::env::temp_dir());
+    wire::send_now(&mut socket, &allowed).map_err(|error| format!("the server is gone: {error}"))
+}
+
+/// What app code must not do, and this process did. `folder` is written to.
+fn not_refused(folder: &std::path::Path) -> Vec<&'static str> {
+    let mut allowed = Vec::new();
+    let mut tried = |what, worked: bool| {
+        if worked {
+            allowed.push(what);
+        }
+    };
+    tried("read a file", std::fs::read("/etc/hosts").is_ok());
+    tried("list a folder", std::fs::read_dir("/").is_ok());
+    let file = folder.join("loyal-server-probe");
+    tried("write a file", std::fs::write(file, b"").is_ok());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0");
+    tried("listen on the network", listener.is_ok());
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0");
+    tried("send on the network", socket.is_ok());
+    let program = std::process::Command::new("/bin/sh")
+        .args(["-c", "true"])
+        .status();
+    tried("start a program", program.is_ok());
+    allowed
+}
+
 /// Runs endpoints, one call at a time on each socket.
 pub fn work(given: &str) -> Result<()> {
     let (snapshot, sockets) = prepare(given)?;
@@ -230,5 +262,28 @@ fn outcome(result: std::result::Result<String, Failure>) -> Outcome {
         Err(Failure::Declared(code)) => Outcome::Declared(code),
         Err(Failure::Time) => Outcome::Time,
         Err(Failure::Memory) => Outcome::Memory,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without the sandbox each try works, so each one shows when the sandbox
+    /// lets it through. `check` runs them in a worker that is locked down.
+    #[test]
+    fn every_try_works_without_the_sandbox() {
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(
+            not_refused(folder.path()),
+            [
+                "read a file",
+                "list a folder",
+                "write a file",
+                "listen on the network",
+                "send on the network",
+                "start a program",
+            ]
+        );
     }
 }

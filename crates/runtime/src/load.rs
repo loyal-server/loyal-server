@@ -64,6 +64,36 @@ pub async fn last_words(child: &mut Child) -> String {
     printable(&String::from_utf8_lossy(&kept))
 }
 
+/// Starts a worker with the sandbox, which tries what the sandbox must refuse.
+/// Errs with what it was allowed to do, or why it could not lock down.
+pub async fn probe() -> Result<()> {
+    let failed = |error: std::io::Error| format!("cannot start a worker: {error}");
+    let (mut socket, theirs) = pair().map_err(failed)?;
+    let handover = Handover {
+        files: vec![nameless(b"").map_err(failed)?],
+        sockets: vec![theirs],
+        #[cfg(target_os = "linux")]
+        group: None,
+    };
+    let mut child = spawn("probe", handover).map_err(failed)?;
+    let answer = wire::receive::<Vec<String>>(&mut socket);
+    match tokio::time::timeout(Duration::from_secs(10), answer).await {
+        Ok(Ok(allowed)) if allowed.is_empty() => Ok(()),
+        Ok(Ok(allowed)) => Err(format!(
+            "it does not work here: a worker could {}",
+            allowed.join(", ")
+        )),
+        Ok(Err(_)) => {
+            let words = tokio::time::timeout(Duration::from_secs(1), last_words(&mut child)).await;
+            Err(match words.unwrap_or_default() {
+                words if words.is_empty() => "a worker crashed as it locked itself down".into(),
+                words => words,
+            })
+        }
+        Err(_) => Err("a worker did not answer within 10 seconds".into()),
+    }
+}
+
 pub async fn load(bundle: &Bundle) -> Result<Loaded> {
     let code = bundle.get(SERVER).map_err(|error| error.to_string())?;
     let code = code.ok_or("the bundle has no server code")?;

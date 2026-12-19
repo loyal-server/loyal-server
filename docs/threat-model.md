@@ -202,6 +202,9 @@ Fuzzing: `bundle`, `executable`.
 ## How it is checked
 
 - Unit and integration tests for each defense above, on Linux and macOS.
+- On each server, the app's `check` starts a worker with the sandbox, which
+  tries to read and write files, use the network and start a program, and
+  fails unless each is refused.
 - Fuzz targets in [`fuzz/`](../fuzz), each with a property that must hold, not
   only "it does not crash": nothing an endpoint may not read appears in its
   answers, browsers go back only to listed addresses, pages after sign-in stay

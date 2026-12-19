@@ -150,6 +150,10 @@ enum SnapshotCommand {
     },
 }
 
+/// What `check` says when workers lock down and are refused what they try.
+const SANDBOX: &str =
+    "sandbox: the app's code cannot open files, use the network or start programs";
+
 /// Set when the server refuses to start until something changes, such as a
 /// value or the database. Starting again would not help, so the exit code says
 /// so, and the systemd unit does not restart on it.
@@ -497,6 +501,11 @@ The current data will be kept as another snapshot.",
 
 /// Reports everything that would stop the app from starting.
 async fn check(bundle: Bundle) -> Result<()> {
+    // The app is loaded in a worker too, which needs the sandbox.
+    if let Err(problem) = runtime::test_sandbox().await {
+        println!("  FAIL  the sandbox for the app's code: {problem}");
+        return Err("\nthe app would not start".into());
+    }
     let app = runtime::describe(&bundle).await?;
     let environment = Environment::read();
     let data = match &environment {
@@ -523,6 +532,7 @@ async fn check(bundle: Bundle) -> Result<()> {
     };
     let environment = environment.and_then(|_| app.check_environment(&HashMap::new()));
     let results = [
+        Ok(Some(SANDBOX.to_string())),
         environment.map(|()| Some("environment values".to_string())),
         data,
         mail,

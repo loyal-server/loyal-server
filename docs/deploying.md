@@ -18,8 +18,8 @@ cd hello
 Build on your own computer, for the server's system: `linux-x64` or
 `linux-arm64`. Programs for Linux need glibc 2.28 or newer, and a kernel with
 Landlock turned on, from 5.13 on, for the sandbox of the app's code. Without
-it, the server says so when it starts, and the app's workers do not start. It
-was tried on Ubuntu 24.04.
+it, the program's `check` says so, as does the server when it starts, and the
+app's workers do not start. It was tried on Ubuntu 24.04.
 
 <!-- in tests: this system for linux-x64 -->
 
@@ -59,11 +59,14 @@ DATA_DIR="$HOME/hello-data" ./hello-0.1.0-linux-x64 check
 <!-- output -->
 ```text
 hello 0.1.0
+  ok    sandbox: the app's code cannot open files, use the network or start programs
   ok    environment values
 ```
 
-It checks the environment values and the data folder, and with them the
-email and sign-in providers that the app needs. It changes nothing, and works
+It starts a worker with the sandbox, which tries to open a file, use the
+network and start a program, and is refused. It checks the environment values
+and the data folder, and with them the email and sign-in providers that the
+app needs. It changes nothing, and works
 while another version of the app runs.
 
 ## With systemd
@@ -258,8 +261,8 @@ docker logs hello
 `--worker-memory` does not work in a container. Limit the container's memory
 with `--memory` instead. The sandbox of the app's code works with Docker's
 usual security settings, as tried with Docker 29. Older versions may refuse
-system calls that it needs, and then the app's workers do not start, and say
-why.
+system calls that it needs, and then the app's workers do not start. In the
+container, `/app/server check` says so.
 
 To remove it, with its data:
 

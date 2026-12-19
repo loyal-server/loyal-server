@@ -1745,6 +1745,10 @@ fn migrations_run_before_the_app_does() {
     assert!(!is_ok && text.contains(expected), "{text}");
     let (_, text) = run("check", &two, Some(&data), "0");
     assert!(
+        text.contains("\n  ok    sandbox: the app's code cannot open files, use the network or start programs\n"),
+        "{text}"
+    );
+    assert!(
         text.contains("New migrations: 1"),
         "the safe one is undone too: {text}"
     );
@@ -2247,6 +2251,9 @@ fn a_server_killed_during_writes_loses_nothing_it_has_answered() {
             }
             std::thread::sleep(Duration::from_millis(700 + round * 130));
             server.child.kill().unwrap();
+            // Clients can see its socket close before it lets go of the data
+            // folder. systemd waits too.
+            server.child.wait().unwrap();
         });
         let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
         let body = server.call("all", "{}").body;
