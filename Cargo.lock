@@ -186,6 +186,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-updates"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "append-only-vec"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2510,6 +2518,7 @@ dependencies = [
  "app-bundle",
  "app-data",
  "app-executable",
+ "app-updates",
  "base64 0.22.1",
  "bytes",
  "clap",
@@ -2547,6 +2556,7 @@ dependencies = [
  "app-bundle",
  "app-data",
  "app-executable",
+ "app-updates",
  "argon2",
  "aws-lc-rs",
  "axum",

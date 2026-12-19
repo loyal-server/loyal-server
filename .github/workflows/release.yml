@@ -20,6 +20,8 @@ permissions:
 
 env:
   TAG: ${{ github.ref_name }}
+  # Programs of this release read the newest release's advisory file from here.
+  LOYAL_SERVER_ADVISORIES: ${{ github.server_url }}/${{ github.repository }}/releases/latest/download/advisories.json
 
 jobs:
   runtimes:
@@ -41,13 +43,14 @@ jobs:
         with:
           persist-credentials: false
       - run: release/make.sh check "$TAG"
+      - run: echo "LOYAL_SERVER_RELEASED=$(git log -1 --format=%cs)" >>"$GITHUB_ENV"
       - name: Build the runtimes
         env:
           TARGET: ${{ matrix.target }}
           IMAGE: ${{ matrix.image }}
         run: |
           if [ -n "$IMAGE" ]; then
-            docker run --rm -v "$PWD:/src" -w /src "$IMAGE" release/make.sh runtimes "$TARGET" out
+            docker run --rm -e LOYAL_SERVER_ADVISORIES -e LOYAL_SERVER_RELEASED -v "$PWD:/src" -w /src "$IMAGE" release/make.sh runtimes "$TARGET" out
           else
             release/make.sh runtimes "$TARGET" out
           fi
@@ -66,6 +69,7 @@ jobs:
           persist-credentials: false
       - run: release/make.sh notices out
       - run: release/make.sh sbom out
+      - run: release/make.sh advisories out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notices
@@ -95,6 +99,7 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      - run: echo "LOYAL_SERVER_RELEASED=$(git log -1 --format=%cs)" >>"$GITHUB_ENV"
       # With the owner's Developer ID, once its secrets are set; otherwise the
       # programs are signed ad hoc, and the notes say so.
       - name: Get the signing identity
@@ -137,7 +142,7 @@ jobs:
           URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ github.ref_name }}
         run: |
           if [ -n "$IMAGE" ]; then
-            docker run --rm -v "$PWD:/src" -w /src "$IMAGE" release/make.sh cli "$TARGET" out "$URL"
+            docker run --rm -e LOYAL_SERVER_ADVISORIES -e LOYAL_SERVER_RELEASED -v "$PWD:/src" -w /src "$IMAGE" release/make.sh cli "$TARGET" out "$URL"
           else
             release/make.sh cli "$TARGET" out "$URL"
           fi

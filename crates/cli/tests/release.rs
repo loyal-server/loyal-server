@@ -25,3 +25,11 @@ fn the_v8_notices_are_of_the_v8_in_use() {
         "release/v8-notices.txt is for another v8 crate than {version}: redo it"
     );
 }
+
+/// Programs of every version read the newest release's copy of this file.
+#[test]
+fn the_advisory_file_is_valid() {
+    let text = read("release/advisories.json");
+    let advisories = app_updates::Advisories::parse(&text).unwrap();
+    assert_eq!(advisories.news(env!("CARGO_PKG_VERSION")).newer, None);
+}

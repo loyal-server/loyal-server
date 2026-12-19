@@ -32,6 +32,7 @@ mod site;
 mod snapshots;
 mod telemetry;
 mod text;
+mod updates;
 mod wire;
 mod worker;
 
@@ -71,6 +72,7 @@ pub use snapshots::snapshot_daily;
 pub use telemetry::{
     Keep as KeepTelemetry, TELEMETRY_DAYS, TELEMETRY_MB, start as start_telemetry,
 };
+pub use updates::{Updates, warning as update_warning};
 pub use wire::Requests;
 
 /// Names the folder for the app's data.

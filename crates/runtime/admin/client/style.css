@@ -204,6 +204,13 @@ tr:has(+ tr.lines) td { border-bottom: none; }
 
 .bad { color: var(--danger); }
 tr.bad a { color: var(--danger); }
+section.bad {
+  border: 1px solid var(--danger);
+  border-radius: 0.5rem;
+  padding: 0 1rem;
+  margin-bottom: 1rem;
+}
+section.bad a { color: var(--danger); }
 
 pre.line {
   margin: 0;

@@ -40,10 +40,25 @@ export interface Admin {
   role: Role;
 }
 
+export interface Advisory {
+  id: string;
+  summary: string;
+  url?: string;
+}
+
+export interface News {
+  problems: Advisory[];
+  newer: string | null;
+}
+
 export interface State {
   app: string;
   version: string;
   runtime: string;
+  /// The day that the runtime's release was made, such as 2026-12-18.
+  released: string | null;
+  /// What the advisory file of the newest release says of this runtime.
+  news: News | null;
   environment: string | null;
   production: boolean;
   admin: Admin | null;

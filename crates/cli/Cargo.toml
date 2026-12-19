@@ -14,6 +14,7 @@ app-build.workspace = true
 app-bundle.workspace = true
 app-data.workspace = true
 app-executable.workspace = true
+app-updates.workspace = true
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 flate2 = "1"

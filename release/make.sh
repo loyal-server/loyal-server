@@ -9,6 +9,8 @@
 #   release/make.sh cli TARGET OUT URL      the CLI, which downloads runtimes from URL,
 #                                           packed with the runtimes of TARGET
 #   release/make.sh notes TAG               release notes, from the commits since the tag before
+#   release/make.sh advisories OUT          the advisory file, which programs of all
+#                                           versions read from the newest release
 #   release/make.sh sums OUT                SHA256SUMS of every file in OUT
 #   release/make.sh sign FILE...            sign macOS programs, with the hardened runtime
 #   release/make.sh notarize FILE...        have Apple notarize signed macOS programs
@@ -16,6 +18,10 @@
 # TARGET is linux-x64, linux-arm64 or macos-arm64. On Linux, run `runtimes` and
 # `cli` in a manylinux_2_28 container, so that the programs need no more than
 # glibc 2.28. Paths are from the top of the repository.
+#
+# Programs built with LOYAL_SERVER_ADVISORIES, the address of the newest
+# release's advisory file, warn of known problems in their own version, and show
+# LOYAL_SERVER_RELEASED, the day of the release.
 #
 # On macOS, `cli` signs the CLI and the development runtime with the identity in
 # MACOS_IDENTITY, a Developer ID Application certificate in the keychain, and has
@@ -130,6 +136,8 @@ notarize() {
 case "${1:-}" in
     check)
         [ "${2:-}" = "v$version" ] || fail "the tag ${2:-} is not v$version, the version in Cargo.toml"
+        grep -q "^  \"latest\": \"$version\",\$" release/advisories.json ||
+            fail "release/advisories.json must name $version as latest"
         ;;
     runtimes)
         target=${2:?TARGET}
@@ -233,6 +241,11 @@ case "${1:-}" in
         [ $# -gt 0 ] || fail "name the programs to notarize"
         notarize "$@"
         ;;
+    advisories)
+        out=${2:?OUT}
+        mkdir -p "$out"
+        cp release/advisories.json "$out/"
+        ;;
     sums)
         out=${2:?OUT}
         sums=$(mktemp)
@@ -242,7 +255,7 @@ case "${1:-}" in
         chmod 644 "$out/SHA256SUMS"
         ;;
     *)
-        sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
         exit 2
         ;;
 esac

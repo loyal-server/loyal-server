@@ -15,6 +15,7 @@ app-build = { path = "crates/build" }
 app-bundle = { path = "crates/bundle" }
 app-data = { path = "crates/data" }
 app-executable = { path = "crates/executable" }
+app-updates = { path = "crates/updates" }
 engine = { path = "crates/engine" }
 runtime = { path = "crates/runtime", package = "loyal-server-runtime" }
 sandbox = { path = "crates/sandbox" }

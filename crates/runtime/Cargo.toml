@@ -22,6 +22,7 @@ tower-service = "0.3"
 app-bundle.workspace = true
 app-data.workspace = true
 app-executable.workspace = true
+app-updates.workspace = true
 argon2 = "0.6"
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }

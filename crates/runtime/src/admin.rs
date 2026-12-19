@@ -246,6 +246,8 @@ pub struct Dashboard {
     running: Mutex<Option<Arc<Running>>>,
     /// In milliseconds since 1970.
     started: i64,
+    /// Only in release builds of the server.
+    updates: Option<Arc<crate::updates::Updates>>,
 }
 
 impl Dashboard {
@@ -257,7 +259,14 @@ impl Dashboard {
             data: None,
             running: Mutex::default(),
             started: crate::report::now(),
+            updates: None,
         }
+    }
+
+    /// What the advisory file of the newest release says, shown to admins.
+    pub fn with_updates(mut self, updates: Arc<crate::updates::Updates>) -> Self {
+        self.updates = Some(updates);
+        self
     }
 
     /// What the server records goes there.
@@ -424,10 +433,17 @@ impl Dashboard {
                 }
                 let admin = self.gate.admin(&asked)?;
                 let about = self.about();
+                // Only for admins, who can act on it.
+                let news = match (&admin, &self.updates) {
+                    (Some(_), Some(updates)) => updates.news(),
+                    _ => None,
+                };
                 let state = json!({
                     "app": about.app,
                     "version": about.version,
                     "runtime": env!("CARGO_PKG_VERSION"),
+                    "released": app_updates::RELEASED,
+                    "news": news,
                     "environment": about.environment,
                     "production": about.is_production(),
                     "admin": admin,

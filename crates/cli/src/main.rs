@@ -4,6 +4,7 @@ mod env;
 mod project;
 mod runtime;
 mod typescript;
+mod updates;
 mod watch;
 
 use std::fs::Permissions;
@@ -156,9 +157,13 @@ async fn run(command: Command) -> Result<ExitCode> {
                     app.warnings.join("\n  ")
                 ),
             }
+            updates::warn();
         }
         Command::Test { project } => return test(&project).await,
-        Command::Build { project, target } => build(&project, target).await?,
+        Command::Build { project, target } => {
+            build(&project, target).await?;
+            updates::warn();
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

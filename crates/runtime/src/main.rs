@@ -21,8 +21,10 @@ use runtime::{
     ADMIN_ADDRESS, ADMIN_URL, Address, AdminAbout, AdminPlace, App, DATA_DIR, Dashboard, Declared,
     ENVIRONMENT_NAME, Endpoints, KeepTelemetry, LOG_FORMAT, LOG_LEVEL, LogStyle, MAIL_FROM, Mail,
     Need, Options, Outside, PUBLIC_URL, Passkeys, Proxies, Result, RunningApp, SMTP_URL, SNAPSHOTS,
-    Server, Smtp, TELEMETRY_DAYS, TELEMETRY_MB, TRUSTED_PROXIES,
+    Server, Smtp, TELEMETRY_DAYS, TELEMETRY_MB, TRUSTED_PROXIES, Updates,
 };
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Lets the CLI read our version and system from the file.
 #[used]
@@ -263,6 +265,8 @@ struct Environment {
     admin: AdminPlace,
     /// Such as "staging".
     name: Option<String>,
+    /// Whether the server reads the advisory file of the newest release.
+    updates: bool,
 }
 
 impl Environment {
@@ -293,6 +297,7 @@ impl Environment {
                 value(ADMIN_URL)?.as_deref(),
             )?,
             name: value(ENVIRONMENT_NAME)?.filter(|name| !name.is_empty()),
+            updates: app_updates::is_on(value(app_updates::UPDATE_CHECK)?.as_deref())?,
             keep: KeepTelemetry::parse(
                 value(TELEMETRY_DAYS)?.as_deref(),
                 value(TELEMETRY_MB)?.as_deref(),
@@ -431,6 +436,10 @@ async fn check(bundle: Bundle) -> Result<()> {
         Ok(environment) => check_providers(&app, &environment.public),
         Err(_) => Ok(None),
     };
+    let updates = match &environment {
+        Ok(environment) => check_updates(environment.updates).await,
+        Err(_) => None,
+    };
     let environment = environment.and_then(|_| app.check_environment(&HashMap::new()));
     let results = [
         environment.map(|()| Some("environment values".to_string())),
@@ -450,10 +459,34 @@ async fn check(bundle: Bundle) -> Result<()> {
             }
         }
     }
+    // Not a reason to stop the app, which would not fix it.
+    if let Some(text) = updates {
+        println!("  {}", text.replace('\n', "\n        "));
+    }
     match is_ready {
         true => Ok(()),
         false => Err("\nthe app would not start".into()),
     }
+}
+
+/// Nothing if this build is not from a release, or the operator turned it off.
+async fn check_updates(is_on: bool) -> Option<String> {
+    let updates = Updates::of_release(is_on, Outside::network())?;
+    let read = tokio::time::timeout(std::time::Duration::from_secs(10), updates.read()).await;
+    let read = read.unwrap_or_else(|_| Err("no answer in 10 seconds".into()));
+    Some(match read {
+        Ok(news) => match runtime::update_warning(&news) {
+            Some(text) => format!("WARN  {text}"),
+            None => match news.newer {
+                Some(newer) => format!("note  runtime {VERSION}. Version {newer} is out"),
+                None => format!("ok    runtime {VERSION}, the newest"),
+            },
+        },
+        Err(problem) => format!(
+            "note  security advisories cannot be read: {problem}. Set {} to off to not try",
+            app_updates::UPDATE_CHECK
+        ),
+    })
 }
 
 async fn check_mail(environment: &Environment, app: &App) -> Result<Option<String>> {
@@ -549,8 +582,13 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         audit_days,
         admin,
         name,
+        updates,
         ..
     } = environment;
+    let updates = Updates::of_release(updates, Outside::network());
+    if let Some(updates) = &updates {
+        updates.clone().watch();
+    }
     let data = data.map(Arc::new);
     // Before anything in the database changes, since this fails often.
     let socket = runtime::reserve(address)?;
@@ -620,8 +658,11 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
     if let (Some(socket), Some(data)) = (admin_socket, &data) {
         let passkeys = Passkeys::new(data.admins()?.into(), data.audit()?.into());
         let first = passkeys.first_code()?;
-        let dashboard =
+        let mut dashboard =
             Dashboard::new(about, admin.url.clone(), Box::new(passkeys)).with_data(data.clone());
+        if let Some(updates) = updates {
+            dashboard = dashboard.with_updates(updates);
+        }
         dashboard.set_running(RunningApp {
             declared,
             roles,
