@@ -1,4 +1,5 @@
 mod dev;
+mod download;
 mod env;
 mod project;
 mod runtime;

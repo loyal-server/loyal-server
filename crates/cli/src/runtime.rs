@@ -131,17 +131,33 @@ pub fn path(name: &str, target: Option<Target>) -> Result<PathBuf> {
             own.parent().ok_or("this program has no folder")?.to_owned()
         }
     };
-    let mut name = name.to_string();
+    let mut file = name.to_string();
     if let Some(target) = target.filter(|target| Some(*target) != Target::own()) {
-        name += &format!("-{target}");
+        file += &format!("-{target}");
     }
-    let path = folder.join(name);
+    let path = folder.join(file);
     if path.is_file() {
         return Ok(path);
     }
-    // Downloading them comes with the first release (phase 11).
+    // Other systems' runtimes come from this program's release, when first needed.
+    if let Some(target) = target
+        && let Some(found) =
+            crate::download::runtime(name, target).map_err(|error| error.to_string())?
+    {
+        return Ok(found);
+    }
     let system = target.map_or("this system".into(), |target| target.to_string());
-    Err(format!("the runtime for {system} is missing: {}", path.display()).into())
+    let more = match crate::download::is_release() {
+        true => "",
+        false => {
+            ". This build is not from a release, so it cannot download runtimes. Build them, or set LOYAL_SERVER_RUNTIMES to a folder with them"
+        }
+    };
+    Err(format!(
+        "the runtime for {system} is missing: {}{more}",
+        path.display()
+    )
+    .into())
 }
 
 /// A program that consists of the app and the runtime for `target`.

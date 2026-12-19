@@ -1,7 +1,6 @@
 //! Type checking, with TypeScript's own compiler. It is a native program, which
 //! is downloaded when first needed.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -33,21 +32,7 @@ const PACKAGES: &[(&str, &str, &str, &str)] = &[
         "Qh4eU4/y3yDjnfjjyPYihMj5/ODIlmt+Bzu17OI+fiSRDW57QmU5SiN63exPRNJPKUzcc1INa1NXdrJ+MqHjUQ==",
     ),
 ];
-/// The packages have 10 MB.
-const LARGEST: u64 = 100 * 1024 * 1024;
-
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-
-/// Where downloads are kept for all projects.
-fn cache() -> Result<PathBuf> {
-    let home = || std::env::home_dir().ok_or("there is no home folder");
-    let folder = match std::env::var_os("XDG_CACHE_HOME") {
-        Some(folder) if Path::new(&folder).is_absolute() => folder.into(),
-        _ if cfg!(target_os = "macos") => home()?.join("Library/Caches"),
-        _ => home()?.join(".cache"),
-    };
-    Ok(folder.join("loyal-server"))
-}
 
 /// The compiler, downloaded if it is not there yet.
 fn compiler() -> Result<PathBuf> {
@@ -56,7 +41,7 @@ fn compiler() -> Result<PathBuf> {
         .iter()
         .find(|(os, arch, ..)| (*os, *arch) == (OS, ARCH));
     let (_, _, name, expected) = package.ok_or("type checking does not work on this system")?;
-    let cache = cache()?;
+    let cache = crate::download::cache()?;
     let folder = cache.join(format!("typescript-{VERSION}-{name}"));
     let compiler = folder.join("package/lib/tsc");
     if compiler.is_file() {
@@ -66,7 +51,7 @@ fn compiler() -> Result<PathBuf> {
         "https://registry.npmjs.org/@typescript/typescript-{name}/-/typescript-{name}-{VERSION}.tgz"
     );
     eprintln!("Downloading TypeScript {VERSION}, once");
-    let archive = download(&url).map_err(|error| {
+    let archive = crate::download::get(&url).map_err(|error| {
         format!("cannot download TypeScript, which checks types: {error}\n  {url}")
     })?;
     check(&archive, expected).map_err(|error| format!("{error}\n  {url}"))?;
@@ -84,14 +69,6 @@ fn compiler() -> Result<PathBuf> {
         return Err(format!("{}: {error}", folder.display()).into());
     }
     Ok(compiler)
-}
-
-fn download(url: &str) -> Result<Vec<u8>> {
-    let response = ureq::get(url).call()?;
-    let mut bytes = Vec::new();
-    let mut body = response.into_body().into_reader().take(LARGEST);
-    body.read_to_end(&mut bytes)?;
-    Ok(bytes)
 }
 
 fn check(archive: &[u8], expected: &str) -> Result<()> {
