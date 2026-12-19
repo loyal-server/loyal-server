@@ -102,11 +102,27 @@ fn invalid(message: &str) -> Response<Body> {
     error(StatusCode::BAD_REQUEST, "invalid_passkey", message)
 }
 
+/// What the operator is told when `passkeys_work` is false.
+pub const PASSKEYS_OFF: &str =
+    "Passkeys are off: browsers have them only where PUBLIC_URL begins with https://";
+
+/// Browsers have passkeys only with HTTPS, and on this computer.
+pub fn passkeys_work(address: &Address) -> bool {
+    match address {
+        Address::Public(url) => url.scheme() == "https",
+        Address::Local => true,
+    }
+}
+
 impl Server {
-    /// The page's origin and the host that passkeys belong to. `None` without
-    /// HTTPS, where browsers have no passkeys, except on this computer.
+    /// Whether the app has passkeys, and browsers can use them at its address.
+    pub(super) fn has_passkeys(&self) -> bool {
+        self.auth().passkeys && passkeys_work(&self.address)
+    }
+
+    /// The page's origin and the host that passkeys belong to.
     fn passkey_site(&self, request: &Parts) -> Option<(String, String)> {
-        if !self.auth().passkeys {
+        if !self.has_passkeys() {
             return None;
         }
         match &*self.address {
@@ -124,7 +140,7 @@ impl Server {
 
     /// For the sign-in page. Only browsers with passkeys show it.
     pub(super) fn passkey_button(&self, next: &str) -> String {
-        if !self.auth().passkeys {
+        if !self.has_passkeys() {
             return String::new();
         }
         format!(
@@ -152,7 +168,7 @@ impl Server {
     }
 
     fn passkey_script(&self, request: &Parts) -> Answer {
-        if !self.auth().passkeys {
+        if !self.has_passkeys() {
             return Err(not_found());
         }
         if !matches!(request.method, Method::GET | Method::HEAD) {
@@ -430,7 +446,7 @@ impl Server {
         is_recent: bool,
     ) -> crate::Result<String> {
         let passkeys = users.passkeys(&user.id)?;
-        if !self.auth().passkeys && passkeys.is_empty() {
+        if !self.has_passkeys() && passkeys.is_empty() {
             return Ok(String::new());
         }
         let rows = passkeys.iter().map(|one| {
@@ -446,7 +462,7 @@ impl Server {
             )
         });
         let rows: String = rows.collect();
-        let add = match (self.auth().passkeys, is_recent) {
+        let add = match (self.has_passkeys(), is_recent) {
             (false, _) => String::new(),
             (true, true) => format!(
                 "<p><button type=\"button\" data-passkey=\"add\" hidden>Add a passkey</button></p>

@@ -3877,6 +3877,39 @@ impl Authenticator {
 }
 
 #[test]
+fn passkeys_are_not_offered_without_https() {
+    let files = module(
+        "export default { config: { name: 'test', version: '1', roles: ['customer'], signIn: { signUp: 'invited', password: true, passkeys: true } }, endpoints: [] };",
+    );
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().to_str().unwrap();
+    let values = [("DATA_DIR", data), ("PUBLIC_URL", "http://a.example")];
+    let server = Server::start_with(&files, &[], &values);
+    let host = "host: a.example\r\n";
+    let page = raw(&server, "GET /auth/sign-in", host, "");
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(!page.body.contains("data-passkey"), "{}", page.body);
+    assert_eq!(raw(&server, "GET /auth/passkey.js", host, "").status, 404);
+
+    let bundle = save(&files);
+    let output = runtime()
+        .arg("check")
+        .arg(bundle.path())
+        .envs(values)
+        .env("UPDATE_CHECK", "off")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains(
+            "note  Passkeys are off: browsers have them only where PUBLIC_URL begins with https://"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
 fn people_sign_in_with_passkeys() {
     let files = module(
         "export default { config: { name: 'test', version: '1', roles: ['customer'], signIn: { signUp: 'invited', password: true, passkeys: true } }, endpoints: [] };",

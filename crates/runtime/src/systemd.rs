@@ -59,6 +59,17 @@ fn argument(text: &str) -> String {
     }
 }
 
+/// For the shell, in the comments that say what to run.
+fn shell_word(text: &str) -> String {
+    let plain =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | ':' | '=' | ',');
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
 /// Services cannot run programs from there, with this unit's hardening.
 pub fn is_hidden(program: &Path) -> bool {
     ["/home/", "/root/", "/tmp/", "/var/tmp/", "/run/user/"]
@@ -72,7 +83,34 @@ impl Service<'_> {
             app, version, name, ..
         } = self;
         let program = self.program.display().to_string();
-        let shown = program.as_str();
+        let shown = shell_word(&program);
+        // The command that prints this unit again, with the options that are not
+        // the defaults.
+        let mut made = format!("{shown} systemd");
+        if *name != self::name(app) {
+            write!(made, " --name {name}").expect("writes to a string");
+        }
+        if self.host != IpAddr::from([127, 0, 0, 1]) {
+            write!(made, " --host {}", self.host).expect("writes to a string");
+        }
+        if self.port != 3000 {
+            write!(made, " --port {}", self.port).expect("writes to a string");
+        }
+        if let Some(workers) = self.workers {
+            write!(made, " --workers {workers}").expect("writes to a string");
+        }
+        if self.calls_per_worker != 16 {
+            write!(made, " --calls-per-worker {}", self.calls_per_worker)
+                .expect("writes to a string");
+        }
+        if self.worker_memory != WORKER_MEMORY_MB {
+            write!(made, " --worker-memory {}", self.worker_memory).expect("writes to a string");
+        }
+        let description = if *name == self::name(app) {
+            app.to_string()
+        } else {
+            format!("{app} ({name})")
+        };
         let data = format!("/var/lib/{name}");
         let mut start = format!(
             "{} serve --host {} --port {} --worker-memory {}",
@@ -97,10 +135,10 @@ impl Service<'_> {
         };
         format!(
             "\
-# {app} {version}, as a systemd service. Made by `{shown} systemd`. To install it:
+# {app} {version}, as a systemd service. Made by `{made}`. To install it:
 #
 #   sudo useradd --system --home-dir {data} --shell /usr/sbin/nologin {name}
-#   {shown} systemd | sudo tee /etc/systemd/system/{name}.service
+#   {made} | sudo tee /etc/systemd/system/{name}.service
 #   sudo install -d -m 700 /etc/{name}
 #   sudo install -m 600 /dev/null /etc/{name}/env
 #   sudo systemctl daemon-reload
@@ -111,12 +149,15 @@ impl Service<'_> {
 #
 # The log:         journalctl -u {name}
 # The dashboard:   ssh -L 3001:localhost:3001 THIS-SERVER, then http://localhost:3001
-# Commands:        sudo -u {name} DATA_DIR={data} {shown} users
-# A new version:   replace {shown}, check it with the command above and check
-#                  instead of users, then: sudo systemctl restart {name}
+# Commands, as the service runs, with its environment values:
+#   sudo systemd-run --quiet --pipe --wait --collect --uid={name} --gid={name} \\
+#     -p EnvironmentFile=/etc/{name}/env -E DATA_DIR={data} {shown} users
+# A new version:   sudo install -m 755 NEW-PROGRAM {shown} (cp cannot replace
+#                  a program that runs), run the command above with check instead
+#                  of users, then: sudo systemctl restart {name}
 
 [Unit]
-Description={app}
+Description={description}
 Wants=network-online.target
 After=network-online.target
 
@@ -218,6 +259,12 @@ mod tests {
             line("ExecStart").unwrap(),
             "/opt/shop/shop serve --host 127.0.0.1 --port 3000 --worker-memory 512"
         );
+        assert!(
+            unit.contains("\n#   /opt/shop/shop systemd | sudo tee "),
+            "{unit}"
+        );
+        assert_eq!(line("Description").unwrap(), "Shop.EU");
+        assert!(unit.contains("\n#   sudo systemd-run --quiet --pipe --wait --collect --uid=shop-eu --gid=shop-eu \\\n#     -p EnvironmentFile=/etc/shop-eu/env -E DATA_DIR=/var/lib/shop-eu /opt/shop/shop users\n"), "{unit}");
         assert_eq!(line("User").unwrap(), "shop-eu");
         assert_eq!(line("Environment").unwrap(), "DATA_DIR=/var/lib/shop-eu");
         assert_eq!(line("Delegate").unwrap(), "yes");
@@ -226,6 +273,20 @@ mod tests {
         // V8 writes machine code, and cgroups must stay writable.
         assert_eq!(line("MemoryDenyWriteExecute"), None);
         assert_eq!(line("ProtectControlGroups"), None);
+    }
+
+    #[test]
+    fn a_second_service_is_made_again_with_its_name() {
+        let mut service = service(Path::new("/opt/shop-staging/shop"));
+        service.name = "shop-staging";
+        service.port = 4100;
+        let unit = service.unit();
+        assert!(
+            unit.starts_with("# Shop.EU 1.2.0, as a systemd service. Made by `/opt/shop-staging/shop systemd --name shop-staging --port 4100`."),
+            "{unit}"
+        );
+        assert!(unit.contains("\n#   /opt/shop-staging/shop systemd --name shop-staging --port 4100 | sudo tee /etc/systemd/system/shop-staging.service\n"));
+        assert!(unit.contains("\nDescription=Shop.EU (shop-staging)\n"));
     }
 
     #[test]
@@ -243,6 +304,10 @@ mod tests {
             "{unit}"
         );
         assert!(unit.contains("\nAmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\n"));
+        assert!(
+            unit.contains("\n#   '/srv/my apps/50%/shop$1' systemd --host 0.0.0.0 --port 443 --workers 2 --calls-per-worker 4 --worker-memory 300 | sudo tee /etc/systemd/system/shop-eu.service\n"),
+            "{unit}"
+        );
         assert!(is_hidden(Path::new("/home/rob/shop")));
         assert!(!is_hidden(Path::new("/opt/shop/shop")));
     }

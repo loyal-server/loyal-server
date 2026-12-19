@@ -24,7 +24,9 @@ export PATH="$PWD/loyal-server-0.1.0-macos-arm64:$PATH"
 
 On Linux, use `linux-x64` or `linux-arm64` in the name. The folder has three
 programs: `loyal-server`, which you use, and the two runtimes that it needs.
-Keep them together. To check:
+Keep them together. `export` lasts until the terminal closes: to keep it, add
+that line to your shell's profile, such as `~/.zshrc`, with the folder's full
+path. To check:
 
 <!-- run -->
 ```sh

@@ -47,6 +47,7 @@ use app_data::audit::{Actor, Audit, NewEntry};
 
 pub use pages::escape;
 use pages::{Form, browser, choose_password_form};
+pub use passkeys::{PASSKEYS_OFF, passkeys_work};
 use password::Passwords;
 pub use providers::Need;
 use providers::Providers;

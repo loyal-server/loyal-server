@@ -60,7 +60,8 @@ admins or viewers: viewers only look, and only owners manage admins.
 
 The app's program has commands for everything the dashboard does, which also
 work while the app runs. Run them as the user that runs the app, with its
-`DATA_DIR`:
+`DATA_DIR` and its other environment values. For a systemd service, the unit
+that `my-app systemd` prints says how.
 
 ```sh
 my-app check                 # the environment and the data folder

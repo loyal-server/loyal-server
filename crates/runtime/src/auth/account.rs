@@ -193,7 +193,7 @@ impl Server {
             return Ok(all.iter().any(offered));
         }
         let passkeys = users.passkeys(&user.id).map_err(|e| failed(&e))?;
-        Ok(self.auth().passkeys && !passkeys.is_empty())
+        Ok(self.has_passkeys() && !passkeys.is_empty())
     }
 
     /// A part of the account page. Empty if the app has no other providers.

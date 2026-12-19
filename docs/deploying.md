@@ -48,11 +48,12 @@ Copy it to the server:
 scp dist/hello-0.1.0-linux-x64 my-server:
 ```
 
-The rest happens on the server. First, check the program:
+The rest happens on the server. First, check the program, with a folder for
+its data. `check` makes nothing, so the folder need not exist yet:
 
 <!-- run -->
 ```sh
-./hello-0.1.0-linux-x64 check
+DATA_DIR="$HOME/hello-data" ./hello-0.1.0-linux-x64 check
 ```
 
 <!-- output -->
@@ -137,12 +138,13 @@ curl -sS -X POST localhost:3000/api/greet -H 'Host: hello.example' -H 'content-t
 {"text":"Hello, Ada!"}
 ```
 
-To use the app's commands, such as `users` and `snapshot`, run them as its
-user, with its data folder:
+To use the app's commands, such as `users` and `snapshot`, run them as the
+service runs, with its user, its data folder and its environment values:
 
 <!-- run on a test server -->
 ```sh
-sudo -u hello DATA_DIR=/var/lib/hello /opt/hello/hello logs --limit 1
+sudo systemd-run --quiet --pipe --wait --collect --uid=hello --gid=hello \
+  -p EnvironmentFile=/etc/hello/env -E DATA_DIR=/var/lib/hello /opt/hello/hello logs --limit 1
 ```
 
 <!-- output -->
@@ -278,6 +280,10 @@ and settings. Nothing moves between them by itself.
 2. When it works there, copy **the same file** to production, and compare its
    checksum with the one from the build. Do not build again.
 3. Start it with the values of production.
+
+Both can run on one server, as two services. Give the second its own name and
+port, such as `hello systemd --name hello-staging --port 3100`, and its own
+dashboard port in its env file, such as `ADMIN_ADDRESS=127.0.0.1:3101`.
 
 [Operating](operating.md) says how to upgrade to a new version, and how to go
 back.

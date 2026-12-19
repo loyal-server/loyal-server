@@ -21,8 +21,8 @@ use runtime::systemd;
 use runtime::{
     ADMIN_ADDRESS, ADMIN_URL, Address, AdminAbout, AdminPlace, App, DATA_DIR, Dashboard, Declared,
     ENVIRONMENT_NAME, Endpoints, KeepTelemetry, LOG_FORMAT, LOG_LEVEL, LogStyle, MAIL_FROM, Mail,
-    Need, Options, Outside, PUBLIC_URL, Passkeys, Proxies, Result, RunningApp, SMTP_URL, SNAPSHOTS,
-    Server, Smtp, TELEMETRY_DAYS, TELEMETRY_MB, TRUSTED_PROXIES, Updates,
+    Need, Options, Outside, PASSKEYS_OFF, PUBLIC_URL, Passkeys, Proxies, Result, RunningApp,
+    SMTP_URL, SNAPSHOTS, Server, Smtp, TELEMETRY_DAYS, TELEMETRY_MB, TRUSTED_PROXIES, Updates,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -503,6 +503,11 @@ async fn check(bundle: Bundle) -> Result<()> {
         Ok(environment) => check_updates(environment.updates).await,
         Err(_) => None,
     };
+    let has_passkeys = app.sign_in.as_ref().is_some_and(|rules| rules.passkeys);
+    let passkeys_off = match &environment {
+        Ok(environment) => has_passkeys && !runtime::passkeys_work(&environment.public),
+        Err(_) => false,
+    };
     let environment = environment.and_then(|_| app.check_environment(&HashMap::new()));
     let results = [
         environment.map(|()| Some("environment values".to_string())),
@@ -522,7 +527,10 @@ async fn check(bundle: Bundle) -> Result<()> {
             }
         }
     }
-    // Not a reason to stop the app, which would not fix it.
+    // Not reasons to stop the app, which would not fix them.
+    if passkeys_off {
+        println!("  note  {PASSKEYS_OFF}");
+    }
     if let Some(text) = updates {
         println!("  {}", text.replace('\n', "\n        "));
     }
@@ -703,6 +711,15 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         ),
         Address::Public(url) => (format!("  {url} at"), String::new()),
     };
+    let has_passkeys = endpoints
+        .app()
+        .sign_in
+        .as_ref()
+        .is_some_and(|rules| rules.passkeys);
+    let hint = match has_passkeys && !runtime::passkeys_work(&public) {
+        true => format!("{hint}\n{PASSKEYS_OFF}"),
+        false => hint,
+    };
     let declared = Declared::of(endpoints.app());
     let roles = endpoints.app().roles.clone();
     let endpoints = Arc::new(endpoints);
@@ -717,7 +734,8 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         runtime::snapshot_daily(data.clone());
     }
     let address = listener.local_addr().map_err(|error| error.to_string())?;
-    let mut text = format!("{title}{at}  http://{address}{hint}\n");
+    let space = if at.is_empty() { "  " } else { " " };
+    let mut text = format!("{title}{at}{space}http://{address}{hint}\n");
     if let (Some(socket), Some(data)) = (admin_socket, &data) {
         let passkeys = Passkeys::new(data.admins()?.into(), data.audit()?.into());
         let first = passkeys.first_code()?;

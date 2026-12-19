@@ -55,7 +55,8 @@ pub use admin::{
 pub use app::{App, Client, Endpoint, credentials};
 pub use auth::agents::host as agent_host;
 pub use auth::{
-    LINK_TIME, Need, SIGN_IN, email_subject, escape, go_to, hash, new_id, next_page, now, secret,
+    LINK_TIME, Need, PASSKEYS_OFF, SIGN_IN, email_subject, escape, go_to, hash, new_id, next_page,
+    now, passkeys_work, secret,
 };
 pub use client::{Proxies, TRUSTED_PROXIES};
 pub use database::{Queries, Question as DatabaseQuestion, refusal};
