@@ -2,7 +2,10 @@
 # Makes the files of a release. The release workflow runs it, and anyone can, to
 # try a release on their own machine.
 #
-#   release/make.sh check TAG               the tag names this version, such as v0.1.0
+#   release/make.sh repository ACCOUNT/NAME  the repository's place on GitHub, in every
+#                                           file that names it; once, before the first tag
+#   release/make.sh check TAG               the tag names this version, such as v0.1.0,
+#                                           and no file still waits for the repository
 #   release/make.sh runtimes TARGET OUT     the runtimes, built on the system of TARGET
 #   release/make.sh notices OUT             the licenses of what the programs contain
 #   release/make.sh sbom OUT                the dependencies of each program, as CycloneDX
@@ -36,6 +39,10 @@ ABOUT=0.9.3
 CYCLONEDX=0.5.10
 # The newest glibc that Linux programs may need.
 GLIBC=2.28
+# Where the project is on GitHub. `repository` fills it in.
+REPOSITORY=OWNER/REPO
+# What `repository` replaces, in pieces so that it does not replace itself here.
+PLACEHOLDER="OWNER""/""REPO"
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 
@@ -134,8 +141,20 @@ notarize() {
 }
 
 case "${1:-}" in
+    repository)
+        name=${2:?ACCOUNT/NAME}
+        [[ $name =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || fail "$name is not like ACCOUNT/NAME"
+        files=$(git grep -l -F "$PLACEHOLDER" -- . ':!plan' || true)
+        [ -n "$files" ] || fail "no file names $PLACEHOLDER any more"
+        for file in $files; do
+            FROM=$PLACEHOLDER TO=$name perl -pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/g' "$file"
+            echo "$file"
+        done
+        ;;
     check)
         [ "${2:-}" = "v$version" ] || fail "the tag ${2:-} is not v$version, the version in Cargo.toml"
+        waiting=$(git grep -l -F "$PLACEHOLDER" -- . ':!plan' || true)
+        [ -z "$waiting" ] || fail "these files still name $PLACEHOLDER: $(echo $waiting). Run release/make.sh repository ACCOUNT/NAME"
         grep -q "^  \"latest\": \"$version\",\$" release/advisories.json ||
             fail "release/advisories.json must name $version as latest"
         ;;
@@ -224,7 +243,7 @@ case "${1:-}" in
         git log --no-merges --format='- %s' "$range"
         echo
         echo "Check the files with \`sha256sum -c SHA256SUMS\`, and their origin with"
-        echo "\`gh attestation verify FILE --repo OWNER/REPO\`."
+        echo "\`gh attestation verify FILE --repo $REPOSITORY\`."
         if [ "${MACOS_NOTARIZED:-no}" != yes ]; then
             echo
             echo "The macOS programs of this release are not notarized. macOS refuses to open"

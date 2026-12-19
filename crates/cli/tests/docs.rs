@@ -732,8 +732,11 @@ fn links_lead_somewhere() {
         .join("../..")
         .canonicalize()
         .unwrap();
-    let mut pages: Vec<PathBuf> = vec![root.join("README.md"), root.join("SECURITY.md")];
-    for folder in ["docs", "docs/reference"] {
+    let mut pages: Vec<PathBuf> = ["README.md", "SECURITY.md", "CONTRIBUTING.md"]
+        .iter()
+        .map(|page| root.join(page))
+        .collect();
+    for folder in ["docs", "docs/reference", "release"] {
         for entry in std::fs::read_dir(root.join(folder)).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|extension| extension == "md") {

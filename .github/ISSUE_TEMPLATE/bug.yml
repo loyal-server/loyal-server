@@ -1,0 +1,47 @@
+name: Something does not work
+description: A bug in loyal-server, or in its docs.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security problem? Do not write it here: [SECURITY.md](../blob/main/SECURITY.md) says where. A question? [Discussions](../discussions) are for those.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `loyal-server --version` says, or your app's `--version`.
+      placeholder: loyal-server 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - macOS on Apple silicon
+        - Linux x64
+        - Linux arm64
+        - Linux x64, in Docker
+        - Linux arm64, in Docker
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: The commands you ran, and what they said.
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: What check says
+      description: |
+        The output of `loyal-server check` in the project, or of your app's `check` on the server. Leave out secrets, such as passwords in SMTP_URL.
+      render: text
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to see it
+      description: The smallest app or steps that show it, if you can.
