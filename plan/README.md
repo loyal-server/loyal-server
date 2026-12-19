@@ -32,6 +32,7 @@ The original notes are in [pre.plan.md](pre.plan.md). Where they differ from thi
 | 09 | [Admin dashboard](09-admin-dashboard.md) | 06, 07, 08 |
 | 10 | [Agent access](10-mcp.md): app MCP, user consent, read-only admin MCP | 04, 07, 08, 09 |
 | 11 | [Release](11-release.md): CI/CD, security review, docs, naming, manual testing | all |
+| 12 | [Finishing v1](12-v1.md): what is left before 1.0, and what the owner needs ready | 11 |
 
 After v1: [nested servers](later/nesting.md), the [Tauri client](later/tauri-client.md) and [per-action agent approvals](later/agent-approvals.md).
 
