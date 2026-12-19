@@ -21,10 +21,23 @@ struct Dev {
     port: u16,
 }
 
+/// As Ctrl-C does. `dev` ends once its runtime has, which frees the data folder.
 impl Drop for Dev {
     fn drop(&mut self) {
+        let pid = self.child.id().to_string();
+        let _ = Command::new("kill").args(["-INT", &pid]).status();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(15) {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if !std::thread::panicking() {
+            panic!("dev did not stop on Ctrl-C");
+        }
     }
 }
 

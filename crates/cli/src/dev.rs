@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use app_build::{Files, Mode};
 use app_data::Folder;
@@ -66,6 +66,19 @@ impl Runtime {
             .write_all(format!("{command}\n").as_bytes())
             .await?;
         self.answer().await
+    }
+
+    /// Closes its input, which stops it, and waits until it has: until then it
+    /// holds the data folder, which the next `dev` would find in use.
+    async fn stop(self) {
+        let Self {
+            mut process, input, ..
+        } = self;
+        drop(input);
+        let stopped = tokio::time::timeout(Duration::from_secs(10), process.wait()).await;
+        if stopped.is_err() {
+            let _ = process.kill().await;
+        }
     }
 
     fn save(&self, name: &str, files: &Files) -> Result<PathBuf> {
@@ -191,6 +204,33 @@ pub async fn run(project: &Path, port: u16, admin: u16, reset: bool) -> Result<(
         runtime,
         server: None,
     };
+    let ended = tokio::select! {
+        ended = serve(&mut dev, port, admin) => ended,
+        () = asked_to_stop() => Ok(()),
+    };
+    dev.runtime.stop().await;
+    ended
+}
+
+/// Ctrl-C, or another program asking.
+async fn asked_to_stop() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match signal(SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+        }
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
+/// Builds on every save, until the runtime ends.
+async fn serve(dev: &mut Dev<'_>, port: u16, admin: u16) -> Result<()> {
+    let project = dev.project;
     let mut files = watch::Files::read(project, None, &watch::Files::default());
     let mut reason = "started".to_string();
     let mut listed = String::new();
