@@ -1,0 +1,3 @@
+# Docker needs only the programs.
+*
+!dist/

@@ -43,6 +43,11 @@ const TEMPLATE: &[(&str, &str)] = &[
     ),
     (".gitignore", include_str!("../files/template/gitignore")),
     (
+        ".dockerignore",
+        include_str!("../files/template/dockerignore"),
+    ),
+    ("Dockerfile", include_str!("../files/template/Dockerfile")),
+    (
         "app.config.ts",
         include_str!("../files/template/app.config.ts"),
     ),

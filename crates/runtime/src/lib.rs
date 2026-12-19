@@ -30,6 +30,7 @@ mod schema;
 mod settings;
 mod site;
 mod snapshots;
+pub mod systemd;
 mod telemetry;
 mod text;
 mod updates;

@@ -43,6 +43,10 @@ fn a_new_project_works_at_once() {
     }
     let config = std::fs::read_to_string(project.join("app.config.ts")).unwrap();
     assert!(config.contains("\"shop\""), "{config}");
+    let docker = std::fs::read_to_string(project.join("Dockerfile")).unwrap();
+    assert!(docker.contains("-v shop-data:/data") && !docker.contains("my-app"));
+    let ignored = std::fs::read_to_string(project.join(".dockerignore")).unwrap();
+    assert!(ignored.ends_with("*\n!dist/\n"), "{ignored}");
 
     // Nothing is overwritten, and a name that would fail later fails now.
     let (is_ok, text) = run("new", &project);
@@ -57,6 +61,16 @@ fn a_new_project_works_at_once() {
 #[test]
 fn the_example_is_in_order() {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/orders");
+    // As `new` would make them.
+    let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("files/template");
+    for (made, from) in [
+        ("Dockerfile", "Dockerfile"),
+        (".dockerignore", "dockerignore"),
+    ] {
+        let expected = std::fs::read_to_string(template.join(from)).unwrap();
+        let found = std::fs::read_to_string(project.join(made)).unwrap();
+        assert_eq!(found, expected.replace("my-app", "orders"), "{made}");
+    }
     let (is_ok, text) = run("check", &project);
     assert!(is_ok, "{text}");
     let output = Command::new(env!("CARGO_BIN_EXE_loyal-server"))

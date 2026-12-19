@@ -46,7 +46,7 @@ pub struct Options {
     #[arg(long, default_value_t = 16)]
     pub calls_per_worker: usize,
     /// Most memory one worker may use, in MB. Needs a systemd service with
-    /// Delegate=yes
+    /// Delegate=yes, such as the command systemd prints
     #[cfg(target_os = "linux")]
     #[arg(long)]
     pub worker_memory: Option<u64>,
@@ -261,7 +261,9 @@ impl Pool {
         let memory = match options.worker_memory {
             Some(mb) => {
                 let parent = sandbox::cgroup::Parent::claim().map_err(|error| {
-                    format!("--worker-memory needs a systemd service with Delegate=yes: {error}")
+                    format!(
+                        "--worker-memory needs a cgroup that the server may manage ({error}), such as in the systemd service that the command systemd prints. In Docker, limit the whole container instead, with docker run --memory"
+                    )
                 })?;
                 Some((parent, mb << 20))
             }

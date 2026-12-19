@@ -17,6 +17,7 @@ use app_bundle::{ABOUT, About, Bundle};
 use app_data::audit::{Actor, NewEntry, operator};
 use app_data::{Folder, Status};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use runtime::systemd;
 use runtime::{
     ADMIN_ADDRESS, ADMIN_URL, Address, AdminAbout, AdminPlace, App, DATA_DIR, Dashboard, Declared,
     ENVIRONMENT_NAME, Endpoints, KeepTelemetry, LOG_FORMAT, LOG_LEVEL, LogStyle, MAIL_FROM, Mail,
@@ -95,6 +96,26 @@ enum Command {
     Admin {
         #[command(subcommand)]
         change: Option<admins::Change>,
+    },
+    /// Print a systemd unit that runs this program as a service, with how to
+    /// install it
+    Systemd {
+        /// Of the service, its user and its folders [default: from the app's name]
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: IpAddr,
+        #[arg(long, default_value_t = 3000)]
+        port: u16,
+        /// Worker processes [default: one per processor, at most 8]
+        #[arg(long)]
+        workers: Option<usize>,
+        /// Calls that each worker can run at the same time
+        #[arg(long, default_value_t = 16)]
+        calls_per_worker: usize,
+        /// Most memory one worker may use, in MB
+        #[arg(long, default_value_t = systemd::WORKER_MEMORY_MB)]
+        worker_memory: u64,
     },
 }
 
@@ -195,6 +216,48 @@ fn main_command() -> Result<()> {
         Command::Stats(asked) => stats::run(&data_folder()?, asked),
         Command::Audit(asked) => audit::run(&data_folder()?, asked),
         Command::Admin { change } => admins::run(&data_folder()?, change),
+        Command::Systemd {
+            name,
+            host,
+            port,
+            workers,
+            calls_per_worker,
+            worker_memory,
+        } => {
+            let Some(app) = &attached else {
+                return Err("only the program of an app prints a unit for it".into());
+            };
+            let about = about(app)?;
+            let name =
+                match name {
+                    None => systemd::name(&about.name),
+                    Some(name) if systemd::is_name(&name) => name,
+                    Some(_) => return Err(
+                        "the name must be lowercase letters, digits, \"-\" or \"_\", at most 32"
+                            .into(),
+                    ),
+                };
+            let program = std::env::current_exe().and_then(|path| path.canonicalize());
+            let program = program.map_err(|error| error.to_string())?;
+            if systemd::is_hidden(&program) {
+                eprintln!(
+                    "Move this program first, such as to /opt/{name}/: services cannot run programs in home folders or /tmp with this unit"
+                );
+            }
+            let service = systemd::Service {
+                app: &about.name,
+                version: &about.version,
+                name: &name,
+                program: &program,
+                host,
+                port,
+                workers,
+                calls_per_worker,
+                worker_memory,
+            };
+            print!("{}", service.unit());
+            Ok(())
+        }
         Command::Users { bundle, change } => {
             let (bundle, data) = (open(attached, bundle)?, data_folder()?);
             let address = Environment::read()?.public;

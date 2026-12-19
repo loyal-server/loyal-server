@@ -291,3 +291,23 @@ fn config_is_checked_and_can_name_a_front_end_build() {
         Some("hello\n".into())
     );
 }
+
+#[test]
+fn the_program_prints_a_service_that_runs_it() {
+    let (_folder, path) = example();
+    let output = run(&path, &["systemd", "--port", "8080"]);
+    assert!(output.status.success(), "{output:?}");
+    let unit = String::from_utf8(output.stdout).unwrap();
+    let program = path.canonicalize().unwrap();
+    let start = format!(
+        "\nExecStart={} serve --host 127.0.0.1 --port 8080 --worker-memory 512\n",
+        program.display()
+    );
+    assert!(unit.contains(&start), "{unit}");
+    assert!(
+        unit.contains("\nUser=orders\n") && unit.contains("\nDelegate=yes\n"),
+        "{unit}"
+    );
+    let refused = run(&path, &["systemd", "--name", "Orders"]);
+    assert!(!refused.status.success());
+}
