@@ -1725,6 +1725,15 @@ fn migrations_run_before_the_app_does() {
     let (is_ok, text) = run("serve", &two, Some(&data), &port);
     assert!(!is_ok && text.contains("cannot listen"), "{text}");
     assert!(!text.contains("running"), "{text}");
+    // That one passes, so systemd tries again.
+    let bundle = save(&two);
+    let busy = runtime()
+        .args(["serve", "--port", &port])
+        .arg(bundle.path())
+        .env("DATA_DIR", &data)
+        .output()
+        .unwrap();
+    assert_eq!(busy.status.code(), Some(1));
 
     let broken = version(&[
         first,
@@ -1751,6 +1760,15 @@ fn migrations_run_before_the_app_does() {
         let expected = "does not work with: 20260103000000_last.sql";
         assert!(!is_ok && text.contains(expected), "{command}: {text}");
     }
+    // Starting again would not help, so systemd is told not to.
+    let bundle = save(&two);
+    let refused = runtime()
+        .args(["serve", "--port", "0"])
+        .arg(bundle.path())
+        .env("DATA_DIR", &data)
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(78));
 }
 
 #[test]
@@ -3924,8 +3942,24 @@ fn people_sign_in_with_passkeys() {
     let (is_ok, link) = users(&files, data, &["invite", "sam@a.example"]);
     assert!(is_ok, "{link}");
     let link = link.trim().strip_prefix("https://a.example").unwrap();
+    let page = raw(&server, &format!("GET {link}"), "host: a.example\r\n", "");
+    assert!(
+        page.body.contains("This creates your account."),
+        "{}",
+        page.body
+    );
     let password = "new=kettle-lamp-orbit&again=kettle-lamp-orbit";
     let answer = raw(&server, &format!("POST {link}"), FORM, password);
+    let (is_ok, again) = users(&files, data, &["link", "sam@a.example"]);
+    assert!(is_ok, "{again}");
+    let again = again.trim().strip_prefix("https://a.example").unwrap();
+    let page = raw(&server, &format!("GET {again}"), "host: a.example\r\n", "");
+    assert!(
+        page.body
+            .contains("You will be signed out everywhere else."),
+        "{}",
+        page.body
+    );
     let sam = answer
         .header("set-cookie")
         .unwrap()

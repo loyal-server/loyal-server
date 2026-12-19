@@ -209,18 +209,32 @@ impl Server {
     }
 }
 
+/// What following a link does, for an account that is new or not.
+pub fn what_happens(is_new: bool) -> &'static str {
+    match is_new {
+        true => "This creates your account.",
+        false => "You will be signed out everywhere else.",
+    }
+}
+
 /// For somebody who has opened a link from an email.
 /// `more` is HTML.
-pub fn choose_password_form(email: &str, more: &str, problem: Option<&str>) -> String {
+pub fn choose_password_form(
+    email: &str,
+    is_new: bool,
+    more: &str,
+    problem: Option<&str>,
+) -> String {
     let email = escape(email);
     // The hidden field tells password managers whose password it is.
     format!(
-        "{}<p>For <strong>{email}</strong>. You will be signed out everywhere else.</p>
+        "{}<p>For <strong>{email}</strong>. {}</p>
 <form method=\"post\">
 <input type=\"text\" name=\"email\" value=\"{email}\" autocomplete=\"username\" readonly hidden>
 {}{more}<button>Save and sign in</button>
 </form>",
         alert(problem),
+        what_happens(is_new),
         new_password_fields(),
     )
 }

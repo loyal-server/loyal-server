@@ -453,6 +453,9 @@ impl Guide {
             .join("../../docs")
             .join(name);
         let markdown = std::fs::read_to_string(&path).unwrap();
+        // What a guide says differently in tests is for that guide only.
+        self.changes.clear();
+        self.ports.clear();
         let on_server = std::env::var("LOYAL_SERVER_DOCS_SERVER").as_deref() == Ok("1");
         let has_docker = std::env::var("LOYAL_SERVER_DOCS_DOCKER").as_deref() == Ok("1")
             && Command::new("docker")
@@ -511,7 +514,10 @@ fn the_deployment_guide_works() {
     let _turn = PORTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    Guide::new().follow("deploying.md");
+    // It deploys the quick start's app, which stores data, as the guide says.
+    let mut guide = Guide::new();
+    guide.follow("quick-start.md");
+    guide.follow("deploying.md");
 }
 
 #[test]

@@ -150,6 +150,16 @@ enum SnapshotCommand {
     },
 }
 
+/// Set when the server refuses to start until something changes, such as a
+/// value or the database. Starting again would not help, so the exit code says
+/// so, and the systemd unit does not restart on it.
+static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn refused(problem: String) -> String {
+    REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+    problem
+}
+
 fn main() -> ExitCode {
     // Workers take nothing from the attached app, only what the server sends.
     let result = runtime::worker().unwrap_or_else(|| {
@@ -161,7 +171,10 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
-            ExitCode::FAILURE
+            match REFUSED.load(std::sync::atomic::Ordering::Relaxed) {
+                true => ExitCode::from(systemd::REFUSED),
+                false => ExitCode::FAILURE,
+            }
         }
     }
 }
@@ -642,7 +655,7 @@ fn check_data(data: Option<&Folder>, bundle: &Bundle, app: &App) -> Result<Optio
 }
 
 async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<()> {
-    let environment = Environment::read()?;
+    let environment = Environment::read().map_err(refused)?;
     let mail = environment.mail();
     let need = environment.need();
     let Environment {
@@ -695,7 +708,8 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         mail,
         need,
     )
-    .await?;
+    .await
+    .map_err(refused)?;
     let title = format!("{} {}", endpoints.app().name, endpoints.app().version);
     let about = AdminAbout {
         app: endpoints.app().name.clone(),

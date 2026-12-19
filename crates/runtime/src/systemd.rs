@@ -10,6 +10,10 @@ use std::path::Path;
 /// one worker, and far from what a runaway loop takes.
 pub const WORKER_MEMORY_MB: u64 = 512;
 
+/// The exit code of a server that refuses to start until something changes:
+/// `EX_CONFIG`. Restarting would only refuse again.
+pub const REFUSED: u8 = 78;
+
 pub struct Service<'a> {
     pub app: &'a str,
     pub version: &'a str,
@@ -173,6 +177,8 @@ StateDirectoryMode=0700
 UMask=0077
 Restart=on-failure
 RestartSec=5
+# A refusal to start, until a value or the database changes.
+RestartPreventExitStatus={REFUSED}
 LimitNOFILE=65536
 # The server limits the memory of each worker, in cgroups of its own.
 Delegate=yes
@@ -268,6 +274,7 @@ mod tests {
         assert_eq!(line("User").unwrap(), "shop-eu");
         assert_eq!(line("Environment").unwrap(), "DATA_DIR=/var/lib/shop-eu");
         assert_eq!(line("Delegate").unwrap(), "yes");
+        assert_eq!(line("RestartPreventExitStatus").unwrap(), "78");
         assert_eq!(line("CapabilityBoundingSet").unwrap(), "");
         assert_eq!(line("AmbientCapabilities"), None);
         // V8 writes machine code, and cgroups must stay writable.

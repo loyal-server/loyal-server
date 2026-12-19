@@ -106,6 +106,10 @@ one can start again.
 my-app snapshot restore before-1.5.0
 ```
 
+A refusal to start exits with code 78, as does any other that only a change
+fixes, such as a missing value. The systemd unit does not start it again by
+itself: after the restore, `sudo systemctl start` it.
+
 A restore loses everything written since the snapshot, so the command says
 how much and asks first. It keeps the data it replaces as another snapshot.
 It signs everyone out and ends all API tokens and agents.

@@ -46,7 +46,7 @@ use app_data::admins::{Admins, AgentsOff};
 use app_data::audit::{Actor, Audit, NewEntry};
 
 pub use pages::escape;
-use pages::{Form, browser, choose_password_form};
+use pages::{Form, browser, choose_password_form, what_happens};
 pub use passkeys::{PASSKEYS_OFF, passkeys_work};
 use password::Passwords;
 pub use providers::Need;
@@ -805,6 +805,7 @@ impl Server {
         let email = users.find_link(&link, now()).map_err(|e| failed(&e))?;
         let email = email.ok_or_else(|| self.gone())?;
         let user = users.find(&email).map_err(|e| failed(&e))?;
+        let is_new = user.is_none();
         let question = match user {
             Some(user) => self.ends_question(users, &user.id),
             None => Ok(String::new()),
@@ -819,13 +820,14 @@ impl Server {
                 (false, false) => format!("<h2>Or with another account</h2>\n{buttons}"),
             };
             let form = match has_password {
-                true => choose_password_form(&email, &question, problem),
+                true => choose_password_form(&email, is_new, &question, problem),
                 false => format!(
-                    "<p>For <strong>{}</strong>. You will be signed out everywhere else.</p>
+                    "<p>For <strong>{}</strong>. {}</p>
 <form method=\"post\">
 {question}<button>Sign in</button>
 </form>",
-                    escape(&email)
+                    escape(&email),
+                    what_happens(is_new),
                 ),
             };
             form + &others

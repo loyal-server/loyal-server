@@ -7,7 +7,7 @@ reverse proxy in front of it adds HTTPS.
 This guide deploys the app of the [quick start](quick-start.md). To follow it
 with a new app instead:
 
-<!-- run -->
+<!-- not run: the test follows the quick start first -->
 ```sh
 loyal-server new hello
 cd hello
