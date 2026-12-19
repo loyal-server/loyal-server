@@ -11,7 +11,11 @@ app below has none.
 
 Download the release for your system from the
 [releases page](https://github.com/loyal-server/loyal-server/releases), check it, and put its
-folder on your `PATH`. For version 0.1.0 on a Mac:
+folder on your `PATH`.
+
+On a Mac, for now, the only way is to download it with `curl`, as below. The
+release is not notarized by Apple, so macOS blocks a copy downloaded in a
+browser, but not one downloaded with `curl`. For version 0.1.0 on a Mac:
 
 <!-- not run: there is no published release yet -->
 ```sh

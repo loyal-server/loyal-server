@@ -1,7 +1,7 @@
 # Security review brief
 
-This is for the outside reviewer of loyal-server before version 1.0. It says
-what to look at, how to build and run it, and what is out of scope. What the
+This is the brief for the review of loyal-server before version 1.0, which the
+maintainer does. It is not an independent review. It says what to look at, how to build and run it, and what is out of scope. What the
 server must protect, and from whom, is in the
 [threat model](../docs/threat-model.md): read it first. Its sections 1–3 are
 the focus areas below.
@@ -119,5 +119,6 @@ program, and the check fails unless each is refused.
 
 ## Findings
 
-Please send findings privately, as [SECURITY.md](../SECURITY.md) says. Each is
-fixed before 1.0, or listed in the threat model with the reason it is not.
+Each finding is fixed before 1.0, or listed in the threat model with the reason
+it is not. Anyone else who reviews the code should send what they find
+privately, as [SECURITY.md](../SECURITY.md) says.

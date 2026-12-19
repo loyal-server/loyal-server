@@ -210,5 +210,7 @@ Fuzzing: `bundle`, `executable`.
   answers, browsers go back only to listed addresses, pages after sign-in stay
   in the app, and requests reach only allowed hosts. They run every night, and
   for an hour before each release.
-- An outside review of the OAuth server, the sandbox and the worker boundary
-  before version 1.0. Its findings are fixed, or listed here with the reason.
+- A review of the OAuth server, the sandbox and the worker boundary before
+  version 1.0, by the maintainer, following
+  [the review brief](../release/review.md). It is not an independent review.
+  Its findings are fixed, or listed here with the reason.

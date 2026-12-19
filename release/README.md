@@ -42,9 +42,8 @@ own machine.
 5. **Check that the nightly fuzz workflow passes.** Run it once from *Actions*,
    *Fuzz*, *Run workflow*. A release waits for an hour of it, and fails on what
    it finds.
-6. **Have the code reviewed.** Before 1.0, an outside review covers the OAuth
-   server, the sandbox and the worker boundary. Its brief is
-   [review.md](review.md).
+6. **Review the code.** Before 1.0, the maintainer reviews the OAuth server,
+   the sandbox and the worker boundary, following [review.md](review.md).
 
 ## Each release
 
