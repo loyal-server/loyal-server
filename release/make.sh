@@ -10,10 +10,18 @@
 #                                           packed with the runtimes of TARGET
 #   release/make.sh notes TAG               release notes, from the commits since the tag before
 #   release/make.sh sums OUT                SHA256SUMS of every file in OUT
+#   release/make.sh sign FILE...            sign macOS programs, with the hardened runtime
+#   release/make.sh notarize FILE...        have Apple notarize signed macOS programs
 #
 # TARGET is linux-x64, linux-arm64 or macos-arm64. On Linux, run `runtimes` and
 # `cli` in a manylinux_2_28 container, so that the programs need no more than
-# glibc 2.28.
+# glibc 2.28. Paths are from the top of the repository.
+#
+# On macOS, `cli` signs the CLI and the development runtime with the identity in
+# MACOS_IDENTITY, a Developer ID Application certificate in the keychain, and has
+# them notarized with the App Store Connect API key at APPLE_API_KEY, whose ID is
+# APPLE_API_KEY_ID and issuer APPLE_API_ISSUER. Without them, it signs ad hoc,
+# which macOS accepts for programs that were not downloaded.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -80,6 +88,45 @@ check_glibc() {
     echo "$(basename "$program") needs glibc $newest at most" >&2
 }
 
+# The development runtime runs V8, which needs to write machine code, so it alone
+# has an entitlement. The production runtime is signed again when an app is
+# attached, so it is not signed here.
+sign() {
+    [ "$(uname -s)" = Darwin ] || fail "only macOS programs are signed"
+    local identity=${MACOS_IDENTITY:--} program flags
+    for program in "$@"; do
+        flags=(--force --options runtime --sign "$identity")
+        [ "$identity" = - ] || flags+=(--timestamp)
+        case "$(basename "$program")" in
+            loyal-server-dev-runtime) flags+=(--entitlements release/entitlements.plist) ;;
+        esac
+        codesign "${flags[@]}" "$program" >&2
+        codesign --verify --strict "$program"
+    done
+}
+
+# Programs that are not in an app bundle cannot carry the ticket, so macOS asks
+# Apple for it when one is first opened.
+notarize() {
+    : "${APPLE_API_KEY:?}" "${APPLE_API_KEY_ID:?}" "${APPLE_API_ISSUER:?}"
+    local folder result status id
+    folder=$(mktemp -d)
+    mkdir "$folder/programs"
+    cp "$@" "$folder/programs/"
+    ditto -c -k "$folder/programs" "$folder/programs.zip"
+    result=$(xcrun notarytool submit "$folder/programs.zip" --key "$APPLE_API_KEY" \
+        --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait --output-format json)
+    rm -rf "$folder"
+    read -r status id < <(echo "$result" |
+        python3 -I -c 'import json, sys; r = json.load(sys.stdin); print(r["status"], r["id"])')
+    if [ "$status" != Accepted ]; then
+        xcrun notarytool log "$id" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER" >&2 || true
+        fail "Apple did not notarize the programs: $status"
+    fi
+    echo "Notarized: $*" >&2
+}
+
 case "${1:-}" in
     check)
         [ "${2:-}" = "v$version" ] || fail "the tag ${2:-} is not v$version, the version in Cargo.toml"
@@ -142,6 +189,14 @@ case "${1:-}" in
             "$out/THIRD-PARTY-NOTICES.txt" "$stage/$folder/"
         # Workflow artifacts lose the mode of files.
         chmod 755 "$stage/$folder/loyal-server"*
+        if [ "$target" = macos-arm64 ]; then
+            sign "$stage/$folder/loyal-server" "$stage/$folder/loyal-server-dev-runtime"
+            if [ -n "${MACOS_IDENTITY:-}" ]; then
+                notarize "$stage/$folder/loyal-server" "$stage/$folder/loyal-server-dev-runtime"
+            else
+                echo "Signed ad hoc and not notarized: there is no MACOS_IDENTITY" >&2
+            fi
+        fi
         tar -C "$stage" -czf "$out/$folder.tar.gz" "$folder"
         rm -rf "$stage" "$out/runtime-sums"
         ;;
@@ -162,6 +217,21 @@ case "${1:-}" in
         echo
         echo "Check the files with \`sha256sum -c SHA256SUMS\`, and their origin with"
         echo "\`gh attestation verify FILE --repo OWNER/REPO\`."
+        if [ "${MACOS_NOTARIZED:-no}" != yes ]; then
+            echo
+            echo "The macOS programs of this release are not notarized. macOS refuses to open"
+            echo "them once downloaded, until you run \`xattr -d com.apple.quarantine\` on them."
+        fi
+        ;;
+    sign)
+        shift
+        [ $# -gt 0 ] || fail "name the programs to sign"
+        sign "$@"
+        ;;
+    notarize)
+        shift
+        [ $# -gt 0 ] || fail "name the programs to notarize"
+        notarize "$@"
         ;;
     sums)
         out=${2:?OUT}
@@ -172,7 +242,7 @@ case "${1:-}" in
         chmod 644 "$out/SHA256SUMS"
         ;;
     *)
-        sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
         exit 2
         ;;
 esac

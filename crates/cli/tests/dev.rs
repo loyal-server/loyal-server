@@ -51,8 +51,13 @@ impl Dev {
     }
 
     fn start_in(project: TempDir, arguments: &[&str]) -> Self {
+        let command = Command::new(env!("CARGO_BIN_EXE_loyal-server"));
+        Self::start_with(command, project, arguments)
+    }
+
+    fn start_with(mut command: Command, project: TempDir, arguments: &[&str]) -> Self {
         let port = free_port();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_loyal-server"))
+        let mut child = command
             .args(["dev", "--port", &port.to_string(), "--admin-port", "0"])
             .args(arguments)
             .arg(project.path())
@@ -137,6 +142,44 @@ fn save(project: &TempDir, name: &str, text: &str) {
     let path = project.path().join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
+}
+
+/// Releases sign the development runtime with the hardened runtime, under which
+/// V8 runs only with the entitlement in release/entitlements.plist.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_development_runtime_of_releases_runs_apps() {
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_loyal-server"));
+    let runtimes = TempDir::new().unwrap();
+    let runtime = runtimes.path().join("loyal-server-dev-runtime");
+    std::fs::copy(cli.with_file_name("loyal-server-dev-runtime"), &runtime).unwrap();
+    let make = concat!(env!("CARGO_MANIFEST_DIR"), "/../../release/make.sh");
+    let signed = Command::new(make)
+        .arg("sign")
+        .arg(&runtime)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+    let shown = Command::new("codesign")
+        .args(["--display", "--verbose"])
+        .arg(&runtime)
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&shown.stderr);
+    assert!(shown.contains("runtime"), "not hardened: {shown}");
+
+    let project = TempDir::new().unwrap();
+    save(
+        &project,
+        "app.config.ts",
+        "export default { name: 'a', version: '1' }",
+    );
+    save(&project, "endpoints/a.ts", &ENDPOINT.replace("ANSWER", "1"));
+    let mut command = Command::new(cli);
+    command.env("LOYAL_SERVER_RUNTIMES", runtimes.path());
+    let dev = Dev::start_with(command, project, &[]);
+    dev.expect("  POST   /a\n");
+    assert_eq!(dev.call()[0], 1);
 }
 
 #[test]

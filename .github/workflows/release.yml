@@ -2,6 +2,15 @@ name: Release
 
 # Releases come only from here, on a tag such as v0.1.0. The release is left as
 # a draft, for the owner to read and publish.
+#
+# The macOS CLI and development runtime are notarized once these secrets are set:
+#   MACOS_CERTIFICATE           a Developer ID Application certificate and its key,
+#                               exported as .p12 and then base64
+#   MACOS_CERTIFICATE_PASSWORD  the password of the .p12
+#   APPLE_API_KEY               an App Store Connect API key (the .p8 file's text),
+#                               with the Developer role
+#   APPLE_API_KEY_ID            its key ID
+#   APPLE_API_ISSUER            its issuer ID
 on:
   push:
     tags: ["v*"]
@@ -86,6 +95,40 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      # With the owner's Developer ID, once its secrets are set; otherwise the
+      # programs are signed ad hoc, and the notes say so.
+      - name: Get the signing identity
+        if: matrix.target == 'macos-arm64'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          API_KEY: ${{ secrets.APPLE_API_KEY }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then
+            echo "::warning::No Developer ID: the macOS programs are signed ad hoc and not notarized"
+            exit 0
+          fi
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/identity.p12"
+          security import "$RUNNER_TEMP/identity.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/identity.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')
+          [ -n "$identity" ] || { echo "::error::The certificate is not a Developer ID Application"; exit 1; }
+          echo "$API_KEY" >"$RUNNER_TEMP/api-key.p8"
+          {
+            echo "MACOS_IDENTITY=$identity"
+            echo "APPLE_API_KEY=$RUNNER_TEMP/api-key.p8"
+            echo "APPLE_API_KEY_ID=$API_KEY_ID"
+            echo "APPLE_API_ISSUER=$API_ISSUER"
+          } >>"$GITHUB_ENV"
       - name: Build the CLI
         env:
           TARGET: ${{ matrix.target }}
@@ -103,6 +146,11 @@ jobs:
           name: cli-${{ matrix.target }}
           path: out/loyal-server-*.tar.gz
           if-no-files-found: error
+      - name: Forget the signing identity
+        if: always() && matrix.target == 'macos-arm64'
+        run: |
+          rm -f "$RUNNER_TEMP/api-key.p8"
+          if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/signing.keychain-db"; fi
 
   release:
     needs: cli
@@ -124,7 +172,10 @@ jobs:
           merge-multiple: true
       # The release has the CLIs, the runtimes they download, the notices and the
       # SBOMs, not the programs unpacked for each target.
-      - run: |
+      - env:
+          # The macOS job notarizes whenever these secrets are set, or fails.
+          MACOS_NOTARIZED: ${{ secrets.MACOS_CERTIFICATE != '' && 'yes' || 'no' }}
+        run: |
           mkdir dist
           find out -maxdepth 1 -type f -exec cp {} dist/ \;
           release/make.sh sums dist
