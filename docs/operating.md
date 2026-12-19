@@ -121,8 +121,7 @@ after a restore.
 ## Security updates
 
 A security fix in loyal-server or in V8 reaches an app only when it is built
-again with the new version, and deployed. We publish such fixes within 7 days,
-or 2 if the problem is being used. Each release publishes a list of known
+again with the new version, and deployed. Each release publishes a list of known
 problems, with the versions that have them and the one that fixes them.
 
 - `loyal-server check` and `build` warn when the version you use has one.

@@ -8,14 +8,13 @@ Please report security problems privately, not in a public issue:
   vulnerability**. Only the maintainers see the report.
 
 Say what the problem is, how to reproduce it, and which version you used
-(`loyal-server --version`, or `my-app --version` for a built app). You will get
-an answer within 3 working days.
+(`loyal-server --version`, or `my-app --version` for a built app).
 
 ## What happens next
 
 1. We confirm the problem, and agree with you on what it affects.
-2. We fix it within **7 days**, or within **2 days** if it is being exploited.
-   A fix in V8 gets the same times, from when V8 publishes it.
+2. We fix it as soon as we can, and first what is being exploited. A fix in V8
+   reaches loyal-server in a release of its own.
 3. The fix is released, with a GitHub security advisory and a line in the
    release notes. The advisory file of the release names the versions it
    affects, so `loyal-server check` and `build`, each app's `check`, its log
