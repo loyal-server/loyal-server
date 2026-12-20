@@ -347,7 +347,8 @@ fn only_the_dashboards_own_page_reaches_it() {
     assert_eq!(server.get("/_app/nothing.js", "").status, 404);
     let script = page
         .body
-        .split("src=\"")
+        // The theme's script comes before it, and can change.
+        .split("type=\"module\" src=\"")
         .nth(1)
         .unwrap()
         .split('"')
@@ -1678,4 +1679,74 @@ async fn the_operator_s_agent_reads_and_changes_nothing() {
     ] {
         assert!(all.contains(expected), "{expected} in\n{all}");
     }
+}
+
+#[test]
+fn admins_change_the_theme() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    // Without a name, it is production.
+    let server = Server::start_app(data, &[], SHOP);
+    let [_, ann, sam] = three_admins(data, &server);
+    let error = |answer: Answer| (answer.status, answer.json()["error"]["code"].clone());
+
+    let found = server.get("/api/theme", &sam).json();
+    assert_eq!(found["theme"], json!({ "light": {}, "dark": {} }));
+    assert_eq!(found["defaults"]["dark"]["onAccent"], "#16161a", "{found}");
+    assert_eq!(server.get("/api/theme", "").status, 401);
+    assert_eq!(server.get("/api/state", &sam).json()["logo"], false);
+    assert_eq!(server.get("/_app/logo", "").status, 404);
+
+    // Larger than other changes may be.
+    let png = [&b"\x89PNG\r\n\x1a\n"[..], &[0; 100 * 1024]].concat();
+    let logo = |bytes: &[u8]| {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    };
+    let theme = json!({ "light": { "accent": "#aa0000" }, "logo": logo(&png) });
+    let set = json!({ "theme": theme, "confirm": true });
+    assert_eq!(server.post("/api/theme/set", &sam, &set).status, 403);
+    let unsure = json!({ "theme": theme });
+    assert_eq!(
+        error(server.post("/api/theme/set", &ann, &unsure)),
+        (428, json!("confirm"))
+    );
+    for wrong in [
+        json!({ "light": { "accent": "red" } }),
+        json!({ "logo": logo(b"<svg xmlns='http://www.w3.org/2000/svg'/>") }),
+        json!({ "logo": logo(&[&png[..], &[0; 101 * 1024]].concat()) }),
+    ] {
+        let set = json!({ "theme": wrong, "confirm": true });
+        let answer = server.post("/api/theme/set", &ann, &set);
+        assert_eq!(error(answer), (400, json!("refused")));
+    }
+    let huge = json!({ "theme": { "logo": "A".repeat(400 * 1024) }, "confirm": true });
+    assert_eq!(server.post("/api/theme/set", &ann, &huge).status, 413);
+
+    let saved = server.post("/api/theme/set", &ann, &set);
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(
+        server.get("/api/theme", &sam).json()["theme"]["light"],
+        theme["light"]
+    );
+    assert_eq!(server.get("/api/state", &sam).json()["logo"], true);
+    // The dashboard's own listener has it at once, also before signing in.
+    let css = server.get("/_app/theme.css", "");
+    assert!(
+        css.body.contains("light-dark(#aa0000, #8fa8ff)"),
+        "{}",
+        css.body
+    );
+    assert_eq!(css.header("cache-control"), Some("no-cache"));
+    assert_eq!(server.get("/_app/theme.js", "").status, 200);
+
+    let reset = json!({ "confirm": true });
+    assert_eq!(server.post("/api/theme/reset", &sam, &reset).status, 403);
+    assert_eq!(server.post("/api/theme/reset", &ann, &reset).status, 200);
+    assert_eq!(server.get("/api/state", &sam).json()["logo"], false);
+    let audit = server.get("/api/audit", &sam).body;
+    assert!(
+        audit.contains("theme.set") && audit.contains("theme.reset"),
+        "{audit}"
+    );
 }

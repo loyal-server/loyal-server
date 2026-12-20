@@ -35,6 +35,7 @@ use crate::connection::{self, Limits};
 use crate::http::Endpoints;
 use crate::http::{error, json_response, not_found, wrong_method};
 use crate::settings::Declared;
+use crate::theme::{self, Theme};
 
 pub use sign_in::{Passkeys, new_code};
 
@@ -50,7 +51,7 @@ const API: &str = "/api/";
 const BODY_KB: usize = 16;
 const BODY_TIME: Duration = Duration::from_secs(10);
 /// Only what the client is built from. Pages of the app can never run here.
-const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
     connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// The client, as built from `admin/client`. A test keeps it up to date.
@@ -387,6 +388,8 @@ impl Dashboard {
         }
         let most_kb = match parts.uri.path() {
             calling::CALL => calling::CALL_KB,
+            // The logo is in it, as base64.
+            changing::THEME_SET => changing::THEME_KB,
             _ => BODY_KB,
         };
         let reading = Limited::new(body, most_kb * 1024).collect();
@@ -438,6 +441,7 @@ impl Dashboard {
                     (Some(_), Some(updates)) => updates.news(),
                     _ => None,
                 };
+                let logo = self.data.as_deref().is_some_and(Theme::has_logo);
                 let state = json!({
                     "app": about.app,
                     "version": about.version,
@@ -448,6 +452,7 @@ impl Dashboard {
                     "production": about.is_production(),
                     "admin": admin,
                     "gate": self.gate.state(),
+                    "logo": logo,
                 });
                 Ok(json_response(StatusCode::OK, state.to_string()))
             }
@@ -480,6 +485,11 @@ impl Dashboard {
     fn file(&self, request: &Request, site: &Site, path: &str) -> Response<Body> {
         if !matches!(*request.method(), Method::GET | Method::HEAD) {
             return wrong_method("GET, HEAD");
+        }
+        let data = self.data.as_deref();
+        if let Some(response) = theme::respond_now(data, path, request.method(), request.headers())
+        {
+            return response;
         }
         let found = built::FILES
             .iter()

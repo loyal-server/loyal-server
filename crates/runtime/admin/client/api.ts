@@ -63,4 +63,6 @@ export interface State {
   production: boolean;
   admin: Admin | null;
   gate: { signIn: boolean; firstAdmin?: boolean };
+  /// Whether the theme has one.
+  logo: boolean;
 }

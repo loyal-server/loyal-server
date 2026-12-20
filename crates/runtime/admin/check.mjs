@@ -384,6 +384,8 @@ try {
   await check("agents, with a new token");
   await go("/settings");
   await check("settings");
+  await go("/theme");
+  await check("theme");
   await go("/logs");
   await check("logs");
   await go("/metrics");

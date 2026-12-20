@@ -190,6 +190,26 @@ impl Theme {
         (theme, problems)
     }
 
+    pub fn has_logo(data: &Folder) -> bool {
+        data.theme().is_ok_and(|theme| theme.logo.is_some())
+    }
+
+    /// The colors where none are chosen, for the dashboard to show.
+    pub fn defaults() -> serde_json::Value {
+        let none = Colors::default();
+        let mode = |pick: fn(&'static str, &'static str) -> &'static str| {
+            let colors = none.all().into_iter().map(|(name, _, light, dark)| {
+                let name = match name {
+                    "on-accent" => "onAccent",
+                    name => name,
+                };
+                (name.to_string(), pick(light, dark).into())
+            });
+            serde_json::Value::Object(colors.collect())
+        };
+        serde_json::json!({ "light": mode(|light, _| light), "dark": mode(|_, dark| dark) })
+    }
+
     /// Of the data folder.
     pub fn load(data: &Folder) -> Result<Self> {
         Ok(Self::read(&data.theme()?).0)
@@ -328,6 +348,25 @@ impl Files {
             logo,
         }
     }
+}
+
+/// For the dashboard, which has a listener of its own: the same three paths, as
+/// stored at this moment. `None` if `path` is not one of them.
+pub fn respond_now(
+    data: Option<&Folder>,
+    path: &str,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Option<Response<Body>> {
+    if ![CSS, SCRIPT, LOGO].contains(&path) {
+        return None;
+    }
+    let stored = data.map(Folder::theme).transpose();
+    let stored = stored.unwrap_or_else(|problem| {
+        log_error!("the theme cannot be read: {problem}");
+        None
+    });
+    Served(RwLock::new(Files::of(&stored.unwrap_or_default(), ""))).respond(path, method, headers)
 }
 
 /// The theme of a running app.

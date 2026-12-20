@@ -16,9 +16,14 @@ use serde_json::{Value, json};
 use super::{Answer, Asked, Dashboard, Running};
 use crate::http::{error, json_response, not_found, wrong_method};
 use crate::log::log_error;
+use crate::theme::Theme;
 
 const DAY: i64 = 24 * 60 * 60;
-pub const PREFIXES: [&str; 5] = [
+pub const THEME_SET: &str = "/api/theme/set";
+/// A logo of 200 kB, as base64, and the colors.
+pub const THEME_KB: usize = 300;
+pub const PREFIXES: [&str; 6] = [
+    "/api/theme",
     "/api/users",
     "/api/settings",
     "/api/admins",
@@ -92,6 +97,17 @@ struct Import {
     /// Without it, only shows what would change.
     #[serde(default)]
     apply: bool,
+    /// Checked before, in production.
+    #[serde(default, rename = "confirm")]
+    _confirm: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewTheme {
+    /// As `theme export` prints it. Without it, the default.
+    #[serde(default)]
+    theme: Option<Value>,
     /// Checked before, in production.
     #[serde(default, rename = "confirm")]
     _confirm: bool,
@@ -186,6 +202,8 @@ pub async fn answer(dashboard: &Dashboard, asked: Asked) -> Answer {
             running: &running,
         };
         match (path.as_str(), is_change) {
+            ("/api/theme", false) => theme(&doing),
+            (THEME_SET | "/api/theme/reset", true) => change_theme(&doing, &path, &body),
             ("/api/users", false) => users(&doing),
             (path, true) if path.starts_with("/api/users/") => {
                 change_user(&doing, &path["/api/users/".len()..], &body)
@@ -213,6 +231,36 @@ pub async fn answer(dashboard: &Dashboard, asked: Asked) -> Answer {
         .await
         .unwrap_or_else(|_| Err(failed("the task failed")))?;
     Ok(json_response(StatusCode::OK, value.to_string()))
+}
+
+fn theme(doing: &Doing) -> Done {
+    let theme = Theme::load(doing.data).map_err(|problem| failed(&problem))?;
+    Ok(json!({ "theme": theme, "defaults": Theme::defaults() }))
+}
+
+fn change_theme(doing: &Doing, path: &str, body: &[u8]) -> Done {
+    let NewTheme { theme, .. } = read(body)?;
+    let (theme, action, done) = match (path, theme) {
+        (THEME_SET, Some(theme)) => {
+            let theme = Theme::parse(theme.to_string().as_bytes()).map_err(refused)?;
+            (theme, "theme.set", "The theme is saved")
+        }
+        (THEME_SET, None) => return Err(invalid("Give a theme")),
+        _ => (
+            Theme::default(),
+            "theme.reset",
+            "The theme is the default again",
+        ),
+    };
+    let entry = NewEntry {
+        actor: Actor::Admin(doing.admin.id.clone()),
+        action,
+        subject: None,
+        detail: None,
+        request: None,
+    };
+    doing.record(entry, || theme.save(doing.data), |_| true)?;
+    Ok(json!({ "done": done }))
 }
 
 fn users(doing: &Doing) -> Done {

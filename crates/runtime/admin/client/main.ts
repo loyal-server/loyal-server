@@ -3,6 +3,7 @@
 import { type Admin, ApiError, get, post, type State } from "./api.ts";
 import { admins } from "./admins.ts";
 import { agents } from "./agents.ts";
+import { appearance } from "./appearance.ts";
 import { audit } from "./audit.ts";
 import { may, setState } from "./change.ts";
 import { data } from "./data.ts";
@@ -14,6 +15,7 @@ import { overview } from "./overview.ts";
 import { hasPasskeys, join, problem, signIn } from "./passkeys.ts";
 import { link } from "./router.ts";
 import { settings } from "./settings.ts";
+import { theme } from "./theme.ts";
 import { users } from "./users.ts";
 
 const app = document.querySelector("#app")!;
@@ -27,6 +29,7 @@ const screens: { path: string; title: string; show: () => Promise<Node[]>; owner
   { path: "/users", title: "Users", show: users },
   { path: "/agents", title: "Agents MCP", show: agents },
   { path: "/settings", title: "Settings", show: settings },
+  { path: "/theme", title: "Theme", show: theme },
   { path: "/logs", title: "Logs", show: logs },
   { path: "/metrics", title: "Metrics", show: metrics },
   { path: "/audit", title: "Audit trail", show: audit },
@@ -62,8 +65,16 @@ function header(admin: Admin | null): Node {
   return h(
     "header",
     {},
-    h("p", { class: "app" }, h("strong", {}, state.app), ` ${state.version}`),
+    h(
+      "p",
+      { class: "app" },
+      // The name of the app follows, so it says nothing more.
+      state.logo && h("img", { class: "logo", src: "/_app/logo", alt: "" }),
+      h("strong", {}, state.app),
+      ` ${state.version}`,
+    ),
     environment(),
+    appearance(),
     admin &&
       h(
         "p",
