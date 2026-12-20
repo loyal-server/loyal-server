@@ -11,11 +11,13 @@ mod compress;
 mod folder;
 mod html;
 mod own_client;
+mod preact;
 mod server;
 mod styles;
 
 pub use compress::compress;
 pub use html::{Need, needs};
+pub use preact::{preact_paths, preact_types};
 
 use std::collections::BTreeMap;
 use std::fmt;

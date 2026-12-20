@@ -8,7 +8,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
 
-use crate::project::FOLDER;
+use crate::project::{FOLDER, TYPES_FOLDER};
 
 const VERSION: &str = "7.0.2";
 /// Of the package for each system, as listed by the npm registry. Nothing that
@@ -187,9 +187,11 @@ pub async fn deprecated_uses(project: &Path, ours: &Path) -> Result<Vec<String>>
             let start = &item["range"]["start"];
             let at = json!({ "textDocument": { "uri": uri }, "position": start });
             let declared = server.ask("textDocument/definition", at).await?;
+            // What Preact deprecates is not ours to warn of.
+            let packages = ours.join(TYPES_FOLDER);
             if !declarations(&declared)
                 .iter()
-                .any(|path| path.starts_with(ours))
+                .any(|path| path.starts_with(ours) && !path.starts_with(&packages))
             {
                 continue;
             }

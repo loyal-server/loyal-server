@@ -985,3 +985,74 @@ test('is anyone', async ({ app }) => {
     let (is_ok, text) = run("check", &project);
     assert!(!is_ok && text.contains("does not have \"boss\""), "{text}");
 }
+
+/// `check` reads the types of the built-in Preact, and those of the project's own
+/// when it has one.
+#[test]
+fn front_ends_can_use_preact_without_installing_it() {
+    let folder = shop();
+    let project = folder.path().join("shop");
+    save(
+        &project,
+        "client/tsconfig.json",
+        r#"{ "extends": "../.loyal-server/client.json", "compilerOptions": { "jsxImportSource": "preact" } }"#,
+    );
+    std::fs::remove_file(project.join("client/main.ts")).unwrap();
+    let page = std::fs::read_to_string(project.join("client/index.html")).unwrap();
+    save(
+        &project,
+        "client/index.html",
+        &page.replace("main.ts", "main.tsx"),
+    );
+    let code = "import { render } from 'preact';
+import { useState } from 'preact/hooks';
+import { signal } from '@preact/signals';
+import { batch } from '@preact/signals-core';
+const count = signal(1);
+function App() {
+  const [name] = useState('a');
+  return <input aria-dropeffect='copy' value={name} onInput={(event) => batch(() => (count.value = event.currentTarget.value.length))} />;
+}
+render(<App />, document.body);
+";
+    save(&project, "client/main.tsx", code);
+    let (is_ok, text) = run("check", &project);
+    assert!(is_ok && text.contains("no problems"), "{text}");
+    let (is_ok, text) = run("build", &project);
+    assert!(is_ok, "{text}");
+
+    save(
+        &project,
+        "client/main.tsx",
+        &code.replace("value={name}", "valeu={name}"),
+    );
+    let (is_ok, text) = run("check", &project);
+    assert!(
+        !is_ok && text.contains("Property 'valeu' does not exist"),
+        "{text}"
+    );
+
+    // With its own, the built-in types are not used.
+    save(
+        &project,
+        "node_modules/preact/package.json",
+        r#"{ "name": "preact", "version": "1.0.0", "main": "index.js", "types": "index.d.ts" }"#,
+    );
+    save(
+        &project,
+        "node_modules/preact/index.js",
+        "export const own = 1;",
+    );
+    save(
+        &project,
+        "node_modules/preact/index.d.ts",
+        "export declare const own: 1;",
+    );
+    save(
+        &project,
+        "client/main.tsx",
+        "import { own } from 'preact';\ndocument.title = String(own);\n",
+    );
+    let (is_ok, text) = run("check", &project);
+    assert!(is_ok, "{text}");
+}

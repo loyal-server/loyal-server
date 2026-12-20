@@ -15,6 +15,7 @@ use rolldown_plugin::{
 
 use crate::assets::{self, Assets};
 use crate::bundler::{self, Importers};
+use crate::preact;
 use crate::styles::Styles;
 use crate::{
     CLIENT_LIBRARY, CLIENT_LIBRARY_CODE, CONFIG, ENDPOINTS, Files, Mode, Problems, folder, html,
@@ -51,6 +52,70 @@ impl Plugin for Library {
     async fn load(&self, _: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
         Ok((args.id == LIBRARY_ID).then(|| HookLoadOutput {
             code: CLIENT_LIBRARY_CODE.into(),
+            ..Default::default()
+        }))
+    }
+
+    fn register_hook_usage(&self) -> HookUsage {
+        HookUsage::ResolveId | HookUsage::Load
+    }
+}
+
+/// Provides Preact to projects that have not installed it.
+#[derive(Debug)]
+struct Preact {
+    project: PathBuf,
+}
+const PREACT_ID: &str = "\0preact:";
+
+impl Plugin for Preact {
+    fn name(&self) -> Cow<'static, str> {
+        "preact".into()
+    }
+
+    async fn resolve_id(
+        &self,
+        context: &PluginContext,
+        args: &HookResolveIdArgs<'_>,
+    ) -> HookResolveIdReturn {
+        if !preact::is_name(args.specifier) {
+            return Ok(None);
+        }
+        if let Some((file, _)) = preact::code(&self.project, args.specifier) {
+            return Ok(Some(HookResolveIdOutput {
+                id: format!("{PREACT_ID}{file}").into(),
+                ..Default::default()
+            }));
+        }
+        // What is built in can use what the project has, which it cannot find
+        // from where it is.
+        if !args
+            .importer
+            .is_some_and(|from| from.starts_with(PREACT_ID))
+        {
+            return Ok(None);
+        }
+        let page = self.project.join(PAGE);
+        let page = page.to_string_lossy();
+        let found = context.resolve(args.specifier, Some(&page), None).await?;
+        Ok(found.ok().map(|found| HookResolveIdOutput {
+            id: found.id.as_str().into(),
+            ..Default::default()
+        }))
+    }
+
+    async fn load(&self, _: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
+        let Some(file) = args.id.strip_prefix(PREACT_ID) else {
+            return Ok(None);
+        };
+        let Some(code) = preact::source(file) else {
+            return Ok(None);
+        };
+        // The file that this names is not part of the program.
+        let code = code.split("//# sourceMappingURL=").next().unwrap_or(code);
+        Ok(Some(HookLoadOutput {
+            code: code.into(),
+            module_type: Some(ModuleType::Js),
             ..Default::default()
         }))
     }
@@ -215,6 +280,9 @@ async fn scripts_to_chunks(
     };
     let plugins = vec![
         Plugin::new_shared(Library),
+        Plugin::new_shared(Preact {
+            project: project.to_path_buf(),
+        }),
         Plugin::new_shared(styles.clone()),
         Plugin::new_shared(importers.clone()),
     ];

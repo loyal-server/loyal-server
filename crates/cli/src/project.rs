@@ -17,10 +17,6 @@ const GENERATED: &[(&str, &str)] = &[
         include_str!("../files/generated/client.d.ts"),
     ),
     (
-        "client.json",
-        include_str!("../files/generated/client.json"),
-    ),
-    (
         "loyal-server.d.ts",
         include_str!("../files/generated/loyal-server.d.ts"),
     ),
@@ -94,8 +90,16 @@ pub fn prepare(project: &Path) -> Result<()> {
         return Err(format!("{} has no app.config.ts", project.display()).into());
     }
     let endpoints = endpoints(&app_build::endpoint_files(project)?);
+    let client = client_settings(project);
     let generated = GENERATED.iter().copied();
-    for (name, text) in generated.chain([("endpoints.d.ts", endpoints.as_str())]) {
+    let preact = app_build::preact_types().iter().copied();
+    let preact = preact.map(|(name, text)| (format!("{TYPES_FOLDER}/{name}"), text));
+    let made = [("endpoints.d.ts", &endpoints), ("client.json", &client)];
+    let all = generated
+        .chain(made.map(|(name, text)| (name, text.as_str())))
+        .map(|(name, text)| (name.to_string(), text))
+        .chain(preact);
+    for (name, text) in all {
         let path = project.join(FOLDER).join(name);
         // Editors reload everything when these files change.
         if std::fs::read(&path).is_ok_and(|current| current == text.as_bytes()) {
@@ -104,6 +108,23 @@ pub fn prepare(project: &Path) -> Result<()> {
         write(&path, text)?;
     }
     Ok(())
+}
+
+/// Where in the folder the types of the built-in Preact are.
+pub const TYPES_FOLDER: &str = "packages";
+
+/// The compiler's settings for the front end, which also say where the types of
+/// Preact are, if the project has not installed it.
+fn client_settings(project: &Path) -> String {
+    let settings = include_str!("../files/generated/client.json");
+    let mut settings: serde_json::Value = serde_json::from_str(settings).expect("is JSON");
+    let paths = app_build::preact_paths(project).into_iter();
+    let paths = paths.map(|(name, types)| {
+        let types = format!("./{TYPES_FOLDER}/{types}");
+        (name.to_string(), serde_json::json!([types]))
+    });
+    settings["compilerOptions"]["paths"] = serde_json::Value::Object(paths.collect());
+    serde_json::to_string_pretty(&settings).expect("is plain data") + "\n"
 }
 
 /// Tells TypeScript which files have endpoints. It reads the rest from them.

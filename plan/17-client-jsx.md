@@ -43,7 +43,7 @@ Preact 11.3.0, `@preact/signals` 2.12.0 and `@preact/signals-core` 1.15.0, all M
 
 ## Steps
 
-1. **Built in.** The files, the fetch command, the build and the types. A project with no `node_modules` builds and checks a page that uses all four names.
+1. **Built in.** The files, the fetch command, the build and the types. A project with no `node_modules` builds and checks a page that uses all four names. *Built:* `preact/fetch.sh` fetches the three packages and refuses another hash than npm's; the files are in `preact/files`, out of the packages' `dist/` folders, with a list of their hashes that a test compares. The build gives them for six import names when the project has nothing installed, and uses the project's `preact` for them where it has one, so that a page has one copy. Their types are written to `.loyal-server/packages/`, and `client.json` gets `paths` to them only for what is missing. Preact's own deprecations are not warned of. Tried with a new project without `node_modules`: `check` passed and caught a misspelled attribute, and signals and hooks updated the page in Chrome, built and under `dev`.
 2. **Use it.** The example app as `main.tsx`, the project that `new` makes, `docs/client.md`, what agents are told, the warning of choice 5, the reference, the notices and a decision in [00-decisions.md](00-decisions.md).
 
 ## Done when
