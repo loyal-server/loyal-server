@@ -1,6 +1,6 @@
 # 20: Key performance indicators
 
-> **Proposed 2026-12-20.** Not approved yet.
+> **Design approved 2026-12-20.**
 
 **Goal:** an app counts what matters to its business, and the dashboard shows it first. The third of [round 2](later/admin-polish-2.md).
 
