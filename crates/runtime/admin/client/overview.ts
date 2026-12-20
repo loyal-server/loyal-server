@@ -166,7 +166,7 @@ function charts({ series, top }: NonNullable<Overview["charts"]>, since: string)
   ];
 }
 
-function content(state: State, found: Overview, since: string): Node[] {
+function content(state: State, found: Overview, who: Active | null, since: string): Node[] {
   const hour = found.lastHour;
   const facts: Node[] = [
     ...fact("App", `${state.app} ${state.version}`),
@@ -203,11 +203,63 @@ function content(state: State, found: Overview, since: string): Node[] {
     news(state.news),
     h("h2", {}, "The last hour"),
     traffic,
+    who ? active(who) : null,
     found.charts
       ? [h("h2", {}, "Over time"), h("p", { class: "filters" }, h("label", { for: "since" }, "Show the last"), select), charts(found.charts, since)]
       : null,
     h("h2", {}, "This server"),
     h("dl", { class: "facts" }, facts),
+  );
+}
+
+interface Active {
+  users: { total: number; list: { email: string; browser: string; used: string }[] } | null;
+  agents: { total: number; list: { name: string | null; email: string | null; calls: number; lastMs: number }[] } | null;
+}
+
+/// Who is using the app. Nothing for an app without users.
+function active({ users, agents }: Active): Node[] {
+  if (!users || !agents) return [];
+  const more = (total: number, shown: number) =>
+    total > shown ? h("p", { class: "hint" }, `The last ${count(shown)} of ${count(total)}.`) : null;
+  return nodes(
+    h("h2", {}, "Active recently"),
+    h("h3", {}, `Users (${count(users.total)})`),
+    users.list.length
+      ? h(
+          "div",
+          { class: "wide" },
+          table(
+            "Users active recently",
+            ["User", "Browser", "Last used, to the hour"],
+            users.list.map((one) => h("tr", {}, h("th", { scope: "row" }, one.email), h("td", {}, one.browser || "–"), h("td", {}, one.used))),
+          ),
+        )
+      : h("p", {}, "No sessions were used in about the last hour."),
+    more(users.total, users.list.length),
+    h("h3", {}, `Agents (${count(agents.total)})`),
+    agents.list.length
+      ? h(
+          "div",
+          { class: "wide" },
+          table(
+            "Agents that called recently",
+            ["Agent", "Of user", "Calls", "Last call"],
+            agents.list.map((one) =>
+              h(
+                "tr",
+                {},
+                h("th", { scope: "row" }, one.name ?? "A disconnected agent"),
+                h("td", {}, one.email ?? "–"),
+                h("td", { class: "number" }, count(one.calls)),
+                h("td", {}, `${new Date(one.lastMs).toISOString().slice(11, 16)} UTC`),
+              ),
+            ),
+            [2],
+          ),
+        )
+      : h("p", {}, "No agents called in the last hour."),
+    more(agents.total, agents.list.length),
   );
 }
 
@@ -255,19 +307,24 @@ function appCard(state: State, card: Card): Node {
 export async function overview(state: State): Promise<Node[]> {
   const asked = new URLSearchParams(location.search).get("since") ?? "";
   const since = TIMES.includes(asked) ? asked : "1h";
-  const load = (background = false) => get<Overview>(withQuery("/api/overview", { since }), background);
+  const load = (background = false) =>
+    Promise.all([
+      get<Overview>(withQuery("/api/overview", { since }), background),
+      get<Active>("/api/active", background).catch(() => null),
+    ]);
   const place = h("div", {});
   // Outside of what is read again, so that the pictures stay.
-  const [found, card] = await Promise.all([load(), get<Card>("/api/card").catch(() => null)]);
-  fill(place, content(state, found, since));
+  const [[found, who], card] = await Promise.all([load(), get<Card>("/api/card").catch(() => null)]);
+  fill(place, content(state, found, who, since));
   const timer = setInterval(async () => {
     if (!place.isConnected) return clearInterval(timer);
     // Not while someone reads or types in it, since it would be replaced.
     if (document.hidden || place.contains(document.activeElement) || place.matches(":hover")) return;
-    const found = await load(true).catch(() => null);
-    if (!found || !place.isConnected) return;
+    const read = await load(true).catch(() => null);
+    if (!read || !place.isConnected) return;
+    const [found, who] = read;
     const open = [...place.querySelectorAll("details[open]")].map((one) => one.getAttribute("data-key"));
-    fill(place, content(state, found, since));
+    fill(place, content(state, found, who, since));
     badge(found.attention.filter((one) => one.kind === "alert").length);
     for (const key of open) place.querySelector(`details[data-key="${key}"]`)?.setAttribute("open", "");
   }, AGAIN);

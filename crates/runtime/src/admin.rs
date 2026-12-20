@@ -6,6 +6,7 @@
 //! the server that apps ship in. The development runtime has a gate of its own,
 //! which lets the developer in.
 
+mod active;
 mod calling;
 mod changing;
 mod data;
@@ -498,6 +499,26 @@ impl Dashboard {
                 }
                 self.admin(&asked, Role::Viewer)?;
                 self.card(path)
+            }
+            active::PATH => {
+                if asked.parts.method != Method::GET {
+                    return Err(wrong_method("GET"));
+                }
+                self.admin(&asked, Role::Viewer)?;
+                let Some(data) = self.data.clone() else {
+                    return Err(not_found());
+                };
+                let read = tokio::task::spawn_blocking(move || active::read(&data)).await;
+                let found = read
+                    .map_err(|error| error.to_string())
+                    .and_then(|found| found);
+                found
+                    .map(|found| json_response(StatusCode::OK, found.to_string()))
+                    .map_err(|problem| {
+                        log_error!("the dashboard cannot read who is active: {problem}");
+                        let status = StatusCode::INTERNAL_SERVER_ERROR;
+                        error(status, "internal", "Internal error")
+                    })
             }
             path if reading::PATHS.contains(&path) => {
                 self.admin(&asked, Role::Viewer)?;

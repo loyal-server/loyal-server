@@ -79,8 +79,14 @@ keys on it, to read a time; each also has its numbers in a table. Then come the
 busiest, slowest and most failing endpoints of that time, with links to their
 logs, and last the version and age of the runtime and what the server holds.
 
+After the last hour's totals come the users and agents that were active
+recently: users whose session was used in about the last hour, with their
+browser, and agents that called in the last hour, with their user. A session's
+use is written down once an hour, so the list can reach back two. Each shows 20
+at most, and how many there are. The admin MCP gets neither list.
+
 The page reads the numbers again each minute, but not while you point at it or
-have something on it in focus.
+have something on it in focus. That does not count as using the dashboard.
 
 ## Alerts
 

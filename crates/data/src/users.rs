@@ -26,6 +26,15 @@ pub const LONGEST: i64 = 90 * DAY;
 /// Use is written down only this often, since every write costs something.
 const EXACT: i64 = HOUR;
 
+/// A session of somebody, for the dashboard.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct ActiveSession {
+    pub email: String,
+    pub browser: String,
+    /// The last use, to the hour.
+    pub used: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct User {
     /// Is never given to anyone else, also not after this user is deleted.
@@ -664,6 +673,37 @@ impl Users {
         })
     }
 
+    /// Sessions of anyone that were used after `since`, the last used first, at
+    /// most `most` of them, and how many there are. Who, in which browser, and
+    /// when, to the hour.
+    pub fn active_sessions(
+        &self,
+        since: i64,
+        now: i64,
+        most: usize,
+    ) -> Result<(u64, Vec<ActiveSession>)> {
+        self.read(|read| {
+            // Those that still work.
+            let from = "FROM sessions JOIN users ON users.id = user
+                WHERE used > max(?1, ?2) AND sessions.created > ?3 AND NOT is_disabled";
+            let ends = params![since, now - IDLE, now - LONGEST];
+            let count = format!("SELECT count(*) {from}");
+            let total: i64 = read.query_row(&count, ends, |row| row.get(0))?;
+            let mut query = read.prepare(&format!(
+                "SELECT email, browser, strftime('%Y-%m-%d %H:00 UTC', used, 'unixepoch') {from}
+                 ORDER BY used DESC, email, hash LIMIT {most}"
+            ))?;
+            let rows = query.query_map(ends, |row| {
+                Ok(ActiveSession {
+                    email: row.get(0)?,
+                    browser: row.get(1)?,
+                    used: row.get(2)?,
+                })
+            })?;
+            Ok((total as u64, rows.collect::<rusqlite::Result<_>>()?))
+        })
+    }
+
     /// The last used first.
     pub fn sessions(&self, id: &str, now: i64) -> Result<Vec<Session>> {
         self.read(|read| {
@@ -1286,6 +1326,30 @@ mod tests {
         assert!(users.passkeys("a").unwrap().is_empty());
         users.delete("b@a.example").unwrap();
         assert!(users.find_passkey(&[3; 16]).unwrap().is_none());
+    }
+
+    #[test]
+    fn recent_sessions_of_everyone_are_counted() {
+        let (_parent, users) = start();
+        for (name, number) in [("a", 1), ("b", 2), ("c", 3)] {
+            let user = User {
+                id: name.into(),
+                email: format!("{name}@a.example"),
+                role: "staff".into(),
+            };
+            users.put(&user, NOW).unwrap();
+            assert!(users.add_session(&new(number), name, NOW).unwrap());
+        }
+        users.touch(&[2; 32], NOW + 100).unwrap();
+        users.set_disabled("c@a.example", true).unwrap();
+        let (total, found) = users.active_sessions(NOW - 1, NOW + 200, 1).unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].email, "b@a.example");
+        let (total, _) = users.active_sessions(NOW + 50, NOW + 200, 20).unwrap();
+        assert_eq!(total, 1);
+        let (total, _) = users.active_sessions(NOW - 1, NOW + LONGEST, 20).unwrap();
+        assert_eq!(total, 0);
     }
 
     #[test]

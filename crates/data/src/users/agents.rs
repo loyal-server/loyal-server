@@ -236,6 +236,16 @@ impl Users {
     }
 
     /// What the user has let this agent do, to show what it asks for in addition.
+    /// Whose grant this is, and what its agent is called, if it is still there.
+    pub fn grant_names(&self, grant: &str) -> Result<Option<(String, String)>> {
+        let sql = "SELECT email, name FROM grants JOIN users ON users.id = user
+             WHERE grants.id = ?";
+        self.read(|read| {
+            let found = read.query_row(sql, [grant], |row| Ok((row.get(0)?, row.get(1)?)));
+            found.optional()
+        })
+    }
+
     pub fn find_grant(&self, id: &str, client: &str, now: i64) -> Result<Option<Grant>> {
         let sql = "SELECT id, scopes, ends FROM grants WHERE user = ? AND client = ? AND ends > ?";
         self.read(|read| {

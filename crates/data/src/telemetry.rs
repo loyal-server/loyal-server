@@ -533,6 +533,20 @@ impl Reader {
         counts.map_err(text)
     }
 
+    /// Each grant with which agents called endpoints since `since_ms`, with the
+    /// time of its last call and how many there were, the last first.
+    pub fn grants_since(&self, since_ms: i64) -> Result<Vec<(String, i64, u64)>> {
+        let sql = "SELECT grant_id, max(id), count(*) FROM requests
+             WHERE id >= ?1 AND grant_id IS NOT NULL AND kind = 0
+             GROUP BY grant_id ORDER BY max(id) DESC";
+        let mut query = self.connection.prepare_cached(sql).map_err(text)?;
+        let rows = query.query_map([since_ms << TIME_SHIFT], |row| {
+            let calls = row.get::<_, i64>(2)? as u64;
+            Ok((row.get(0)?, time_of(row.get(1)?), calls))
+        });
+        rows.and_then(Iterator::collect).map_err(text)
+    }
+
     /// Entries that could not be stored since `since_ms`.
     pub fn dropped(&self, since_ms: i64) -> Result<u64> {
         let query = "SELECT coalesce(sum(count), 0) FROM dropped WHERE minute >= ?1";

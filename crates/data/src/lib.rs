@@ -26,6 +26,7 @@ pub use folder::{ADMINS, ALERTS, AUDIT, Changes, Folder, SYSTEM, Status, TELEMET
 pub use migrations::{Checked, Migration, check, new_name};
 pub use snapshots::{Restore, Snapshot, now};
 pub use system::{Stored, StoredTheme, System};
+pub use users::ActiveSession;
 pub use users::{
     AGENT_ACCESS, Agent, Code, Connected, ConnectedAgent, Exchanged, Grant, Issued, NewCode,
     NewGrant, NewPair, REFRESH_GRACE, Revoked, UserAgent,

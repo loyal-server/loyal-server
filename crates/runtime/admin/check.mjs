@@ -326,6 +326,10 @@ async function agentPages() {
     const shown = await run(`document.body.textContent`);
     if (!shown.includes("List products and their prices.")) throw new Error(`the page shows no calls: ${shown}`);
     await check("connected agents", false);
+    await go("/");
+    await shows("the overview lists the user", `document.querySelector("main").textContent.includes("Active recently") && [...document.querySelectorAll("tbody th")].some((one) => one.textContent === "sam@a.example")`);
+    await shows("the overview lists the agent", `[...document.querySelectorAll("tbody th")].some((one) => one.textContent === "Checking agent")`);
+    await check("overview, with who is active");
     await goTo(`${app}/auth/account`);
     await check("account", false);
   } finally {

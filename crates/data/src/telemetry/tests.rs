@@ -447,3 +447,28 @@ fn minutes_are_added_up_step_by_step() {
     assert!(slowest < 2000.0, "{slowest}");
     assert_eq!(found.names[&(Kind::Endpoint, "a".to_string())].calls, 4);
 }
+
+#[test]
+fn agents_that_called_are_found_by_their_grants() {
+    let parent = TempDir::new().unwrap();
+    let folder = Folder::new(parent.path().join("data"));
+    let mut telemetry = folder.telemetry().unwrap();
+    let call = |at, grant: Option<&str>| Request {
+        grant: grant.map(String::from),
+        ..request(at, "a", 200)
+    };
+    let requests = [
+        call(NOW - 10 * MINUTE, Some("old")),
+        call(NOW, Some("one")),
+        call(NOW + 1, Some("two")),
+        call(NOW + 2, Some("one")),
+        call(NOW + 3, None),
+    ];
+    telemetry.write(&requests, &[]).unwrap();
+    let reader = folder.telemetry_reader().unwrap().unwrap();
+    let found = reader.grants_since(NOW).unwrap();
+    assert_eq!(
+        found,
+        [("one".into(), NOW + 2, 2), ("two".into(), NOW + 1, 1)]
+    );
+}

@@ -346,3 +346,19 @@ pub async fn answer(dashboard: Arc<Dashboard>, request: Request) -> Response<Bod
         Err(never) => match never {},
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Names of browsers and agents, which others choose, must not reach the
+    /// operator's agent.
+    #[test]
+    fn no_tool_reads_who_is_active() {
+        assert!(
+            TOOLS
+                .iter()
+                .all(|(_, path, ..)| *path != super::super::active::PATH)
+        );
+    }
+}
