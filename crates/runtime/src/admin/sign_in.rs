@@ -498,9 +498,12 @@ impl Gate for Passkeys {
         let Some(session) = self.session(asked) else {
             return Ok(None);
         };
-        self.admins
-            .session(&session, now())
-            .map_err(|problem| failed(&problem))
+        // Says the page, when it asks on a timer and not for a person.
+        let found = match asked.parts.headers.contains_key("x-background") {
+            true => self.admins.session_unused(&session, now()),
+            false => self.admins.session(&session, now()),
+        };
+        found.map_err(|problem| failed(&problem))
     }
 
     fn state(&self) -> Value {

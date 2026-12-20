@@ -19,8 +19,12 @@ async function answer<T>(response: Response): Promise<T> {
   return json as T;
 }
 
-export async function get<T>(path: string): Promise<T> {
-  return answer<T>(await fetch(path, { headers: { accept: "application/json" } }));
+/// `background` is for what a page reads on a timer, which does not keep the
+/// session from ending.
+export async function get<T>(path: string, background = false): Promise<T> {
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (background) headers["x-background"] = "1";
+  return answer<T>(await fetch(path, { headers }));
 }
 
 export async function post<T>(path: string, body: unknown = {}): Promise<T> {

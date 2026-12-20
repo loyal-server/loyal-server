@@ -220,6 +220,28 @@ fn sessions_end_when_idle_or_old() {
 }
 
 #[test]
+fn reading_in_the_background_does_not_keep_a_session() {
+    let (_parent, admins) = admins();
+    admins.invite("rob", None, &hash("c1"), NOW).unwrap();
+    admins
+        .join(&hash("c1"), "", "x", &passkey(1), &hash("s1"), NOW)
+        .unwrap();
+    // A page that asks every minute, with nobody there.
+    let mut at = NOW;
+    while at + 60 < NOW + IDLE {
+        at += 60;
+        assert!(admins.session_unused(&hash("s1"), at).unwrap().is_some());
+    }
+    assert!(
+        admins
+            .session_unused(&hash("s1"), NOW + IDLE)
+            .unwrap()
+            .is_none()
+    );
+    assert!(admins.session(&hash("s1"), NOW + IDLE).unwrap().is_none());
+}
+
+#[test]
 fn there_is_always_an_owner() {
     let (_parent, admins) = admins();
     for (name, number) in [("rob", 1), ("sam", 2)] {

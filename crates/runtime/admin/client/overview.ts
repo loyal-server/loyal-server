@@ -209,14 +209,14 @@ function content(state: State, found: Overview, since: string): Node[] {
 export async function overview(state: State): Promise<Node[]> {
   const asked = new URLSearchParams(location.search).get("since") ?? "";
   const since = TIMES.includes(asked) ? asked : "1h";
-  const load = () => get<Overview>(withQuery("/api/overview", { since }));
+  const load = (background = false) => get<Overview>(withQuery("/api/overview", { since }), background);
   const place = h("div", {});
   fill(place, content(state, await load(), since));
   const timer = setInterval(async () => {
     if (!place.isConnected) return clearInterval(timer);
     // Not while someone reads or types in it, since it would be replaced.
     if (document.hidden || place.contains(document.activeElement) || place.matches(":hover")) return;
-    const found = await load().catch(() => null);
+    const found = await load(true).catch(() => null);
     if (!found || !place.isConnected) return;
     const open = [...place.querySelectorAll("details[open]")].map((one) => one.getAttribute("data-key"));
     fill(place, content(state, found, since));

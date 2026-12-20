@@ -626,6 +626,16 @@ impl Admins {
 
     /// Whose session this is, if it has not ended.
     pub fn session(&self, session: &Hash, now: i64) -> Result<Option<Admin>> {
+        self.find_session(session, now, true)
+    }
+
+    /// For what a page asks by itself, which is not use: an unattended page
+    /// must not keep its session from ending.
+    pub fn session_unused(&self, session: &Hash, now: i64) -> Result<Option<Admin>> {
+        self.find_session(session, now, false)
+    }
+
+    fn find_session(&self, session: &Hash, now: i64, is_use: bool) -> Result<Option<Admin>> {
         let found = self.read(|read| {
             let sql = "SELECT admins.id, admins.name, admins.role, used FROM sessions
                  JOIN admins ON admins.id = admin
@@ -638,7 +648,7 @@ impl Admins {
         let Some((admin, used)) = found else {
             return Ok(None);
         };
-        if now - used >= EXACT {
+        if is_use && now - used >= EXACT {
             self.write(|write| {
                 let sql = "UPDATE sessions SET used = ? WHERE hash = ?";
                 write.execute(sql, params![now, session])?;
