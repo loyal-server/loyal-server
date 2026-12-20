@@ -1,0 +1,30 @@
+# After v1: Admin site changes round 2
+
+- in the overviews page
+    - clicking on the light screenshot should open the client site in light mode, clicking on the dark screenshot should open the site in dark mode, and clicking the app title link should opne the site in whatever their system theme is set to.
+    - The last hour section
+        - add "pageviews" to the left of "reqeusts"
+        - in settings view, we need a "KPI's" section where we identify metrics as key performance indicators.  for example, in our orders example app, we need a "conversion" metric when a user makes an order.  we will also want a "purchase" metric for each sku to count how often each sku is orderd x quanity, and also a "total-spend" metric to aggragate total order spend.  this way we can make conversions and total-spend our "key perforamance indicators", and these will show up in the overview, both in their own section with more details funnel information, and in the last hour section
+    - sections should hide if they have no information (attention, active recently, agents etc..)
+- in the endpoints page
+    - clicking on an endpoint opens up that endpoint detail page, we need to also add some metrics reports and visual aids like bar charts and graphs 
+- in the data page
+    - we need a better sql interface, possibly make this a tabbed view with Tables, Query, Migrations, and Snapshots in different views
+    - for the sql editor, import something like codeMirror for the admin page, and add sql language features, highlighting, and autocomplete features.
+- in the users page
+- in the agents mcp page
+    - rename back to just "Agents" (remove MCP from nav label)
+- in the settings page
+    - same as above, fullscreen flexible section cards
+    - key performance indicator UI (mentioned above)
+- in theme page
+    - the "carry to another environment" section is hard to follow.  can we make this simplier and easier for the user to follow?
+- in the left nav
+    - move settings nav item down to the last item at the bottom
+    - move alerts after Metrics
+- in all page, every section runs into eachother and it's hard to digest the information.  instead each section should be cards and we need cards that contain charts/graphs to grow to full width of screen or else shrink to allow two or 3 columns, and flex to fill the available space.
+- in all pages that display tables, we need a table component that allows:
+    - filter on any column, search across entre dataset
+    - sort on any column, obeys filter
+    - pagination by default
+    - fullscreen mode

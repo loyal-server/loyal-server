@@ -1,0 +1,32 @@
+# 19: Tables and SQL
+
+> **Proposed 2026-12-20.** Not approved yet.
+
+**Goal:** an admin finds what they look for in any table, and writes SQL with help. The second of [round 2](later/admin-polish-2.md).
+
+## Scope
+
+- **One table component** for every table of the dashboard: search, a filter for each column, sorting, pages, and full screen. Sorting and search keep the filters.
+- **Data in tabs:** Tables, Query, Migrations, Snapshots, each with its own address.
+- **A simple SQL editor of our own:** highlighting, line numbers, completion of keywords, tables and columns, Ctrl or Cmd with Enter to run, and the last queries of this browser.
+
+## Main choices
+
+1. **Search covers all of the data, not the page shown.** Rows of the app's tables, logs and the audit trail are searched, filtered and sorted by the server. Lists that are whole in the browser, such as users or a query's result, are handled there. A small table shows the same controls.
+2. **Column names come from the schema and values are bound,** never put into the SQL. A search runs as queries do: it cannot write, and stops after 5 seconds. A search over a large table reads all of it, and may stop there.
+3. **The editor is a text field with colors behind it,** written here, with no code of others: the owner chose this over CodeMirror (2026-12-20), since the dashboard holds admin rights. The field stays a real text field, so typing, selecting, undo and screen readers work as anywhere. The colored copy behind it follows it as it scrolls.
+4. **It reads only as much SQL as it must:** words, strings, quoted names, numbers and comments. It does not parse, check or format. Completion offers tables, columns and keywords for the word being typed, and columns first of the tables that the query names.
+
+## Steps
+
+1. **The server** searches, filters and sorts rows, logs and audit entries.
+2. **The component,** on every screen with a table.
+3. **Data's tabs.**
+4. **The editor.**
+
+## Done when
+
+- A value on the last page of a table of 10,000 rows is found by search, and sorting keeps the filter.
+- A column name or value with quotes or SQL in it is only ever data.
+- Every control works by keyboard, also in full screen, and axe-core finds nothing.
+- The editor completes a column of the table that the query names, and Tab still leaves the field when no completion is open.

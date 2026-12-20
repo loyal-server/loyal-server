@@ -1,0 +1,35 @@
+# 18: Dashboard layout and small changes
+
+> **Design approved 2026-12-20.**
+
+**Goal:** each screen is easy to take in, and the small things of [admin site changes, round 2](later/admin-polish-2.md) are done. It is the first of three: [tables and SQL](19-tables-and-sql.md) and [KPIs](20-kpis.md) follow.
+
+## Scope
+
+- **Cards.** Every section of every screen is a card. Cards use the whole width, in as many columns as fit, up to three; a card with a chart or a wide table takes a row when it needs it.
+- **Empty sections hide** where they only inform: attention, active recently, top lists, charts without data, what fired. A section with a form stays, since it is how the first thing is made. This replaces "Nothing needs attention" of [14](14-overview.md).
+- **Menu:** Overview, Endpoints, Data, Users, Agents, Logs, Metrics, Alerts, Theme, Audit trail, Admins, Settings. "Agents MCP" is "Agents" again, and Settings is last.
+- **The app card:** the light picture opens the app in light, the dark one in dark, and the name in the visitor's system setting.
+- **Page views** in the last hour, left of requests.
+- **One endpoint's screen** gets charts over an hour to 30 days: calls, errors and refusals, and response times.
+- **Carrying the theme** to another environment becomes two named steps: download a file here, choose that file there. No text to paste.
+
+## Main choices
+
+1. **A link says light or dark with `?theme=light`, `dark` or `system`.** `theme.js` applies it to that visit and saves nothing, so it does not change a visitor's choice. An app that does not load `theme.js` opens as it always does.
+2. **A page view is a page of the app that a browser loaded.** They are counted apart from other files, under their own name in the minute sums, so no total changes and no table does. An app that changes views without loading a page counts once. There are none from before the upgrade.
+3. **The charts are those of the Overview,** for one endpoint's minutes.
+
+## Steps
+
+1. **Layout.** Cards, hiding, the menu and the name. `check.mjs` on every screen.
+2. **Overview and theme.** The card's three links, `theme.js`, page views, and the two steps of the theme.
+3. **Endpoint charts.** The series for one endpoint, on its screen.
+
+## Done when
+
+- At 1600 pixels wide the Overview shows cards side by side, and at 800 in one column.
+- On an app without users or agents, neither section is there.
+- The dark picture opens the example app dark, and a reload without the link's ending shows the visitor's own choice.
+- Loading the example's page raises page views by one and requests as before.
+- axe-core finds nothing on any screen.
