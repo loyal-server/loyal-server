@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::admins::Admins;
+use crate::alerts::Alerts;
 use crate::audit::{Actor, Audit, NewEntry, operator};
 use crate::database::{Database, Rights};
 use crate::migrations::{self, Applied, Migration, Refused};
@@ -27,6 +28,7 @@ pub const TELEMETRY: &str = "telemetry.db";
 pub const AUDIT: &str = "audit.db";
 /// Admins of the dashboard, which snapshots and restores leave alone too.
 pub const ADMINS: &str = "admin.db";
+pub const ALERTS: &str = "alerts.db";
 /// In the order in which they are copied. What the app stores can refer to
 /// something in the other, so that must be the later state.
 pub const FILES: [&str; 2] = [APP, SYSTEM];
@@ -183,7 +185,7 @@ impl Folder {
     /// The bytes that the databases take, without snapshots. Only asks the system,
     /// and opens no file.
     pub fn size(&self) -> u64 {
-        let files = FILES.into_iter().chain([TELEMETRY, AUDIT, ADMINS]);
+        let files = FILES.into_iter().chain([TELEMETRY, AUDIT, ADMINS, ALERTS]);
         let paths =
             files.flat_map(|file| ["", "-wal"].map(|end| self.path.join(format!("{file}{end}"))));
         paths
@@ -414,6 +416,14 @@ impl Folder {
         self.check_is_whole()?;
         let problem = |problem| format!("{}: {problem}", self.path.join(ADMINS).display());
         Admins::new(self.connect_to(ADMINS)?).map_err(problem)
+    }
+
+    /// Also makes the database if it is not there, and does not need the lock.
+    pub fn alerts(&self) -> Result<Alerts> {
+        self.create().map_err(|error| self.problem(error))?;
+        self.check_is_whole()?;
+        let problem = |problem| format!("{}: {problem}", self.path.join(ALERTS).display());
+        Alerts::new(self.connect_to(ALERTS)?).map_err(problem)
     }
 
     /// `None` if nothing was recorded yet. Works while the server writes.
@@ -670,7 +680,7 @@ impl Folder {
         self.lock()?;
         // Nothing else, in case somebody keeps other files there. The log goes
         // first: without its database it would be of no use.
-        for file in FILES.into_iter().chain([TELEMETRY, AUDIT, ADMINS]) {
+        for file in FILES.into_iter().chain([TELEMETRY, AUDIT, ADMINS, ALERTS]) {
             for end in ["-wal", "-shm", "", NEW] {
                 let path = self.path.join(format!("{file}{end}"));
                 remove(&path).map_err(|error| format!("{}: {error}", path.display()))?;

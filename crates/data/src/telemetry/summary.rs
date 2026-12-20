@@ -211,11 +211,22 @@ impl Reader {
 
     /// For each kind and name, all minutes from `since_ms` on together.
     pub fn summaries(&self, since_ms: i64) -> Result<BTreeMap<(Kind, String), Summary>> {
+        self.summaries_between(since_ms, i64::MAX)
+    }
+
+    /// As [`Self::summaries`], of the minutes before the one of `until_ms`.
+    pub fn summaries_between(
+        &self,
+        since_ms: i64,
+        until_ms: i64,
+    ) -> Result<BTreeMap<(Kind, String), Summary>> {
         let query = "SELECT calls, errors, refused, limited, took, queued, writing, memory,
                 kind, name
-            FROM minutes WHERE minute >= ?1";
+            FROM minutes WHERE minute >= ?1 AND minute < ?2";
         let mut statement = self.connection.prepare(query).map_err(text)?;
-        let mut rows = statement.query([since_ms / 60_000]).map_err(text)?;
+        let mut rows = statement
+            .query([since_ms / 60_000, until_ms / 60_000])
+            .map_err(text)?;
         let mut all: BTreeMap<(Kind, String), Summary> = BTreeMap::new();
         while let Some(row) = rows.next().map_err(text)? {
             let summary = read(row).map_err(text)?;

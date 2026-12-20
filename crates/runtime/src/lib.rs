@@ -4,6 +4,7 @@
 
 mod address;
 mod admin;
+mod alerts;
 mod app;
 mod auth;
 mod browser;
@@ -53,6 +54,7 @@ pub use admin::{
     ENVIRONMENT_NAME, Gate, Passkeys, Place as AdminPlace, Running as RunningApp,
     new_code as admin_code, serve as serve_admin,
 };
+pub use alerts::watch_alerts;
 pub use app::{App, Client, Endpoint, credentials};
 pub use auth::agents::host as agent_host;
 pub use auth::{

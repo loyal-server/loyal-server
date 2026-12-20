@@ -34,7 +34,7 @@ Not in scope: webhooks, email or anything else sent out (the owner, 2026-12-20: 
 2. **Shares and times need enough calls.** Below 20 calls in the window, they neither fire nor clear.
 3. **The server checks the rules once a minute,** over whole minutes. So an alert is at most about two minutes late, and fires also when no dashboard is open.
 4. **An alert is one firing:** from when the rule first matches until it first does not. It keeps the highest value, or the lowest for "below". History is kept for 90 days.
-5. **Rules and history are in `admin.db`,** outside snapshots, like the agent switches (decision 63). A restore must not bring back old rules or erase what fired.
+5. **Rules and history are in `alerts.db`,** a file of their own, outside snapshots. A restore must not bring back old rules or erase what fired. They were planned for `admin.db` (changed while building step 1): a server refuses a file from a newer version, and no snapshot holds `admin.db`, so going back to 0.1.0 would have failed. An older server ignores `alerts.db`.
 6. **No rules to start with.** The fixed attention list stays, and firing alerts are added to it.
 7. **`viewer` sees, `admin` and `owner` change rules.** Changes are in the audit trail, and ask for confirmation in production. Firings are not audit entries, since nobody did them.
 8. **At most 50 rules.**
@@ -49,7 +49,7 @@ Each new firing also writes a warning to the server's log, so that whoever colle
 
 ## Steps
 
-1. **Rules and checking.** The tables, the thread and its log line, tested with sums put in by the test.
+1. **Rules and checking.** The tables, the thread and its log line, tested with sums put in by the test. *Built:* `alert_rules` and `alerts` in `alerts.db`, which is made with the first rule, and a thread that checks them 10 seconds into each minute. Two additions to the choices: a rule waits until the server has been up for its whole window, or "calls below 1" would fire at each start; and "all endpoints" means calls of endpoints, without files and the server's own pages. `dev` checks the rules too, without knowing which endpoints are gone, since its app changes while it runs. Tests put sums in and check at chosen times. With the real program, "calls below 1 in 5 minutes" fired 6 minutes after the start, and wrote its warning to the log.
 2. **The API and the screen.** The list, the form, pause, history, the menu's number and the attention list.
 3. **Checks and docs.** `check.mjs` with a rule that fires, and [operating](../docs/operating.md).
 

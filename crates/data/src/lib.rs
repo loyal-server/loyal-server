@@ -2,6 +2,7 @@
 //! CLI uses this too, so nothing here can run app code.
 
 pub mod admins;
+pub mod alerts;
 pub mod audit;
 mod browse;
 mod database;
@@ -21,7 +22,7 @@ pub use database::{
     Database, Problem, Query, Rights, Transaction, Value as DatabaseValue, Want,
     starts_like_a_write as looks_like_a_write,
 };
-pub use folder::{ADMINS, AUDIT, Changes, Folder, SYSTEM, Status, TELEMETRY};
+pub use folder::{ADMINS, ALERTS, AUDIT, Changes, Folder, SYSTEM, Status, TELEMETRY};
 pub use migrations::{Checked, Migration, check, new_name};
 pub use snapshots::{Restore, Snapshot, now};
 pub use system::{Stored, StoredTheme, System};

@@ -802,6 +802,9 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
     let listener = runtime::listen(socket)?;
     if let Some(data) = &data {
         runtime::snapshot_daily(data.clone());
+        let names = endpoints.app().endpoints.iter();
+        let names = names.map(|endpoint| endpoint.name.clone()).collect();
+        runtime::watch_alerts(data.clone(), Some(names));
     }
     let address = listener.local_addr().map_err(|error| error.to_string())?;
     let space = if at.is_empty() { "  " } else { " " };

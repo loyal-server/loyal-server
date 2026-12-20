@@ -144,6 +144,9 @@ async fn run(port: &str, admin: &str, data: Arc<Folder>) -> Result<()> {
                         if !is_recording && (data.has_data() || data.has(app_data::SYSTEM)) {
                             is_recording = true;
                             let keep = KeepTelemetry::parse(None, None)?;
+                            // The app's endpoints change while this runs, so no
+                            // rule is taken to name one that is gone.
+                            runtime::watch_alerts(data.clone(), None);
                             if let Err(problem) = runtime::start_telemetry(&data, keep) {
                                 eprintln!("requests are not recorded: {problem}");
                             }
