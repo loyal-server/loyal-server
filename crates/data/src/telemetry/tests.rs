@@ -405,3 +405,45 @@ fn an_agent_s_calls_are_found_by_its_grant() {
     assert_eq!(activity("g2"), (1, 0));
     assert_eq!(activity("g3"), (0, 0));
 }
+
+#[test]
+fn minutes_are_added_up_step_by_step() {
+    let parent = TempDir::new().unwrap();
+    let folder = Folder::new(parent.path().join("data"));
+    let mut telemetry = folder.telemetry().unwrap();
+    let reader = folder.telemetry_reader().unwrap().unwrap();
+    let summary = |calls, micros: i64| {
+        let mut took = Times::default();
+        (0..calls).for_each(|_| took.add(micros));
+        Summary {
+            calls,
+            errors: 1,
+            took,
+            ..Summary::default()
+        }
+    };
+    // A minute that starts a step of 15.
+    let start = NOW / MINUTE / 15 * 15;
+    let endpoint = |minute, name: &str| (minute, Kind::Endpoint, name.into());
+    let mut all = std::collections::BTreeMap::new();
+    all.insert(endpoint(start, "a"), summary(3, 1000));
+    all.insert(endpoint(start + 14, "b"), summary(2, 1000));
+    all.insert((start + 1, Kind::File, String::new()), summary(5, 900_000));
+    all.insert(endpoint(start - 30, "a"), summary(1, 1000));
+    // Before the first step, and after the last.
+    all.insert(endpoint(start - 31, "a"), summary(100, 1000));
+    all.insert(endpoint(start + 15, "a"), summary(100, 1000));
+    telemetry.add_summaries(&all).unwrap();
+
+    let found = reader.over_time((start + 3) * MINUTE, 15, 3).unwrap();
+    let steps: Vec<_> = found
+        .buckets
+        .iter()
+        .map(|one| (one.start_ms / MINUTE - start, one.calls, one.errors))
+        .collect();
+    assert_eq!(steps, [(-30, 1, 1), (-15, 0, 0), (0, 10, 3)]);
+    // Files are calls, but their times are left out.
+    let slowest = found.buckets[2].took.percentile(1.0).unwrap();
+    assert!(slowest < 2000.0, "{slowest}");
+    assert_eq!(found.names[&(Kind::Endpoint, "a".to_string())].calls, 4);
+}

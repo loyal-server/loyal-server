@@ -2,11 +2,11 @@
 //! and the audit trail. All of it is read from files that the server writes, as
 //! `my-app logs`, `stats` and `audit` read them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use app_data::audit::Filter as AuditFilter;
-use app_data::telemetry::{Filter, Recorded};
+use app_data::telemetry::{Filter, Kind, Reader, Recorded, Summary, Times};
 use app_data::{AUDIT, Folder, SYSTEM, State};
 use axum::body::Body;
 use axum::http::{Method, Response, StatusCode};
@@ -70,7 +70,13 @@ fn limit(query: &HashMap<String, String>) -> usize {
 }
 
 /// Reads wait for the disk.
-pub async fn answer(data: Option<Arc<Folder>>, asked: Asked, started: i64) -> Answer {
+/// `problems` counts the known security problems of this runtime.
+pub async fn answer(
+    data: Option<Arc<Folder>>,
+    asked: Asked,
+    started: i64,
+    problems: usize,
+) -> Answer {
     if asked.parts.method != Method::GET {
         return Err(wrong_method("GET"));
     }
@@ -82,7 +88,7 @@ pub async fn answer(data: Option<Arc<Folder>>, asked: Asked, started: i64) -> An
             return Err(error(StatusCode::NOT_FOUND, "no_data", message));
         };
         match path.as_str() {
-            "/api/overview" => overview(&data, started),
+            "/api/overview" => overview(&data, &query, started, problems),
             "/api/logs" => logs(&data, &query),
             "/api/stats" => stats(&data, &query),
             _ => audit(&data, &query),
@@ -94,13 +100,93 @@ pub async fn answer(data: Option<Arc<Folder>>, asked: Asked, started: i64) -> An
     Ok(json_response(StatusCode::OK, value.to_string()))
 }
 
-fn overview(data: &Folder, started: i64) -> Done {
-    let hour = report::now() - 3_600_000;
+/// The times that the overview can show: their name, the minutes of each step,
+/// and how many steps.
+const SPANS: [(&str, i64, usize); 4] = [
+    ("1h", 1, 60),
+    ("24h", 15, 96),
+    ("7d", 120, 84),
+    ("30d", 360, 120),
+];
+/// Endpoints in each of the top lists.
+const TOP: usize = 5;
+/// Errors need attention above this share of the calls, in percent, once there
+/// are enough calls to say.
+const MANY_ERRORS: i64 = 5;
+const ENOUGH_CALLS: i64 = 20;
+
+/// The endpoints with the most of something, those with none left out.
+fn top(
+    names: &BTreeMap<(Kind, String), Summary>,
+    by: impl Fn(&Summary) -> f64,
+    show: impl Fn(&Summary) -> Value,
+) -> Vec<Value> {
+    let mut found: Vec<_> = names
+        .iter()
+        .filter(|((kind, _), summary)| *kind == Kind::Endpoint && by(summary) > 0.0)
+        .map(|((_, name), summary)| (by(summary), name, summary))
+        .collect();
+    // Those that are equal stay in the order of their names.
+    found.sort_by(|one, other| other.0.total_cmp(&one.0));
+    found
+        .into_iter()
+        .take(TOP)
+        .map(|(_, name, summary)| json!({ "name": name, "value": show(summary) }))
+        .collect()
+}
+
+fn charts(reader: &Reader, since: &str, now: i64) -> std::result::Result<Value, Response<Body>> {
+    let (_, minutes, count) = SPANS
+        .iter()
+        .find(|(name, ..)| *name == since)
+        .ok_or_else(|| invalid("Give 1h, 24h, 7d or 30d"))?;
+    let found = reader
+        .over_time(now, *minutes, *count)
+        .map_err(|problem| failed(&problem))?;
+    let milliseconds = |took: &Times, share| took.percentile(share).map(|micros| micros / 1000.0);
+    let series: Vec<Value> = found
+        .buckets
+        .iter()
+        .map(|bucket| {
+            json!({
+                "startMs": bucket.start_ms,
+                "calls": bucket.calls,
+                "errors": bucket.errors,
+                "refused": bucket.refused,
+                "p50Ms": milliseconds(&bucket.took, 0.5),
+                "p95Ms": milliseconds(&bucket.took, 0.95),
+            })
+        })
+        .collect();
+    let slow = |summary: &Summary| milliseconds(&summary.took, 0.95).unwrap_or_default();
+    Ok(json!({
+        "series": series,
+        "stepMs": minutes * 60_000,
+        "top": {
+            "calls": top(&found.names, |one| one.calls as f64, |one| one.calls.into()),
+            "slow": top(&found.names, slow, |one| slow(one).into()),
+            "errors": top(&found.names, |one| one.errors as f64, |one| one.errors.into()),
+        },
+    }))
+}
+
+fn overview(data: &Folder, query: &HashMap<String, String>, started: i64, problems: usize) -> Done {
+    let now = report::now();
+    let hour = now - 3_600_000;
+    let since = query.get("since").map_or("1h", String::as_str);
+    if !SPANS.iter().any(|(name, ..)| *name == since) {
+        return Err(invalid("Give 1h, 24h, 7d or 30d"));
+    }
     let mut value = json!({
         "startedMs": started,
-        "nowMs": report::now(),
+        "nowMs": now,
         "dataBytes": data.size(),
     });
+    // What needs an admin, the most urgent first, and where to look.
+    let mut attention = Vec::new();
+    if problems > 0 {
+        attention.push(json!({ "kind": "security", "count": problems }));
+    }
     if let Some(reader) = data
         .telemetry_reader()
         .map_err(|problem| failed(&problem))?
@@ -114,6 +200,21 @@ fn overview(data: &Folder, started: i64) -> Done {
             limits += summary.limited;
         }
         let dropped = reader.dropped(hour).map_err(|problem| failed(&problem))?;
+        if dropped > 0 {
+            attention.push(json!({ "kind": "dropped", "count": dropped, "where": "/metrics" }));
+        }
+        if calls >= ENOUGH_CALLS && errors * 100 > calls * MANY_ERRORS {
+            attention.push(json!({
+                "kind": "errors",
+                "count": errors,
+                "calls": calls,
+                "where": "/logs?errors=1&since=1h",
+            }));
+        }
+        if limits > 0 {
+            attention.push(json!({ "kind": "limits", "count": limits, "where": "/metrics" }));
+        }
+        value["charts"] = charts(&reader, since, now)?;
         value["lastHour"] = json!({
             "calls": calls,
             "errors": errors,
@@ -141,6 +242,7 @@ fn overview(data: &Folder, started: i64) -> Done {
             "disabled": disabled,
         });
     }
+    value["attention"] = attention.into();
     let admins = data.admins().and_then(|admins| admins.list());
     value["admins"] = admins.map_err(|problem| failed(&problem))?.len().into();
     Ok(value)

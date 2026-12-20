@@ -90,6 +90,25 @@ impl Summary {
     }
 }
 
+/// One step of a time, for a chart. Calls of all kinds, and how long those of
+/// endpoints took, since files would hide them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bucket {
+    pub start_ms: i64,
+    pub calls: i64,
+    pub errors: i64,
+    pub refused: i64,
+    pub took: Times,
+}
+
+/// The same minutes, step by step and for each name.
+#[derive(Debug, Default)]
+pub struct OverTime {
+    /// Every step, oldest first, also those in which nothing happened.
+    pub buckets: Vec<Bucket>,
+    pub names: BTreeMap<(Kind, String), Summary>,
+}
+
 /// Which row a summary belongs to: a minute since 1970, a kind and a name.
 pub type Key = (i64, Kind, String);
 
@@ -154,6 +173,42 @@ fn read(row: &rusqlite::Row) -> rusqlite::Result<Summary> {
 }
 
 impl Reader {
+    /// The `count` steps of `minutes` each that end with the one of `now_ms`.
+    pub fn over_time(&self, now_ms: i64, minutes: i64, count: usize) -> Result<OverTime> {
+        let last = now_ms / 60_000 / minutes * minutes;
+        let first = last - (count as i64 - 1) * minutes;
+        let mut found = OverTime {
+            buckets: (0..count as i64)
+                .map(|step| Bucket {
+                    start_ms: (first + step * minutes) * 60_000,
+                    ..Bucket::default()
+                })
+                .collect(),
+            names: BTreeMap::new(),
+        };
+        let query = "SELECT calls, errors, refused, limited, took, queued, writing, memory,
+                kind, name, minute
+            FROM minutes WHERE minute >= ?1 AND minute < ?2";
+        let mut statement = self.connection.prepare(query).map_err(text)?;
+        let range = [first, last + minutes];
+        let mut rows = statement.query(range).map_err(text)?;
+        while let Some(row) = rows.next().map_err(text)? {
+            let summary = read(row).map_err(text)?;
+            let kind = Kind::of(row.get(8).map_err(text)?);
+            let minute: i64 = row.get(10).map_err(text)?;
+            let bucket = &mut found.buckets[((minute - first) / minutes) as usize];
+            bucket.calls += summary.calls;
+            bucket.errors += summary.errors;
+            bucket.refused += summary.refused;
+            if kind == Kind::Endpoint {
+                bucket.took.merge(&summary.took);
+            }
+            let key = (kind, row.get(9).map_err(text)?);
+            found.names.entry(key).or_default().merge(&summary);
+        }
+        Ok(found)
+    }
+
     /// For each kind and name, all minutes from `since_ms` on together.
     pub fn summaries(&self, since_ms: i64) -> Result<BTreeMap<(Kind, String), Summary>> {
         let query = "SELECT calls, errors, refused, limited, took, queued, writing, memory,

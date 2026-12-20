@@ -470,7 +470,9 @@ impl Dashboard {
             }
             path if reading::PATHS.contains(&path) => {
                 self.admin(&asked, Role::Viewer)?;
-                reading::answer(self.data.clone(), asked, self.started).await
+                let news = self.updates.as_ref().and_then(|updates| updates.news());
+                let problems = news.map_or(0, |news| news.problems.len());
+                reading::answer(self.data.clone(), asked, self.started, problems).await
             }
             _ => {
                 // Nobody learns what there is before signing in.

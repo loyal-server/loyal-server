@@ -49,7 +49,7 @@ The charts use the theme's accent, and the fixed problem color for errors. Error
 
 ## Steps
 
-1. **Numbers.** The series and top endpoints in the data crate, and `/api/overview` with `since` and `attention`.
+1. **Numbers.** The series and top endpoints in the data crate, and `/api/overview` with `since` and `attention`. *Built:* one pass over the minutes makes both the steps and the sums for each name. The answer has `charts`, with `series`, `stepMs` and `top`, and `attention`. Without telemetry there are no `charts`, and `attention` names security problems only. The last step is the running one, so it holds less than the others. A test with 30 days of five endpoints answers in under 0.4 s, in a debug build.
 2. **The page.** The attention list, the charts with their tables, the top lists, and reloading.
 3. **Checks and docs.** `check.mjs` on the Overview with traffic and without, and [operating](../docs/operating.md).
 

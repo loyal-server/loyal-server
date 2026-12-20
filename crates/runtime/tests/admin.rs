@@ -1750,3 +1750,57 @@ fn admins_change_the_theme() {
         "{audit}"
     );
 }
+
+#[test]
+fn the_overview_shows_times_and_what_needs_attention() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    // Thirty days of five names, one of which fails often.
+    {
+        let folder = app_data::Folder::new(data);
+        let mut telemetry = folder.telemetry().unwrap();
+        let mut all = std::collections::BTreeMap::new();
+        for ago in 0..30 * 24 * 60 {
+            for (name, errors) in [("a", 0), ("b", 1), ("c", 0), ("d", 0), ("e", 0)] {
+                let mut took = app_data::telemetry::Times::default();
+                took.add(if name == "c" { 80_000 } else { 2_000 });
+                let summary = app_data::telemetry::Summary {
+                    calls: 2,
+                    errors,
+                    took,
+                    ..Default::default()
+                };
+                let kind = app_data::telemetry::Kind::Endpoint;
+                all.insert((now / 60_000 - ago, kind, name.to_string()), summary);
+            }
+        }
+        telemetry.add_summaries(&all).unwrap();
+    }
+    let server = Server::start(data, &[]);
+    let code = server.code.clone().unwrap();
+    let cookie = server.join(&Authenticator::new(1), &code, "rob");
+
+    for (since, steps) in [("1h", 60), ("24h", 96), ("7d", 84), ("30d", 120)] {
+        let started = std::time::Instant::now();
+        let found = server.get(&format!("/api/overview?since={since}"), &cookie);
+        let took = started.elapsed();
+        let found = found.json();
+        let series = found["charts"]["series"].as_array().unwrap();
+        assert_eq!(series.len(), steps, "{since}");
+        println!("{since}: {took:?}");
+    }
+    let found = server.get("/api/overview?since=24h", &cookie).json();
+    let top = &found["charts"]["top"];
+    assert_eq!(top["errors"].as_array().unwrap().len(), 1, "{top}");
+    assert_eq!(top["errors"][0]["name"], "b");
+    assert_eq!(top["slow"][0]["name"], "c");
+    assert!(top["slow"][0]["value"].as_f64().unwrap() > 70.0, "{top}");
+    let attention = &found["attention"];
+    assert_eq!(attention[0]["kind"], "errors", "{attention}");
+    assert_eq!(attention.as_array().unwrap().len(), 1, "{attention}");
+    assert_eq!(server.get("/api/overview?since=2h", &cookie).status, 400);
+}

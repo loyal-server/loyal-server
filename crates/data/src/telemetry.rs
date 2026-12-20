@@ -546,7 +546,7 @@ impl Reader {
 
 mod summary;
 
-pub use summary::{Key, Summary, Times};
+pub use summary::{Bucket, Key, OverTime, Summary, Times};
 
 #[cfg(test)]
 mod tests;
