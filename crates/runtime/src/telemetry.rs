@@ -9,7 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 use app_data::Folder;
 use std::collections::BTreeMap;
 
-use app_data::telemetry::{Key, Kind, NewLine, Request, SUMMARY_DAYS, Summary, Telemetry, time_of};
+use app_data::telemetry::{
+    Key, Kind, NewLine, PAGE_VIEWS, Request, SUMMARY_DAYS, Summary, Telemetry, time_of,
+};
 
 use crate::Result;
 use crate::log::{Level, log_warn};
@@ -178,6 +180,7 @@ const LIMITS: [&str; 7] = [
 fn count(summaries: &mut BTreeMap<Key, Summary>, request: &Request) {
     // Files, and pages that are not there, would make a row for each name.
     let name = match (request.kind, request.status) {
+        (Kind::File, _) if request.name == PAGE_VIEWS => request.name.clone(),
         (Kind::File, _) | (Kind::Page, 404) => String::new(),
         _ => request.name.clone(),
     };

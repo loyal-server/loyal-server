@@ -34,7 +34,7 @@ interface Overview {
   startedMs: number;
   nowMs: number;
   dataBytes: number;
-  lastHour?: { calls: number; errors: number; refused: number; limits: number; dropped: number };
+  lastHour?: { views: number; calls: number; errors: number; refused: number; limits: number; dropped: number };
   users?: { accounts: number; invited: number; disabled: number };
   admins: number;
   attention: Attention[];
@@ -195,6 +195,7 @@ function content(state: State, found: Overview, who: Active | null, since: strin
           h(
             "ul",
             { class: "numbers" },
+            h("li", {}, h("strong", {}, count(hour.views)), " page views"),
             h("li", {}, h("strong", {}, count(hour.calls)), " requests"),
             h("li", { class: hour.errors ? "bad" : null }, h("strong", {}, count(hour.errors)), " errors"),
             h("li", {}, h("strong", {}, count(hour.refused)), " refused"),
@@ -299,30 +300,31 @@ interface Card {
 /// Which app this is, as its users see it. A click on it opens the app.
 function appCard(state: State, card: Card): Node {
   const outside = { target: "_blank", rel: "noopener noreferrer" };
+  // Apps that load /_app/theme.js show what the link asks for, for that visit.
+  const opened = (mode: string) => `${card.url}?theme=${mode}`;
   return h(
     "section",
     { class: "card" },
-    h(
-      "a",
-      { class: "card-app", href: card.url, ...outside },
-      h("h2", {}, state.app),
-      h("p", {}, state.environment ?? "Environment not named, treated as production"),
-      card.pictures.length
-        ? h(
-            "div",
-            { class: "pictures" },
-            card.pictures.map((mode) =>
+    h("h2", {}, h("a", { class: "card-app", href: opened("system"), ...outside }, state.app, h("span", { class: "hidden" }, ", opens in a new tab"))),
+    h("p", {}, state.environment ?? "Environment not named, treated as production"),
+    card.pictures.length
+      ? h(
+          "div",
+          { class: "pictures" },
+          card.pictures.map((mode) =>
+            h(
+              "figure",
+              {},
               h(
-                "figure",
-                {},
-                h("img", { src: `/api/card/${mode}.png`, width: 320, height: 200, alt: `The landing page, ${mode}` }),
-                h("figcaption", {}, mode === "light" ? "Light" : "Dark"),
+                "a",
+                { href: opened(mode), ...outside },
+                h("img", { src: `/api/card/${mode}.png`, width: 320, height: 200, alt: `Open the app in ${mode}, in a new tab` }),
               ),
+              h("figcaption", {}, mode === "light" ? "Light" : "Dark"),
             ),
-          )
-        : null,
-      h("span", { class: "hidden" }, "Opens in a new tab"),
-    ),
+          ),
+        )
+      : null,
     h("p", {}, h("code", {}, card.url), card.repository ? [" · ", h("a", { href: card.repository, ...outside }, "Source code")] : null),
     card.onThisComputer
       ? h("p", { class: "hint" }, "PUBLIC_URL is not set, so this reaches the app only from its own computer, or with its port forwarded.")

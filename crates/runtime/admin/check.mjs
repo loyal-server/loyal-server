@@ -373,7 +373,8 @@ try {
   await pause(6000);
   await go("/");
   await check("overview");
-  await shows("the card opens the app in a new tab", `document.querySelector("a.card-app")?.target === "_blank"`);
+  await shows("the card opens the app in a new tab", `document.querySelector("a.card-app")?.target === "_blank" && document.querySelector("a.card-app").search === "?theme=system"`);
+  await shows("each picture opens the app its way", `[...document.querySelectorAll(".pictures a")].every((one) => one.target === "_blank" && one.search === "?theme=" + one.parentElement.textContent.toLowerCase())`);
   await shows("the card's pictures load", `[...document.querySelectorAll(".pictures img")].every((one) => one.complete && one.naturalWidth > 0)`);
   // axe says nothing of a chart that draws nothing.
   const empty = await run(`[...document.querySelectorAll(".chart svg")].filter((one) => !one.querySelector(".mark, .line[d]") || !one.querySelector(".grid")).length`);

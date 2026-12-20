@@ -20,7 +20,7 @@ interface Row {
 }
 
 function name(row: Row): Node | string {
-  if (row.kind === "file") return "(files)";
+  if (row.kind === "file") return row.name === "views" ? "(page views)" : "(files)";
   if (row.kind === "page" && !row.name) return "(pages that are not there)";
   if (row.kind === "endpoint") return link(withQuery("/logs", { endpoint: row.name }), row.name);
   return row.name;

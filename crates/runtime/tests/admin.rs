@@ -1905,3 +1905,45 @@ fn the_card_shows_the_app_to_admins_only() {
     assert_eq!(server.get("/api/card/dark.png", &rob).status, 404);
     assert_eq!(server.get("/api/card/../light.png", &rob).status, 404);
 }
+
+#[test]
+fn page_views_are_counted_apart_from_files() {
+    let folder = TempDir::new().unwrap();
+    let mut files = Files::from([(SERVER.to_string(), APP.into())]);
+    files.insert("client/index.html".into(), "<p>page".into());
+    files.insert("client/a.txt".into(), "text".into());
+    let server = Server::start_files(folder.path(), &[], files);
+    let code = server.code.clone().unwrap();
+    let rob = server.join(&Authenticator::new(1), &code, "rob");
+    let app = |request: &str| {
+        let mut stream = TcpStream::connect(&server.app).unwrap();
+        write!(
+            stream,
+            "{request} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    for request in [
+        "GET /",
+        "GET /?theme=dark",
+        "GET /a.txt",
+        "HEAD /",
+        "GET /nothing.js",
+    ] {
+        app(request);
+    }
+    // The writer adds them up every few seconds.
+    let started = std::time::Instant::now();
+    loop {
+        let hour = server.get("/api/overview", &rob).json()["lastHour"].clone();
+        if hour["views"] == 2 {
+            assert_eq!(hour["calls"], 5, "{hour}");
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 20, "{hour}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}

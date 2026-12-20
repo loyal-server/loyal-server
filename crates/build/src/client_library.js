@@ -64,6 +64,9 @@ export const signOut = async () => {
 const THEME = "loyal-server-theme";
 const isMode = (choice) => choice === "light" || choice === "dark";
 export const getTheme = () => {
+  // What the page shows, which a link can have chosen for this visit.
+  const shown = globalThis.document?.documentElement.dataset.theme;
+  if (isMode(shown) || shown === "system") return shown;
   try {
     const choice = localStorage.getItem(THEME);
     if (isMode(choice)) return choice;

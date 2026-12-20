@@ -23,7 +23,7 @@
 ## Steps
 
 1. **Layout.** Cards, hiding, the menu and the name. `check.mjs` on every screen. *Built:* one function makes a card of each heading and what follows it, on every screen. A card takes a row if it has a table of four columns or more, or a block of code. Charts draw at the width that they have, so their labels stay readable in a narrow card. On the Overview, attention, the last hour, each list of who is active, each chart and each top list are left out when empty, and so is what fired on Alerts; the choice of time stays, to reach another. `check.mjs` finds nothing on any screen; at 1600 pixels there are up to three cards in a row, at 800 one.
-2. **Overview and theme.** The card's three links, `theme.js`, page views, and the two steps of the theme.
+2. **Overview and theme.** The card's three links, `theme.js`, page views, and the two steps of the theme. *Built:* the name and each picture link to the app with `?theme=`, which `theme.js` applies and does not save; `getTheme` says what the page shows, so that an app's own selector agrees. A page view is a `GET` of an HTML file of the app that was answered or unchanged, summed under its own name, and shown as "(page views)" in the metrics. The theme is carried by downloading a file and choosing it on the other dashboard; pasting text is gone. Tried in headless Chrome: each link's choice on the example app, and choosing a good and a wrong file.
 3. **Endpoint charts.** The series for one endpoint, on its screen.
 
 ## Done when

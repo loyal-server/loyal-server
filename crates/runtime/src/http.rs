@@ -45,6 +45,7 @@ use crate::telemetry;
 use crate::text::printable;
 use crate::theme;
 use crate::{DATA_DIR, Result, query};
+use app_data::telemetry::PAGE_VIEWS;
 
 /// Followed by the name of an endpoint. Our own client uses this, so that pages do
 /// not have to contain a list of all endpoints.
@@ -527,7 +528,15 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return wrong_method("GET, HEAD");
     }
-    server.site.respond(&file, request.method(), headers)
+    let response = server.site.respond(&file, request.method(), headers);
+    // Also one that the browser still had. Errors keep their path.
+    let is_page = file.ends_with(".html")
+        && request.method() == Method::GET
+        && matches!(response.status(), StatusCode::OK | StatusCode::NOT_MODIFIED);
+    if is_page {
+        request::note(|facts| facts.name = Some(PAGE_VIEWS.into()));
+    }
+    response
 }
 
 pub fn wrong_method(allowed: &str) -> Response<Body> {

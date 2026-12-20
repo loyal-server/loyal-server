@@ -37,6 +37,7 @@ fn megabytes(bytes: i64) -> String {
 
 fn name(kind: Kind, name: &str) -> String {
     match (kind, name) {
+        (Kind::File, name) if name == app_data::telemetry::PAGE_VIEWS => "(page views)".into(),
         (Kind::File, _) => "(files)".into(),
         (Kind::Page, "") => "(pages that are not there)".into(),
         (_, name) => name.into(),

@@ -60,9 +60,14 @@ admins or viewers: viewers only look, and only owners manage admins.
 
 ## The overview
 
-First is a card of the app: its name and environment, which open it in a new
-tab, its [screenshots](#screenshots-of-the-app), and a link to its code, if
-`app.config.ts` names it with `repository`. Then comes what needs you, if anything
+First is a card of the app: its name and environment, its
+[screenshots](#screenshots-of-the-app), and a link to its code, if
+`app.config.ts` names it with `repository`. The name opens the app in a new tab
+as the visitor's system has it, and each picture opens it in light or dark, for
+that visit. An app that does not [load the theme script](#colors-and-logo)
+opens as it always does. In the last hour, page views are the app's pages that
+browsers loaded; an app that changes views without loading a page counts once.
+Then comes what needs you, if anything
 does:
 
 - the runtime has a known [security problem](#security-updates);
@@ -136,7 +141,7 @@ person picks light or dark, or follows their device, separately in the
 dashboard and in the app.
 
 Each environment has its own theme. To move it, download it on the screen and
-import it in the other dashboard, or use the program:
+choose that file in the other dashboard, or use the program:
 
 ```sh
 my-app theme export > theme.json   # with DATA_DIR of staging

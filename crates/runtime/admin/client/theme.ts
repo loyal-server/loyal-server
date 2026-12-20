@@ -196,33 +196,31 @@ export async function theme(): Promise<Node[]> {
     }
   };
 
+  // Two steps: a file from here, chosen there.
   const exportPlace = h("p", {});
   const exported = () => {
     const file = URL.createObjectURL(new Blob([JSON.stringify(found.theme, null, 2)], { type: "application/json" }));
-    fill(exportPlace, h("a", { href: file, download: "theme.json" }, "Download the saved theme as theme.json"));
+    fill(exportPlace, h("a", { href: file, download: "theme.json" }, "Download the saved theme"));
   };
 
   const importPart = () => {
-    const text = h("textarea", { id: "import", rows: 5, cols: 60, spellcheck: "false" });
-    const form = h(
-      "form",
-      { class: "stack", "aria-label": "Import a theme" },
-      h("label", { for: "import" }, "Import: paste what another dashboard exported. It replaces the whole theme"),
-      text,
-      h("button", {}, "Import"),
-    );
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    const file = h("input", { id: "theme-file", type: "file", accept: "application/json,.json" });
+    file.addEventListener("change", async () => {
+      const picked = file.files?.[0];
+      if (!picked) return;
       let values: unknown;
       try {
-        values = JSON.parse(text.value);
+        values = JSON.parse(await picked.text());
       } catch {
-        tell(status, "This is not valid JSON. Paste what Export gives", true);
+        tell(status, `${picked.name} is not a theme file`, true);
         return;
+      } finally {
+        // So that the same file can be chosen again.
+        file.value = "";
       }
-      await save("/api/theme/set", { theme: values }, "Replace the theme with the imported one");
+      await save("/api/theme/set", { theme: values }, `Replace the theme with the one in ${picked.name}`);
     });
-    return form;
+    return h("p", { class: "copy-row" }, h("label", { for: "theme-file" }, "Choose theme.json"), file);
   };
 
   const saveButton = h("button", { type: "button", class: "primary" }, "Save the theme");
@@ -243,8 +241,11 @@ export async function theme(): Promise<Node[]> {
     h("h2", {}, "Logo"),
     logoPlace,
     canChange ? h("p", {}, saveButton, " ", resetButton) : null,
-    h("h2", {}, "Carry to another environment"),
+    h("h2", {}, "Copy this theme to another environment"),
+    h("p", { class: "hint" }, "Each environment, such as staging and production, has a theme of its own."),
+    h("h3", {}, "1. On the dashboard that has the theme"),
     exportPlace,
-    canChange ? importPart() : null,
+    h("h3", {}, "2. On the other dashboard"),
+    canChange ? importPart() : h("p", {}, "An admin chooses the file there. It replaces the whole theme."),
   );
 }

@@ -15,6 +15,9 @@ use crate::{Result, text};
 pub const TIME_SHIFT: u32 = 20;
 /// Longer lines are cut, so that one call cannot fill the file.
 pub const LONGEST_LINE: usize = 16 * 1024;
+/// The name under which the app's pages that browsers loaded are counted, apart
+/// from its other files. No path is called this, since paths start with "/".
+pub const PAGE_VIEWS: &str = "views";
 /// Longer names, such as a path somebody made up, are cut.
 pub const LONGEST_NAME: usize = 200;
 

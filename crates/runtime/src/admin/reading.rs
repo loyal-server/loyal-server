@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use app_data::audit::Filter as AuditFilter;
-use app_data::telemetry::{Filter, Kind, Reader, Recorded, Summary, Times};
+use app_data::telemetry::{Filter, Kind, PAGE_VIEWS, Reader, Recorded, Summary, Times};
 use app_data::{AUDIT, Folder, SYSTEM, State};
 use axum::body::Body;
 use axum::http::{Method, Response, StatusCode};
@@ -223,7 +223,9 @@ fn overview(data: &Folder, query: &HashMap<String, String>, started: i64, proble
             attention.push(json!({ "kind": "limits", "count": limits, "where": "/metrics" }));
         }
         value["charts"] = charts(&reader, since, now)?;
+        let views = summaries.get(&(Kind::File, PAGE_VIEWS.to_string()));
         value["lastHour"] = json!({
+            "views": views.map_or(0, |one| one.calls),
             "calls": calls,
             "errors": errors,
             "refused": refused,
