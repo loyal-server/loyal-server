@@ -15,15 +15,15 @@ folder on your `PATH`.
 
 On a Mac, for now, the only way is to download it with `curl`, as below. The
 release is not notarized by Apple, so macOS blocks a copy downloaded in a
-browser, but not one downloaded with `curl`. For version 0.1.0 on a Mac:
+browser, but not one downloaded with `curl`. For version 0.2.0 on a Mac:
 
 <!-- not run: there is no published release yet -->
 ```sh
-curl -LO https://github.com/loyal-server/loyal-server/releases/download/v0.1.0/loyal-server-0.1.0-macos-arm64.tar.gz
-curl -LO https://github.com/loyal-server/loyal-server/releases/download/v0.1.0/SHA256SUMS
+curl -LO https://github.com/loyal-server/loyal-server/releases/download/v0.2.0/loyal-server-0.2.0-macos-arm64.tar.gz
+curl -LO https://github.com/loyal-server/loyal-server/releases/download/v0.2.0/SHA256SUMS
 shasum -a 256 --check --ignore-missing SHA256SUMS
-tar -xzf loyal-server-0.1.0-macos-arm64.tar.gz
-export PATH="$PWD/loyal-server-0.1.0-macos-arm64:$PATH"
+tar -xzf loyal-server-0.2.0-macos-arm64.tar.gz
+export PATH="$PWD/loyal-server-0.2.0-macos-arm64:$PATH"
 ```
 
 The folder has three
