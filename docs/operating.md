@@ -45,7 +45,7 @@ admins or viewers: viewers only look, and only owners manage admins.
 
 | Screen | |
 |---|---|
-| Overview | Requests, errors and times, the version and age of the runtime, and known security problems |
+| Overview | [What needs attention, and charts over time](#the-overview) |
 | Endpoints | Each endpoint with its calls, errors and times |
 | Data | Tables and their columns, migrations and snapshots |
 | Users | Users, invitations, roles, and disabling or deleting accounts |
@@ -56,6 +56,26 @@ admins or viewers: viewers only look, and only owners manage admins.
 | Metrics | Calls, errors and times over time |
 | Audit trail | Who changed what: the operator, users, admins |
 | Admins | Admins and their roles, for owners |
+
+## The overview
+
+At the top is what needs you, or that nothing does:
+
+- the runtime has a known [security problem](#security-updates);
+- entries could not be recorded in the last hour, since the server was too busy
+  or the disk full;
+- more than 5% of the last hour's calls failed, of at least 20 calls;
+- calls hit a limit in the last hour.
+
+Nothing is sent anywhere: someone has to look. Below are the last hour's totals,
+and charts of calls, of errors and refused calls, and of how long endpoints
+took, over an hour, a day, a week or 30 days. Point at a chart, or use the arrow
+keys on it, to read a time; each also has its numbers in a table. Then come the
+busiest, slowest and most failing endpoints of that time, with links to their
+logs, and last the version and age of the runtime and what the server holds.
+
+The page reads the numbers again each minute, but not while you point at it or
+have something on it in focus.
 
 ## Colors and logo
 
