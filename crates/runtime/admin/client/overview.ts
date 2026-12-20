@@ -2,19 +2,10 @@
 // that changed.
 import { get, type News, type State } from "./api.ts";
 import { count as badge } from "./alerts.ts";
-import { chart } from "./chart.ts";
 import { fill, h, nodes } from "./dom.ts";
-import { bytes, count, milliseconds, sinceSelect, span, table } from "./format.ts";
+import { bytes, count, milliseconds, span, table } from "./format.ts";
 import { link, navigate, withQuery } from "./router.ts";
-
-interface Step {
-  startMs: number;
-  calls: number;
-  errors: number;
-  refused: number;
-  p50Ms: number | null;
-  p95Ms: number | null;
-}
+import { chosenTime, type Step, timeSelect, trafficCharts } from "./traffic.ts";
 
 interface Top {
   name: string;
@@ -41,7 +32,6 @@ interface Overview {
   charts?: { series: Step[]; top: { calls: Top[]; slow: Top[]; errors: Top[] } };
 }
 
-const TIMES = ["1h", "24h", "7d", "30d"];
 /// How often the page reads the numbers again.
 const AGAIN = 60_000;
 
@@ -113,8 +103,6 @@ function attention(found: Attention[]): Node | null {
 }
 
 function charts({ series, top }: NonNullable<Overview["charts"]>, since: string): Node[] {
-  const times = series.map((step) => step.startMs);
-  const of = (read: (step: Step) => number | null) => series.map(read);
   const list = (title: string, unit: string, found: Top[], show: (value: number) => string, errors = false) =>
     found.length
       ? h(
@@ -136,35 +124,8 @@ function charts({ series, top }: NonNullable<Overview["charts"]>, since: string)
           ),
         )
       : null;
-  /// A chart of nothing is left out.
-  const drawn = (id: string, what: Parameters<typeof chart>[1]) => {
-    if (!what.series.some((one) => one.values.some((value) => value))) return null;
-    const made = chart(id, what) as HTMLElement;
-    made.classList.add("card");
-    return made;
-  };
   return [
-    drawn("calls", { title: "Calls", form: "columns", times, show: count, series: [{ name: "Calls", kind: "calls", values: of((step) => step.calls) }] }),
-    drawn("failures", {
-      title: "Errors and refused calls",
-      form: "columns",
-      times,
-      show: count,
-      series: [
-        { name: "Errors", kind: "errors", values: of((step) => step.errors) },
-        { name: "Refused", kind: "refused", values: of((step) => step.refused) },
-      ],
-    }),
-    drawn("times", {
-      title: "Response time of endpoints",
-      form: "lines",
-      times,
-      show: milliseconds,
-      series: [
-        { name: "Median", kind: "median", values: of((step) => step.p50Ms) },
-        { name: "95th percentile", kind: "slow", values: of((step) => step.p95Ms) },
-      ],
-    }),
+    ...trafficCharts(series, "Response time of endpoints"),
     list("Busiest", "Calls", top.calls, count),
     list("Slowest", "95th percentile", top.slow, milliseconds),
     list("Most errors", "Errors", top.errors, count, true),
@@ -205,9 +166,7 @@ function content(state: State, found: Overview, who: Active | null, since: strin
         )
       : null;
 
-  const select = sinceSelect("since", since, false);
-  for (const option of [...select.options]) if (!TIMES.includes(option.value)) option.remove();
-  select.addEventListener("change", () => navigate(withQuery("/", { since: select.value })));
+  const select = timeSelect(since, (chosen) => navigate(withQuery("/", { since: chosen })));
   const problems = news(state.news);
   return nodes(
     attention(found.attention),
@@ -333,8 +292,7 @@ function appCard(state: State, card: Card): Node {
 }
 
 export async function overview(state: State): Promise<Node[]> {
-  const asked = new URLSearchParams(location.search).get("since") ?? "";
-  const since = TIMES.includes(asked) ? asked : "1h";
+  const since = chosenTime();
   const load = (background = false) =>
     Promise.all([
       get<Overview>(withQuery("/api/overview", { since }), background),

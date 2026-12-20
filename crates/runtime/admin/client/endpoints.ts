@@ -5,7 +5,8 @@ import { change, may, said, tell } from "./change.ts";
 import { fill, h, nodes } from "./dom.ts";
 import { milliseconds, table } from "./format.ts";
 import { problem } from "./passkeys.ts";
-import { link, withQuery } from "./router.ts";
+import { link, navigate, withQuery } from "./router.ts";
+import { chosenTime, type Step, timeSelect, trafficCharts } from "./traffic.ts";
 import { type Field, field, fits, type Schema } from "./schema-form.ts";
 
 interface Endpoint {
@@ -43,7 +44,7 @@ export async function endpoints(): Promise<Node[]> {
   if (name !== null) {
     const endpoint = found.endpoints.find((one) => one.name === name);
     if (!endpoint) return [h("p", { role: "alert", class: "problem" }, `There is no endpoint ${name}. `), link("/endpoints", "All endpoints")];
-    return one(endpoint);
+    return one(endpoint, await traffic(endpoint.name));
   }
   if (!found.endpoints.length) return [h("p", {}, "The app has no endpoints.")];
   const rows = found.endpoints.map((endpoint) =>
@@ -82,13 +83,34 @@ function schemaBlock(title: string, schema: Schema | undefined, none: string): N
   return h("details", {}, h("summary", {}, title), h("pre", { class: "box" }, JSON.stringify(schema, null, 2)));
 }
 
-function one(endpoint: Endpoint): Node[] {
+/// How the endpoint was called over a time. Nothing without a record of calls.
+async function traffic(name: string): Promise<Node[]> {
+  const since = chosenTime();
+  const found = await get<{ series: Step[] }>(withQuery("/api/series", { endpoint: name, since }));
+  if (!found.series.length) return [];
+  const charts = trafficCharts(found.series, "Response time");
+  const select = timeSelect(since, (chosen) => navigate(withQuery("/endpoints", { name, since: chosen })));
+  return nodes(
+    h(
+      "section",
+      { class: "card row" },
+      h("h2", {}, "Over time"),
+      h("p", { class: "filters" }, h("label", { for: "since" }, "Show the last"), select),
+      charts.length ? null : h("p", {}, "No calls in this time."),
+      h("p", {}, link(withQuery("/logs", { endpoint: name, since }), "Its requests")),
+    ),
+    charts,
+  );
+}
+
+function one(endpoint: Endpoint, overTime: Node[]): Node[] {
   const errors = Object.entries(endpoint.errors);
   return nodes(
     h("p", {}, link("/endpoints", "All endpoints")),
     h("h2", {}, endpoint.name),
     endpoint.description && h("p", {}, endpoint.description),
     facts(endpoint),
+    overTime,
     may("admin") ? caller(endpoint) : h("p", {}, "Admins can call it from here. Your role only looks."),
     h("h2", {}, "What it takes and returns"),
     schemaBlock("Input schema", endpoint.input, "It takes no input."),

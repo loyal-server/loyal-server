@@ -397,6 +397,11 @@ try {
   await run(`document.querySelector(".call input[type=number]").value = "3"`);
   await click("Call");
   await check("one endpoint, with an answer");
+  // The writer adds calls up every few seconds.
+  await pause(6000);
+  await go("/endpoints?name=orders.simulate&since=24h");
+  await shows("the endpoint has charts", `document.querySelectorAll(".chart svg .mark").length > 0`);
+  await check("one endpoint, over time");
   await click("Edit as JSON");
   await check("one endpoint, as JSON");
   await go("/data");

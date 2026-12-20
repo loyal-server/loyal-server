@@ -174,7 +174,14 @@ fn read(row: &rusqlite::Row) -> rusqlite::Result<Summary> {
 
 impl Reader {
     /// The `count` steps of `minutes` each that end with the one of `now_ms`.
-    pub fn over_time(&self, now_ms: i64, minutes: i64, count: usize) -> Result<OverTime> {
+    /// With `endpoint`, of that endpoint alone.
+    pub fn over_time(
+        &self,
+        now_ms: i64,
+        minutes: i64,
+        count: usize,
+        endpoint: Option<&str>,
+    ) -> Result<OverTime> {
         let last = now_ms / 60_000 / minutes * minutes;
         let first = last - (count as i64 - 1) * minutes;
         let mut found = OverTime {
@@ -188,9 +195,10 @@ impl Reader {
         };
         let query = "SELECT calls, errors, refused, limited, took, queued, writing, memory,
                 kind, name, minute
-            FROM minutes WHERE minute >= ?1 AND minute < ?2";
+            FROM minutes WHERE minute >= ?1 AND minute < ?2
+                AND (?3 IS NULL OR (kind = 0 AND name = ?3))";
         let mut statement = self.connection.prepare(query).map_err(text)?;
-        let range = [first, last + minutes];
+        let range = params![first, last + minutes, endpoint];
         let mut rows = statement.query(range).map_err(text)?;
         while let Some(row) = rows.next().map_err(text)? {
             let summary = read(row).map_err(text)?;

@@ -1803,6 +1803,23 @@ fn the_overview_shows_times_and_what_needs_attention() {
     assert_eq!(attention[0]["kind"], "errors", "{attention}");
     assert_eq!(attention.as_array().unwrap().len(), 1, "{attention}");
     assert_eq!(server.get("/api/overview?since=2h", &cookie).status, 400);
+    // One endpoint's own.
+    let of_b = server
+        .get("/api/series?endpoint=b&since=24h", &cookie)
+        .json();
+    let series = of_b["series"].as_array().unwrap();
+    assert_eq!(series.len(), 96);
+    let sum = |field: &str| -> i64 { series.iter().map(|one| one[field].as_i64().unwrap()).sum() };
+    assert!(
+        sum("errors") * 2 == sum("calls") && sum("calls") > 0,
+        "{}",
+        sum("calls")
+    );
+    assert_eq!(server.get("/api/series?since=24h", &cookie).status, 400);
+    assert_eq!(
+        server.get("/api/series?endpoint=b&since=24h", "").status,
+        401
+    );
 }
 
 #[test]

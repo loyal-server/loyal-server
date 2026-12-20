@@ -435,7 +435,12 @@ fn minutes_are_added_up_step_by_step() {
     all.insert(endpoint(start + 15, "a"), summary(100, 1000));
     telemetry.add_summaries(&all).unwrap();
 
-    let found = reader.over_time((start + 3) * MINUTE, 15, 3).unwrap();
+    let of_a = reader
+        .over_time((start + 3) * MINUTE, 15, 3, Some("a"))
+        .unwrap();
+    assert_eq!(of_a.buckets[2].calls, 3);
+    assert_eq!(of_a.names.len(), 1);
+    let found = reader.over_time((start + 3) * MINUTE, 15, 3, None).unwrap();
     let steps: Vec<_> = found
         .buckets
         .iter()

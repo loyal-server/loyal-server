@@ -46,7 +46,7 @@ admins or viewers: viewers only look, and only owners manage admins.
 | Screen | |
 |---|---|
 | Overview | [What needs attention, and charts over time](#the-overview) |
-| Endpoints | Each endpoint with its calls, errors and times |
+| Endpoints | Each endpoint, a form to call it, and charts of its calls, errors and times |
 | Data | Tables and their columns, migrations and snapshots |
 | Users | Users, invitations, roles, and disabling or deleting accounts |
 | Agents | The switches that turn agents off, and every user's agents |

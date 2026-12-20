@@ -22,7 +22,13 @@ use crate::request::RequestId;
 const MOST: usize = 500;
 const DEFAULT: usize = 50;
 
-pub const PATHS: [&str; 4] = ["/api/overview", "/api/logs", "/api/stats", "/api/audit"];
+pub const PATHS: [&str; 5] = [
+    "/api/overview",
+    "/api/series",
+    "/api/logs",
+    "/api/stats",
+    "/api/audit",
+];
 
 type Done = std::result::Result<Value, Response<Body>>;
 
@@ -89,6 +95,7 @@ pub async fn answer(
         };
         match path.as_str() {
             "/api/overview" => overview(&data, &query, started, problems),
+            "/api/series" => series(&data, &query),
             "/api/logs" => logs(&data, &query),
             "/api/stats" => stats(&data, &query),
             _ => audit(&data, &query),
@@ -135,13 +142,18 @@ fn top(
         .collect()
 }
 
-fn charts(reader: &Reader, since: &str, now: i64) -> std::result::Result<Value, Response<Body>> {
+fn charts(
+    reader: &Reader,
+    since: &str,
+    now: i64,
+    endpoint: Option<&str>,
+) -> std::result::Result<Value, Response<Body>> {
     let (_, minutes, count) = SPANS
         .iter()
         .find(|(name, ..)| *name == since)
         .ok_or_else(|| invalid("Give 1h, 24h, 7d or 30d"))?;
     let found = reader
-        .over_time(now, *minutes, *count)
+        .over_time(now, *minutes, *count, endpoint)
         .map_err(|problem| failed(&problem))?;
     let milliseconds = |took: &Times, share| took.percentile(share).map(|micros| micros / 1000.0);
     let series: Vec<Value> = found
@@ -168,6 +180,21 @@ fn charts(reader: &Reader, since: &str, now: i64) -> std::result::Result<Value, 
             "errors": top(&found.names, |one| one.errors as f64, |one| one.errors.into()),
         },
     }))
+}
+
+/// One endpoint's calls over a time, step by step.
+fn series(data: &Folder, query: &HashMap<String, String>) -> Done {
+    let endpoint = query.get("endpoint").filter(|name| !name.is_empty());
+    let endpoint = endpoint.ok_or_else(|| invalid("Name an endpoint"))?;
+    let since = query.get("since").map_or("1h", String::as_str);
+    let Some(reader) = data
+        .telemetry_reader()
+        .map_err(|problem| failed(&problem))?
+    else {
+        return Ok(json!({ "series": [] }));
+    };
+    let mut found = charts(&reader, since, report::now(), Some(endpoint))?;
+    Ok(json!({ "series": found["series"].take(), "stepMs": found["stepMs"].take() }))
 }
 
 fn overview(data: &Folder, query: &HashMap<String, String>, started: i64, problems: usize) -> Done {
@@ -222,7 +249,7 @@ fn overview(data: &Folder, query: &HashMap<String, String>, started: i64, proble
         if limits > 0 {
             attention.push(json!({ "kind": "limits", "count": limits, "where": "/metrics" }));
         }
-        value["charts"] = charts(&reader, since, now)?;
+        value["charts"] = charts(&reader, since, now, None)?;
         let views = summaries.get(&(Kind::File, PAGE_VIEWS.to_string()));
         value["lastHour"] = json!({
             "views": views.map_or(0, |one| one.calls),
