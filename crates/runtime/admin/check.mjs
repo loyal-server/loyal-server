@@ -175,7 +175,9 @@ async function keyboard(hasMenu) {
   const controls = await run(`(() => {
     const all = [...document.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex]")]
       .filter((one) => !one.disabled && one.getAttribute("tabindex") !== "-1" && one.type !== "hidden" && one.getClientRects().length > 0
-        && getComputedStyle(one).visibility !== "hidden");
+        && getComputedStyle(one).visibility !== "hidden"
+        // What a closed section holds is not there to be reached.
+        && (one.tagName === "SUMMARY" || !one.closest("details:not([open])")));
     all.forEach((one, index) => one.dataset.control = String(index));
     // Only one of a group of radio buttons is a stop.
     const groups = new Set();
@@ -408,6 +410,46 @@ try {
   await check("data");
   await go("/data?table=products");
   await check("one table");
+  // The server looks, sorts and filters.
+  const firsts = () => run(`[...document.querySelectorAll(".datatable tbody tr")].map((row) => row.cells[0].textContent).join()`);
+  const type = async (selector, text) => {
+    await run(`(() => { const one = document.querySelector(${JSON.stringify(selector)}); one.value = ${JSON.stringify(text)}; one.dispatchEvent(new Event("input")); })()`);
+    await pause(900);
+  };
+  await click("sku");
+  await click("sku");
+  await pause(600);
+  await shows("the server sorts the rows", `document.querySelector(".datatable tbody tr").cells[0].textContent === "B2"`);
+  await click("Filter columns");
+  await type('input[aria-label="Filter sku"]', "b");
+  await shows("the server filters and keeps the order", `document.querySelectorAll(".datatable tbody tr").length === 1`);
+  await type('input[aria-label="Filter sku"]', "");
+  await type(".datatable .tools input", "nothing like this");
+  await shows("a search says that nothing matches", `document.querySelector(".datatable").textContent.includes("Nothing matches.")`);
+  await type(".datatable .tools input", "");
+  await click("Full screen");
+  await shows("a table can take the window", `document.querySelector(".datatable").classList.contains("full")`);
+  await check("one table, full screen");
+  await key("Escape", "Escape", 27);
+  await shows("Escape leaves full screen", `!document.querySelector(".datatable").classList.contains("full")`);
+  // In the browser, for tables that have all their rows.
+  await go("/endpoints");
+  await click("Name");
+  await click("Name");
+  await shows("a table sorts itself", `document.querySelector(".datatable tbody tr").cells[0].textContent > [...document.querySelectorAll(".datatable tbody tr")].at(-1).cells[0].textContent`);
+  // Five endpoints are few, and the theme's contrasts are not.
+  await shows("a small table has no search", `!document.querySelector(".datatable .tools")`);
+  await go("/theme");
+  await type(".datatable .tools input", "links");
+  await shows("a table searches itself", `[...document.querySelectorAll(".datatable tbody tr")].filter((row) => !row.hidden).length === 2`);
+  await go("/logs");
+  await click("Took");
+  await pause(600);
+  await shows("the logs sort on the server", `document.querySelector('th[aria-sort="ascending"]')?.textContent.includes("Took")`);
+  await go("/audit");
+  await type(".datatable .tools input", "invite");
+  await shows("the audit trail searches on the server", `document.querySelectorAll(".datatable tbody tr").length >= 1 && [...document.querySelectorAll(".datatable tbody tr")].every((row) => row.textContent.includes("invite"))`);
+  await go("/data?table=products");
   await click("Edit the row sku A1");
   await check("one table, changing a row");
   await go("/users");

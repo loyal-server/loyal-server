@@ -58,6 +58,12 @@ admins or viewers: viewers only look, and only owners manage admins.
 | Admins | Admins and their roles, for owners |
 | Settings | The app's settings and features |
 
+Every table can be sorted by a click on a heading. One with more than five
+rows can also be searched, filtered by column, paged and shown in the whole
+window. Table rows, logs and the audit
+trail are searched on the server, through all of them; a search that takes more
+than 5 seconds stops and says so.
+
 ## The overview
 
 First is a card of the app: its name and environment, its

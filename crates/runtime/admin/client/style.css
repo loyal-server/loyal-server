@@ -357,7 +357,7 @@ input[type="color"] { width: 3rem; height: 2rem; padding: 0.1rem; }
 /* Overview: the card of the app. */
 /* As many columns as fit, three at most. A card with a wide table, or code,
    takes a row. */
-.cards { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 1rem; }
+.cards { display: flex; flex-wrap: wrap; gap: 1rem; }
 .cards > .card, .cards > .contents > .card {
   flex: 1 1 max(22rem, 30%);
   min-width: 0;
@@ -375,3 +375,14 @@ input[type="color"] { width: 3rem; height: 2rem; padding: 0.1rem; }
 .pictures figure { margin: 0; flex: 1 1 9rem; max-width: 22rem; }
 .pictures img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 0.3rem; }
 .pictures figcaption { font-size: 0.9rem; }
+
+/* Every table's search, filters, sorting, pages and whole window. */
+.datatable .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.4rem 0; }
+.datatable .tools input { flex: 0 1 14rem; min-width: 8rem; }
+.datatable .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin: 0.4rem 0; }
+.datatable .pager:not(:has(button:not([hidden]))):has(span:empty) { display: none; }
+th button.sort { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-decoration: underline dotted; }
+th[aria-sort="ascending"] button.sort::after { content: " ↑"; }
+th[aria-sort="descending"] button.sort::after { content: " ↓"; }
+.column-filters input { width: 100%; min-width: 4rem; }
+.datatable.full { position: fixed; inset: 0; z-index: 2; overflow: auto; padding: 1rem 2rem; background: var(--back); }

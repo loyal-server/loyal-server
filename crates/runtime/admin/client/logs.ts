@@ -1,6 +1,7 @@
 // Requests and log lines, newest first, and one request with all of its lines.
 import { get } from "./api.ts";
-import { fill, h, nodes } from "./dom.ts";
+import { lookQuery } from "./datatable.ts";
+import { h, nodes } from "./dom.ts";
 import { bytes, count, milliseconds, sinceSelect, table, time } from "./format.ts";
 import { link, navigate, withQuery } from "./router.ts";
 
@@ -139,20 +140,25 @@ function one(entry: Recorded): Node[] {
 
 export async function logs(): Promise<Node[]> {
   const query = new URLSearchParams(location.search);
-  const found = await get<{ entries: Entry[]; dropped?: number }>(withQuery("/api/logs", Object.fromEntries(query)));
-  if (query.get("request")) {
+  const asked = Object.fromEntries(query);
+  if (asked.request) {
+    const found = await get<{ entries: Entry[] }>(withQuery("/api/logs", asked));
     const [entry] = found.entries;
     return isRequest(entry) ? one(entry) : [h("p", {}, "No such request was recorded.")];
   }
-  const results = h("div", {});
-  if (!found.entries.length) {
-    fill(results, h("p", {}, "Nothing was recorded that matches."));
-  } else {
-    fill(
-      results,
-      table("Requests and lines, the newest first", ["Time", "Request", "What", "Status", "Took", "User"], [...found.entries].reverse().flatMap(row), [3, 4]),
-    );
-  }
+  type Page = { entries: Entry[]; dropped?: number; more: boolean };
+  const page = (more: Record<string, string>) => get<Page>(withQuery("/api/logs", { ...asked, page: "0", ...more }));
+  const found = await page({});
+  const results = found.entries.length
+    ? table("Requests and lines, the newest first", ["Time", "Request", "What", "Status", "Took", "User"], found.entries.flatMap(row), [3, 4], {
+        keys: [{ sort: "time" }, null, { sort: "endpoint", filter: "endpoint" }, { sort: "status", filter: "status" }, { sort: "took" }, { filter: "user" }],
+        more: found.more,
+        load: async (look) => {
+          const next = await page(lookQuery(look));
+          return { rows: next.entries.flatMap(row), more: next.more };
+        },
+      })
+    : h("p", {}, "Nothing was recorded that matches.");
   return nodes(
     filters(query),
     found.dropped ? h("p", { class: "bad" }, `${count(found.dropped)} entries could not be recorded.`) : null,

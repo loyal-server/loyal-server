@@ -3,6 +3,7 @@
 // an admin's rights.
 import { ApiError, get, post } from "./api.ts";
 import { change, copyable, may, said, tell } from "./change.ts";
+import { type Look, lookQuery } from "./datatable.ts";
 import { fill, h, nodes } from "./dom.ts";
 import { bytes, milliseconds, table, time } from "./format.ts";
 import { problem } from "./passkeys.ts";
@@ -76,16 +77,33 @@ function cell(value: unknown): Node {
   return h("td", {}, shown, " ", button);
 }
 
-function rowsTable(caption: string, columns: string[], rows: Row[], extra?: (row: Row) => Node): Node {
+function rowsTable(caption: string, columns: string[], rows: Row[], extra?: (row: Row) => Node, remote?: { more: boolean; page: (look: Look) => Promise<Rows> }): Node {
   const head = extra ? [...columns, "Change"] : columns;
-  const body = rows.map((row) => h("tr", {}, columns.map((name) => cell(row[name])), extra && h("td", { class: "actions" }, extra(row))));
-  return h("div", { class: "wide" }, table(caption, head, body));
+  const body = (rows: Row[]) => rows.map((row) => h("tr", {}, columns.map((name) => cell(row[name])), extra && h("td", { class: "actions" }, extra(row))));
+  return h(
+    "div",
+    { class: "wide" },
+    table(
+      caption,
+      head,
+      body(rows),
+      [],
+      remote && {
+        keys: columns.map((name) => ({ sort: name, filter: name })),
+        more: remote.more,
+        load: async (look) => {
+          const found = await remote.page(look);
+          return { rows: body(found.rows), more: found.more };
+        },
+      },
+    ),
+  );
 }
 
 export async function data(): Promise<Node[]> {
   const query = new URLSearchParams(location.search);
   const name = query.get("table");
-  if (name !== null) return tableScreen(name, Number(query.get("page") ?? 0) || 0);
+  if (name !== null) return tableScreen(name);
   const found = await get<Overview>("/api/data");
   return nodes(
     h("h2", {}, "Tables"),
@@ -216,10 +234,11 @@ function snapshots(found: Overview): Node {
   );
 }
 
-async function tableScreen(name: string, page: number): Promise<Node[]> {
+async function tableScreen(name: string): Promise<Node[]> {
+  const page = (more: Record<string, string>) => get<Rows>(withQuery("/api/data/rows", { table: name, ...more }));
   const [found, rows] = await Promise.all([
     get<Overview>("/api/data"),
-    get<Rows>(withQuery("/api/data/rows", { table: name, page: page ? String(page) : "" })),
+    page({}),
   ]);
   const about = found.tables.find((one) => one.name === name)!;
   const editable = about.editable && !!rows.key && may("admin");
@@ -251,13 +270,6 @@ async function tableScreen(name: string, page: number): Promise<Node[]> {
           h("button", { type: "button", onclick: () => remove(row), "aria-label": `Delete the row ${keyText(row)}` }, "Delete"),
         )
     : undefined;
-  const pager = h(
-    "p",
-    { class: "pager" },
-    page > 0 && link(withQuery("/data", { table: name, page: page > 1 ? String(page - 1) : "" }), "Previous 100"),
-    " ",
-    rows.more && link(withQuery("/data", { table: name, page: String(page + 1) }), "Next 100"),
-  );
   return nodes(
     h("p", {}, link("/data", "All tables")),
     h("h2", {}, `${about.view ? "View" : "Table"} ${name}`),
@@ -273,8 +285,9 @@ async function tableScreen(name: string, page: number): Promise<Node[]> {
     editable && h("p", {}, h("button", { type: "button", onclick: () => edit(null) }, "Add a row")),
     status,
     editing,
-    rows.rows.length ? rowsTable(`Rows of ${name}`, rows.columns, rows.rows, actions) : h("p", {}, page ? "No more rows." : "It has no rows."),
-    pager,
+    rows.rows.length
+      ? rowsTable(`Rows of ${name}`, rows.columns, rows.rows, actions, { more: rows.more, page: (look) => page(lookQuery(look)) })
+      : h("p", {}, "It has no rows."),
   );
 }
 

@@ -1,4 +1,5 @@
 // How numbers and times read.
+import { dataTable, type Remote } from "./datatable.ts";
 import { h } from "./dom.ts";
 
 /// Such as 2026-12-18 09:30:12 UTC, from the ISO time the server sends.
@@ -60,21 +61,8 @@ export function sinceSelect(id: string, chosen: string, anyTime: boolean): HTMLS
   );
 }
 
-/// A table with a caption, and headers for its columns.
-export function table(caption: string, head: string[], rows: Node[], numeric: number[] = []): HTMLTableElement {
-  return h(
-    "table",
-    {},
-    h("caption", { class: "hidden" }, caption),
-    h(
-      "thead",
-      {},
-      h(
-        "tr",
-        {},
-        head.map((name, index) => h("th", { scope: "col", class: numeric.includes(index) ? "number" : null }, name)),
-      ),
-    ),
-    h("tbody", {}, rows),
-  );
+/// A table with a caption, headers for its columns, and the ways to look through
+/// it. With `remote`, the server does the looking.
+export function table(caption: string, head: string[], rows: Node[], numeric: number[] = [], remote?: Remote): HTMLElement {
+  return dataTable(caption, head, rows, numeric, remote);
 }
