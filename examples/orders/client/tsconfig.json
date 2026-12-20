@@ -1,3 +1,4 @@
 {
-  "extends": "../.loyal-server/client.json"
+  "extends": "../.loyal-server/client.json",
+  "compilerOptions": { "jsxImportSource": "preact" }
 }

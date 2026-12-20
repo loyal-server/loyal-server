@@ -164,7 +164,7 @@ features: {
 
 ## The page
 
-Files in `client/` are the front end. `index.html` and what it links are
+Files in `client/` are the front end, described in [Pages](client.md). `index.html` and what it links are
 built with their TypeScript and CSS. `client/public/` is copied as it is. A
 front end with its own build, such as Vite, Vue or Svelte, is named in
 `app.config.ts`:

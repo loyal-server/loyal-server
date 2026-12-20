@@ -183,6 +183,11 @@ case "${1:-}" in
             -o "$out/THIRD-PARTY-NOTICES.txt"
         printf '\n\n' >>"$out/THIRD-PARTY-NOTICES.txt"
         cat release/v8-notices.txt >>"$out/THIRD-PARTY-NOTICES.txt"
+        # What is built into apps' pages.
+        for package in preact @preact/signals @preact/signals-core; do
+            printf '\n\n%s, built into the pages of apps that use it\n\n' "$package" >>"$out/THIRD-PARTY-NOTICES.txt"
+            cat "crates/build/preact/files/$package/LICENSE" >>"$out/THIRD-PARTY-NOTICES.txt"
+        done
         ;;
     sbom)
         out=${2:?OUT}

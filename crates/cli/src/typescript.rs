@@ -207,7 +207,7 @@ pub async fn deprecated_uses(project: &Path, ours: &Path) -> Result<Vec<String>>
 }
 
 /// The project's own code, without what is made or downloaded.
-fn code_files(project: &Path) -> Vec<PathBuf> {
+pub fn code_files(project: &Path) -> Vec<PathBuf> {
     let skipped = ["node_modules", "dist"];
     let mut found = Vec::new();
     let mut folders = vec![project.to_path_buf()];

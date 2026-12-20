@@ -61,7 +61,8 @@ The folder `hello` has:
 |---|---|
 | `app.config.ts` | The app's name and version, and later its users, settings and more |
 | `endpoints/greet.ts` | An endpoint, which the page calls |
-| `client/` | The page: HTML, CSS and TypeScript |
+| `client/` | [The page](client.md): HTML, CSS and TypeScript, with Preact |
+| `AGENTS.md` | What coding agents should know of the project |
 | `tests/greet.test.ts` | Tests of the endpoint |
 | `.loyal-server/` | Types for your editor. `dev`, `check` and `build` keep them up to date |
 | `Dockerfile` | For [deploying with Docker](deploying.md#docker) |

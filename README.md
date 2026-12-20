@@ -43,7 +43,7 @@ OAuth server for agents are the server's, not the app's. The
 ## Docs
 
 - [Quick start](docs/quick-start.md): from nothing to a running program.
-- Guides: [endpoints](docs/endpoints.md), [data](docs/data.md),
+- Guides: [endpoints](docs/endpoints.md), [pages](docs/client.md), [data](docs/data.md),
   [users](docs/users.md), [agents](docs/agents.md),
   [testing](docs/testing.md), [deploying](docs/deploying.md) and
   [operating](docs/operating.md).

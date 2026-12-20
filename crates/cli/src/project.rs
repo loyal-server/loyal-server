@@ -43,6 +43,7 @@ const TEMPLATE: &[(&str, &str)] = &[
         include_str!("../files/template/dockerignore"),
     ),
     ("Dockerfile", include_str!("../files/template/Dockerfile")),
+    ("AGENTS.md", include_str!("../files/template/AGENTS.md")),
     (
         "app.config.ts",
         include_str!("../files/template/app.config.ts"),
@@ -52,8 +53,8 @@ const TEMPLATE: &[(&str, &str)] = &[
         include_str!("../files/template/client/index.html"),
     ),
     (
-        "client/main.ts",
-        include_str!("../files/template/client/main.ts"),
+        "client/main.tsx",
+        include_str!("../files/template/client/main.tsx"),
     ),
     (
         "client/style.css",

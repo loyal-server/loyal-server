@@ -181,6 +181,29 @@ async fn run(command: Command) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Where the app's own code makes HTML from text, which lets text from users
+/// become elements of the page. Comments may name it.
+fn text_as_html(project: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for file in typescript::code_files(project) {
+        let Ok(code) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let place = file.strip_prefix(project).unwrap_or(&file).display();
+        for (at, line) in code.lines().enumerate() {
+            let line = line.trim_start();
+            let is_comment = line.starts_with("//") || line.starts_with('*');
+            if !is_comment && line.contains("dangerouslySetInnerHTML") {
+                found.push(format!(
+                    "{place}:{}: dangerouslySetInnerHTML makes HTML from text, so text that others wrote can change the page",
+                    at + 1
+                ));
+            }
+        }
+    }
+    found
+}
+
 struct Checked {
     files: Files,
     app: App,
@@ -224,6 +247,7 @@ async fn check_code(project: &Path) -> Result<Checked> {
             None => app_build::client(project, Mode::Production).await?,
         });
         app.warnings.extend(refused_by_browsers(&app, &files));
+        app.warnings.extend(text_as_html(project));
         if let Some(leak) = env::find_leak(&app, &env::read(project)?, &files) {
             return Err(leak.into());
         }

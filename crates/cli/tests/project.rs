@@ -558,11 +558,11 @@ test('signs', async ({ app }) => {
             "endpoints/sign.ts",
             endpoint.replace("env.PAY_KEY, input", "'a long key', input"),
         ),
-        ("client/main.ts", "console.log('a long key');".into()),
+        ("client/main.tsx", "console.log('a long key');".into()),
         ("client/public/a.txt", "KEY=a long key".into()),
     ] {
         save(&project, "endpoints/sign.ts", endpoint);
-        save(&project, "client/main.ts", "");
+        save(&project, "client/main.tsx", "");
         save(&project, file, &code);
         for command in ["check", "build"] {
             let (is_ok, text) = run(command, &project);
@@ -990,20 +990,9 @@ test('is anyone', async ({ app }) => {
 /// when it has one.
 #[test]
 fn front_ends_can_use_preact_without_installing_it() {
+    // A new project is set up for it.
     let folder = shop();
     let project = folder.path().join("shop");
-    save(
-        &project,
-        "client/tsconfig.json",
-        r#"{ "extends": "../.loyal-server/client.json", "compilerOptions": { "jsxImportSource": "preact" } }"#,
-    );
-    std::fs::remove_file(project.join("client/main.ts")).unwrap();
-    let page = std::fs::read_to_string(project.join("client/index.html")).unwrap();
-    save(
-        &project,
-        "client/index.html",
-        &page.replace("main.ts", "main.tsx"),
-    );
     let code = "import { render } from 'preact';
 import { useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
@@ -1031,6 +1020,17 @@ render(<App />, document.body);
         !is_ok && text.contains("Property 'valeu' does not exist"),
         "{text}"
     );
+
+    let raw = "// dangerouslySetInnerHTML is named here only.
+document.title = String({ dangerouslySetInnerHTML: 1 });
+";
+    save(&project, "client/main.tsx", raw);
+    let (is_ok, text) = run("check", &project);
+    assert!(
+        is_ok && text.contains("client/main.tsx:2: dangerouslySetInnerHTML"),
+        "{text}"
+    );
+    assert_eq!(text.matches("makes HTML from text").count(), 1, "{text}");
 
     // With its own, the built-in types are not used.
     save(

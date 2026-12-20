@@ -57,7 +57,7 @@ fn takes_a_light_and_a_dark_picture_of_the_running_project() {
         let picture = std::fs::read(project.join("screenshots").join(name)).unwrap();
         let text = String::from_utf8_lossy(&picture);
         assert!(
-            picture.starts_with(b"\x89PNG") && text.contains("<h1>shop</h1>"),
+            picture.starts_with(b"\x89PNG") && text.contains("<title>shop</title>"),
             "{text}"
         );
         // It would keep a browser waiting for the page to be done.

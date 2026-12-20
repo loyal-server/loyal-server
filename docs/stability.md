@@ -22,6 +22,7 @@ notes say how.
   `/oauth/authorize`.
 - For pages: `/_app/theme.css` with its `--theme-` colors, `/_app/theme.js` and
   `/_app/logo`, and what `my-app theme export` prints.
+- The built-in Preact and signals keep their major versions.
 - The data folder. A newer version always upgrades it in place. An older
   version never reads it after that, and says which snapshot to restore.
 

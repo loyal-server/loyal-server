@@ -121,3 +121,22 @@ async fn a_projects_own_copy_wins() {
         "{code}"
     );
 }
+
+#[test]
+fn the_guide_names_the_versions_that_are_built_in() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fetch = std::fs::read_to_string(root.join("preact/fetch.sh")).unwrap();
+    let guide = std::fs::read_to_string(root.join("../../docs/client.md")).unwrap();
+    let mut found = 0;
+    for line in fetch.lines().filter(|line| line.starts_with("fetch ")) {
+        let mut words = line.split_whitespace().skip(1);
+        let (name, version) = (words.next().unwrap(), words.next().unwrap());
+        let row = guide.lines().find(|row| row.contains(&format!("`{name}`")));
+        assert!(
+            row.is_some_and(|row| row.contains(version)),
+            "{name} {version}"
+        );
+        found += 1;
+    }
+    assert_eq!(found, 3);
+}
