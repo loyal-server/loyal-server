@@ -4,7 +4,7 @@
 
 **Goal:** whoever runs an app can give it their colors and logo in the dashboard, without building it again. Each person picks system, light or dark.
 
-It is the first item of [admin site changes](later/admin-polish.md), and additive: an app that changes nothing looks and works as before.
+It is the first of the admin site changes, and additive: an app that changes nothing looks and works as before.
 
 ## Scope
 

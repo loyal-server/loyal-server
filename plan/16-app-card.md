@@ -4,7 +4,7 @@
 
 **Goal:** the Overview shows which app this is, as its users see it, and who is using it.
 
-It follows the [Overview](14-overview.md), at the owner's request (2026-12-20). Editable dashboards, from [admin site changes](later/admin-polish.md), are postponed.
+It follows the [Overview](14-overview.md), at the owner's request (2026-12-20). [Editable dashboards](later/dashboards.md) are postponed.
 
 ## Scope
 

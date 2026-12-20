@@ -2,7 +2,7 @@
 
 > **Design approved 2026-12-20.**
 
-**Goal:** an app counts what matters to its business, and the dashboard shows it first. The third of [round 2](later/admin-polish-2.md).
+**Goal:** an app counts what matters to its business, and the dashboard shows it first. The third of round 2 of the admin site changes.
 
 ## Scope
 

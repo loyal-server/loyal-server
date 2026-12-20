@@ -4,7 +4,7 @@
 
 **Goal:** an admin says what is not normal for their app, and the dashboard shows when it happens, also if nobody was looking then.
 
-It is the third item of [admin site changes](later/admin-polish.md), after the [Overview](14-overview.md).
+It is the third of the admin site changes, after the [Overview](14-overview.md).
 
 ## Scope
 

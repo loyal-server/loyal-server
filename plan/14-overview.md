@@ -4,7 +4,7 @@
 
 **Goal:** an admin sees at a glance whether the server is well, and how that changed over time.
 
-It is the second item of [admin site changes](later/admin-polish.md), after the [theme](13-theme.md). [Alerts and editable dashboards](later/admin-polish.md) come after it, and build on its numbers.
+It is the second of the admin site changes, after the [theme](13-theme.md). [Alerts](15-alerts.md) and [editable dashboards](later/dashboards.md) come after it, and build on its numbers.
 
 ## Scope
 

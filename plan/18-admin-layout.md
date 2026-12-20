@@ -2,7 +2,7 @@
 
 > **Design approved 2026-12-20.**
 
-**Goal:** each screen is easy to take in, and the small things of [admin site changes, round 2](later/admin-polish-2.md) are done. It is the first of three: [tables and SQL](19-tables-and-sql.md) and [KPIs](20-kpis.md) follow.
+**Goal:** each screen is easy to take in, and the small things of round 2 of the admin site changes are done. It is the first of three: [tables and SQL](19-tables-and-sql.md) and [KPIs](20-kpis.md) follow.
 
 ## Scope
 
