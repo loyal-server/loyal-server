@@ -13,6 +13,8 @@ Planned in [13-theme.md](../13-theme.md).
 
 ## Overview page
 
+Planned in [14-overview.md](../14-overview.md).
+
 - Add more metrics, charts, diagrams and alerts to show overall system health.
 - The overview becomes a dashboard that can be edited (see Dashboards).
 
