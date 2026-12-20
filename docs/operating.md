@@ -51,6 +51,7 @@ admins or viewers: viewers only look, and only owners manage admins.
 | Users | Users, invitations, roles, and disabling or deleting accounts |
 | Agents MCP | The switches that turn agents off, and every user's agents |
 | Settings | The app's settings and features |
+| Alerts | [Rules over the numbers, and what fired](#alerts) |
 | Theme | [Colors and logo](#colors-and-logo) |
 | Logs | Requests and log lines, by endpoint, status and time |
 | Metrics | Calls, errors and times over time |
@@ -62,12 +63,13 @@ admins or viewers: viewers only look, and only owners manage admins.
 At the top is what needs you, or that nothing does:
 
 - the runtime has a known [security problem](#security-updates);
+- one of your [alerts](#alerts) is firing;
 - entries could not be recorded in the last hour, since the server was too busy
   or the disk full;
 - more than 5% of the last hour's calls failed, of at least 20 calls;
 - calls hit a limit in the last hour.
 
-Nothing is sent anywhere: someone has to look. Below are the last hour's totals,
+The server sends nothing anywhere: someone has to look. Below are the last hour's totals,
 and charts of calls, of errors and refused calls, and of how long endpoints
 took, over an hour, a day, a week or 30 days. Point at a chart, or use the arrow
 keys on it, to read a time; each also has its numbers in a table. Then come the
@@ -76,6 +78,32 @@ logs, and last the version and age of the runtime and what the server holds.
 
 The page reads the numbers again each minute, but not while you point at it or
 have something on it in focus.
+
+## Alerts
+
+A rule says what is not normal for your app, such as an error share above 5%
+in 5 minutes. It looks at all endpoints or one, over the last 5 minutes, 15
+minutes or hour, and fires above or below a number:
+
+| Metric | Over that time |
+|---|---|
+| Error share | Errors in percent of calls |
+| Errors, calls, refused calls, limits hit | How many |
+| Response time | The 95th percentile |
+
+Only calls of endpoints count, not files or the server's own pages. A share or
+a time needs at least 20 calls, and otherwise the rule stays as it is. "Calls
+below 1" notices an app that nobody reaches.
+
+The server checks the rules once a minute, also while nobody has the dashboard
+open, so an alert is at most about two minutes late. After a start, a rule
+waits until the server has been up for its whole time. A firing alert is on
+the Alerts screen and the Overview, and each new one writes a warning to the
+log, starting with `alert:`. To be told elsewhere, watch the log for that.
+
+There are no rules at first, and there can be 50. What fired is kept for 90
+days. Both are in `alerts.db`, which snapshots leave out, so a restore does not
+change them. Each environment has its own.
 
 ## Colors and logo
 

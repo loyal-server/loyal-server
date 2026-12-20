@@ -119,8 +119,9 @@ server does not know which ones are theirs.
 | | |
 |---|---|
 | `app.db` | Your tables, and which migrations ran |
-| `system.db` | Users, sessions, tokens, agents, settings and features |
+| `system.db` | Users, sessions, tokens, agents, settings, features and the theme |
 | `admin.db` | The dashboard's admins and their passkeys |
+| `alerts.db` | The dashboard's [alert rules](operating.md#alerts), and what fired |
 | `telemetry.db` | Requests and log lines, for `logs`, `stats` and the dashboard |
 | `audit.db` | Who changed what |
 | `snapshots/` | Copies of all of them |

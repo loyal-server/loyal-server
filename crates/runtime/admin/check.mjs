@@ -18,6 +18,7 @@ import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 
 const [program, axePath] = process.argv.slice(2);
@@ -408,6 +409,24 @@ try {
   await check("alerts, with a rule");
   await click("Edit Many errors");
   await check("alerts, changing a rule");
+  // As the server's thread does when the rule matches.
+  const alerts = new DatabaseSync(join(folder, "data", "alerts.db"), { timeout: 5000 });
+  alerts
+    .prepare("INSERT INTO alerts (rule, name, started, worst) SELECT id, name, ?, 12 FROM alert_rules")
+    .run(Date.now() - 60_000);
+  alerts.close();
+  const shows = async (what, expression) => {
+    if (await run(expression)) return;
+    failures++;
+    console.log(`FAIL  ${what}`);
+  };
+  await go("/alerts");
+  await shows("the rule is firing", `document.querySelector("td strong.bad")?.textContent.startsWith("Firing since")`);
+  await shows("the menu has the number", `document.querySelector('nav a[href="/alerts"]').textContent === "Alerts (1)"`);
+  await check("alerts, firing");
+  await go("/");
+  await shows("the overview names the alert", `document.querySelector(".attention")?.textContent.includes("Alert: Many errors is firing.")`);
+  await check("overview, with an alert");
   await go("/theme");
   await check("theme");
   await go("/logs");
