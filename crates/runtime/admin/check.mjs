@@ -327,7 +327,7 @@ async function agentPages() {
     if (!shown.includes("List products and their prices.")) throw new Error(`the page shows no calls: ${shown}`);
     await check("connected agents", false);
     await go("/");
-    await shows("the overview lists the user", `document.querySelector("main").textContent.includes("Active recently") && [...document.querySelectorAll("tbody th")].some((one) => one.textContent === "sam@a.example")`);
+    await shows("the overview lists the user", `document.querySelector("main").textContent.includes("Users active recently") && [...document.querySelectorAll("tbody th")].some((one) => one.textContent === "sam@a.example")`);
     await shows("the overview lists the agent", `[...document.querySelectorAll("tbody th")].some((one) => one.textContent === "Checking agent")`);
     await check("overview, with who is active");
     await goTo(`${app}/auth/account`);
@@ -379,7 +379,8 @@ try {
   const empty = await run(`[...document.querySelectorAll(".chart svg")].filter((one) => !one.querySelector(".mark, .line[d]") || !one.querySelector(".grid")).length`);
   const drawn = await run(`document.querySelectorAll(".chart svg").length`);
   // Nothing may have failed or been refused, so that chart can be without marks.
-  if (drawn !== 3 || empty > 1) {
+  // Calls and times at least: a chart of nothing is left out.
+  if (drawn < 2 || empty > 0) {
     failures++;
     console.log(`FAIL  overview: ${drawn} charts, ${empty} of them empty`);
   }
@@ -406,6 +407,7 @@ try {
   await go("/users");
   await check("users");
   await go("/agents");
+  await shows("the menu says Agents", `document.querySelector('nav a[href="/agents"]').textContent === "Agents"`);
   await check("agents");
   await run(`document.querySelector("#token-name").value = "laptop"`);
   await click("Make a token");

@@ -62,7 +62,7 @@ them. A restore of a snapshot ends all of them.
 
 ## For the operator
 
-The dashboard's Agents MCP screen turns agents off for the whole app, for a role,
+The dashboard's Agents screen turns agents off for the whole app, for a role,
 or for one tool, and shows every user's agents, which admins can disconnect.
 `my-app users` lists each user's agents, and `my-app users disconnect EMAIL`
 ends them.
@@ -89,4 +89,4 @@ agent would see. See [Testing](testing.md).
 The dashboard has an MCP server of its own, for the operator's agent, at
 `/mcp` on the dashboard's address. It can only read: the overview, logs,
 metrics, the audit trail, endpoints, the tables without their rows, settings
-and users. Owners make tokens for it on the Agents MCP screen.
+and users. Owners make tokens for it on the Agents screen.

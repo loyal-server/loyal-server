@@ -97,29 +97,31 @@ function words({ kind, count: number, calls, name }: Attention): string {
   }
 }
 
-function attention(found: Attention[]): Node[] {
-  return [
+/// Nothing, without anything that needs an admin.
+function attention(found: Attention[]): Node | null {
+  if (!found.length) return null;
+  return h(
+    "section",
+    { class: "card" },
     h("h2", {}, "Attention"),
-    found.length
-      ? h(
-          "ul",
-          { class: "attention" },
-          found.map((one) => h("li", { class: "bad" }, words(one), one.where ? [" ", link(one.where, "Show")] : null)),
-        )
-      : h("p", {}, "Nothing needs attention."),
-  ];
+    h(
+      "ul",
+      { class: "attention" },
+      found.map((one) => h("li", { class: "bad" }, words(one), one.where ? [" ", link(one.where, "Show")] : null)),
+    ),
+  );
 }
 
 function charts({ series, top }: NonNullable<Overview["charts"]>, since: string): Node[] {
   const times = series.map((step) => step.startMs);
   const of = (read: (step: Step) => number | null) => series.map(read);
   const list = (title: string, unit: string, found: Top[], show: (value: number) => string, errors = false) =>
-    h(
-      "section",
-      {},
-      h("h3", {}, title),
-      found.length
-        ? table(
+    found.length
+      ? h(
+          "section",
+          { class: "card" },
+          h("h3", {}, title),
+          table(
             title,
             ["Endpoint", unit],
             found.map((one) =>
@@ -131,12 +133,19 @@ function charts({ series, top }: NonNullable<Overview["charts"]>, since: string)
               ),
             ),
             [1],
-          )
-        : h("p", {}, errors ? "No errors." : "No calls."),
-    );
+          ),
+        )
+      : null;
+  /// A chart of nothing is left out.
+  const drawn = (id: string, what: Parameters<typeof chart>[1]) => {
+    if (!what.series.some((one) => one.values.some((value) => value))) return null;
+    const made = chart(id, what) as HTMLElement;
+    made.classList.add("card");
+    return made;
+  };
   return [
-    chart("calls", { title: "Calls", form: "columns", times, show: count, series: [{ name: "Calls", kind: "calls", values: of((step) => step.calls) }] }),
-    chart("failures", {
+    drawn("calls", { title: "Calls", form: "columns", times, show: count, series: [{ name: "Calls", kind: "calls", values: of((step) => step.calls) }] }),
+    drawn("failures", {
       title: "Errors and refused calls",
       form: "columns",
       times,
@@ -146,7 +155,7 @@ function charts({ series, top }: NonNullable<Overview["charts"]>, since: string)
         { name: "Refused", kind: "refused", values: of((step) => step.refused) },
       ],
     }),
-    chart("times", {
+    drawn("times", {
       title: "Response time of endpoints",
       form: "lines",
       times,
@@ -156,15 +165,12 @@ function charts({ series, top }: NonNullable<Overview["charts"]>, since: string)
         { name: "95th percentile", kind: "slow", values: of((step) => step.p95Ms) },
       ],
     }),
-    h(
-      "div",
-      { class: "tops" },
-      list("Busiest", "Calls", top.calls, count),
-      list("Slowest", "95th percentile", top.slow, milliseconds),
-      list("Most errors", "Errors", top.errors, count, true),
-    ),
-  ];
+    list("Busiest", "Calls", top.calls, count),
+    list("Slowest", "95th percentile", top.slow, milliseconds),
+    list("Most errors", "Errors", top.errors, count, true),
+  ].filter((one): one is HTMLElement => one !== null);
 }
+
 
 function content(state: State, found: Overview, who: Active | null, since: string): Node[] {
   const hour = found.lastHour;
@@ -180,9 +186,12 @@ function content(state: State, found: Overview, who: Active | null, since: strin
     facts.push(...fact("Users", `${count(accounts)} accounts, ${count(invited)} invited, ${count(disabled)} disabled`));
   }
   facts.push(...fact("Admins", count(found.admins)));
-  const traffic: Node[] =
+  const lastHour =
     hour && found.charts
-      ? nodes(
+      ? h(
+          "section",
+          { class: "card" },
+          h("h2", {}, "The last hour"),
           h(
             "ul",
             { class: "numbers" },
@@ -193,22 +202,29 @@ function content(state: State, found: Overview, who: Active | null, since: strin
           ),
           h("p", {}, link("/metrics", "Each endpoint"), " · ", link("/logs", "The last requests")),
         )
-      : [h("p", {}, "Nothing was recorded yet.")];
+      : null;
 
   const select = sinceSelect("since", since, false);
   for (const option of [...select.options]) if (!TIMES.includes(option.value)) option.remove();
   select.addEventListener("change", () => navigate(withQuery("/", { since: select.value })));
+  const problems = news(state.news);
   return nodes(
     attention(found.attention),
-    news(state.news),
-    h("h2", {}, "The last hour"),
-    traffic,
+    problems.length ? h("section", { class: "card" }, problems) : null,
+    lastHour,
     who ? active(who) : null,
     found.charts
-      ? [h("h2", {}, "Over time"), h("p", { class: "filters" }, h("label", { for: "since" }, "Show the last"), select), charts(found.charts, since)]
+      ? [
+          h(
+            "section",
+            { class: "card row" },
+            h("h2", {}, "Over time"),
+            h("p", { class: "filters" }, h("label", { for: "since" }, "Show the last"), select),
+          ),
+          charts(found.charts, since),
+        ]
       : null,
-    h("h2", {}, "This server"),
-    h("dl", { class: "facts" }, facts),
+    h("section", { class: "card" }, h("h2", {}, "This server"), h("dl", { class: "facts" }, facts)),
   );
 }
 
@@ -217,16 +233,18 @@ interface Active {
   agents: { total: number; list: { name: string | null; email: string | null; calls: number; lastMs: number }[] } | null;
 }
 
-/// Who is using the app. Nothing for an app without users.
+/// Who is using the app. Each card only if it has somebody in it.
 function active({ users, agents }: Active): Node[] {
-  if (!users || !agents) return [];
   const more = (total: number, shown: number) =>
     total > shown ? h("p", { class: "hint" }, `The last ${count(shown)} of ${count(total)}.`) : null;
-  return nodes(
-    h("h2", {}, "Active recently"),
-    h("h3", {}, `Users (${count(users.total)})`),
-    users.list.length
-      ? h(
+  const found: Node[] = [];
+  if (users?.list.length) {
+    found.push(
+      h(
+        "section",
+        { class: "card" },
+        h("h2", {}, `Users active recently (${count(users.total)})`),
+        h(
           "div",
           { class: "wide" },
           table(
@@ -234,12 +252,18 @@ function active({ users, agents }: Active): Node[] {
             ["User", "Browser", "Last used, to the hour"],
             users.list.map((one) => h("tr", {}, h("th", { scope: "row" }, one.email), h("td", {}, one.browser || "–"), h("td", {}, one.used))),
           ),
-        )
-      : h("p", {}, "No sessions were used in about the last hour."),
-    more(users.total, users.list.length),
-    h("h3", {}, `Agents (${count(agents.total)})`),
-    agents.list.length
-      ? h(
+        ),
+        more(users.total, users.list.length),
+      ),
+    );
+  }
+  if (agents?.list.length) {
+    found.push(
+      h(
+        "section",
+        { class: "card" },
+        h("h2", {}, `Agents active recently (${count(agents.total)})`),
+        h(
           "div",
           { class: "wide" },
           table(
@@ -257,10 +281,12 @@ function active({ users, agents }: Active): Node[] {
             ),
             [2],
           ),
-        )
-      : h("p", {}, "No agents called in the last hour."),
-    more(agents.total, agents.list.length),
-  );
+        ),
+        more(agents.total, agents.list.length),
+      ),
+    );
+  }
+  return found;
 }
 
 interface Card {
@@ -312,7 +338,7 @@ export async function overview(state: State): Promise<Node[]> {
       get<Overview>(withQuery("/api/overview", { since }), background),
       get<Active>("/api/active", background).catch(() => null),
     ]);
-  const place = h("div", {});
+  const place = h("div", { class: "contents" });
   // Outside of what is read again, so that the pictures stay.
   const [[found, who], card] = await Promise.all([load(), get<Card>("/api/card").catch(() => null)]);
   fill(place, content(state, found, who, since));
@@ -328,5 +354,5 @@ export async function overview(state: State): Promise<Node[]> {
     badge(found.attention.filter((one) => one.kind === "alert").length);
     for (const key of open) place.querySelector(`details[data-key="${key}"]`)?.setAttribute("open", "");
   }, AGAIN);
-  return nodes(card && appCard(state, card), place);
+  return [h("div", { class: "cards" }, card ? appCard(state, card) : null, place)];
 }

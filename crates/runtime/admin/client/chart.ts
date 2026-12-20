@@ -20,6 +20,7 @@ export interface Chart {
   show: (value: number) => string;
 }
 
+/// Until the chart knows how wide it is.
 const WIDTH = 720;
 const HEIGHT = 160;
 /// Room for the numbers of the axis, and for the times below.
@@ -63,80 +64,94 @@ export function chart(id: string, { title, form, times, series, show }: Chart): 
       ),
     ),
   );
-  const step = (WIDTH - LEFT) / times.length;
+  let width = WIDTH;
+  let step = 0;
   const x = (at: number) => LEFT + at * step + step / 2;
   const y = (value: number) => TOP + (1 - value / top) * (HEIGHT - TOP - BOTTOM);
   const base = y(0);
-
-  const marks: SVGElement[] = [];
-  if (stacked) {
-    const wide = Math.min(24, Math.max(1, step - 2));
-    times.forEach((_, at) => {
-      let below = 0;
-      for (const one of series) {
-        const value = one.values[at] ?? 0;
-        if (!value) continue;
-        // At least a line, so that one call shows. A gap parts it from the one below.
-        const height = Math.max(1.5, y(below) - y(below + value) - (below ? 2 : 0));
-        const bottom = y(below) - (below ? 2 : 0);
-        marks.push(s("rect", { class: `mark ${one.kind}`, x: x(at) - wide / 2, y: bottom - height, width: wide, height }));
-        if (one.kind === "errors") {
-          marks.push(s("rect", { fill: `url(#${id}-hatch)`, x: x(at) - wide / 2, y: bottom - height, width: wide, height }));
-        }
-        below += value;
-      }
-    });
-  } else {
-    for (const one of series) {
-      let path = "";
-      let drawing = false;
-      one.values.forEach((value, at) => {
-        if (value === null) {
-          drawing = false;
-          return;
-        }
-        path += `${drawing ? "L" : "M"}${x(at)} ${y(value)}`;
-        // A time alone between gaps would otherwise not show.
-        if (!drawing) path += "h0.01";
-        drawing = true;
-      });
-      marks.push(s("path", { class: `line ${one.kind}`, d: path }));
-    }
-  }
 
   const cross = s("line", { class: "cross", x1: 0, x2: 0, y1: TOP, y2: base, visibility: "hidden" });
   const picture = s(
     "svg",
     {
-      viewBox: `0 0 ${WIDTH} ${HEIGHT}`,
       role: "img",
       tabindex: 0,
       "aria-label": `${title}, over time. Arrow keys read each time; the numbers are in the table below.`,
     },
-    s(
-      "defs",
-      {},
-      s(
-        "pattern",
-        { id: `${id}-hatch`, width: 5, height: 5, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
-        s("line", { class: "hatch", x1: 1, x2: 1, y1: 0, y2: 5 }),
-      ),
-    ),
-    [top, top / 2, 0].map((value) => [
-      s("line", { class: "grid", x1: LEFT, x2: WIDTH, y1: y(value), y2: y(value) }),
-      // Half a call is not a number that anyone counts.
-      stacked && value % 1 ? null : s("text", { class: "axis", x: LEFT - 6, y: y(value) + 4, "text-anchor": "end" }, value ? show(value) : "0"),
-    ]),
-    [0, Math.floor(times.length / 2), times.length - 1].map((at, index) =>
-      s(
-        "text",
-        { class: "axis", x: [LEFT, x(at), WIDTH][index]!, y: HEIGHT - 4, "text-anchor": ["start", "middle", "end"][index]! },
-        clock(times[at]!, days),
-      ),
-    ),
-    marks,
-    cross,
   );
+  const defs = s(
+    "defs",
+    {},
+    s(
+      "pattern",
+      { id: `${id}-hatch`, width: 5, height: 5, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
+      s("line", { class: "hatch", x1: 1, x2: 1, y1: 0, y2: 5 }),
+    ),
+  );
+  /// At the width that it has, so that its text is the size of the page's.
+  const draw = (to: number) => {
+    width = to;
+    step = (width - LEFT) / times.length;
+    const marks: SVGElement[] = [];
+    if (stacked) {
+      const wide = Math.min(24, Math.max(1, step - 2));
+      times.forEach((_, at) => {
+        let below = 0;
+        for (const one of series) {
+          const value = one.values[at] ?? 0;
+          if (!value) continue;
+          // At least a line, so that one call shows. A gap parts it from the one below.
+          const height = Math.max(1.5, y(below) - y(below + value) - (below ? 2 : 0));
+          const bottom = y(below) - (below ? 2 : 0);
+          marks.push(s("rect", { class: `mark ${one.kind}`, x: x(at) - wide / 2, y: bottom - height, width: wide, height }));
+          if (one.kind === "errors") {
+            marks.push(s("rect", { fill: `url(#${id}-hatch)`, x: x(at) - wide / 2, y: bottom - height, width: wide, height }));
+          }
+          below += value;
+        }
+      });
+    } else {
+      for (const one of series) {
+        let path = "";
+        let drawing = false;
+        one.values.forEach((value, at) => {
+          if (value === null) {
+            drawing = false;
+            return;
+          }
+          path += `${drawing ? "L" : "M"}${x(at)} ${y(value)}`;
+          // A time alone between gaps would otherwise not show.
+          if (!drawing) path += "h0.01";
+          drawing = true;
+        });
+        marks.push(s("path", { class: `line ${one.kind}`, d: path }));
+      }
+    }
+    const axes = s(
+      "g",
+      {},
+      [top, top / 2, 0].map((value) => [
+        s("line", { class: "grid", x1: LEFT, x2: width, y1: y(value), y2: y(value) }),
+        // Half a call is not a number that anyone counts.
+        stacked && value % 1 ? null : s("text", { class: "axis", x: LEFT - 6, y: y(value) + 4, "text-anchor": "end" }, value ? show(value) : "0"),
+      ]),
+      [0, Math.floor(times.length / 2), times.length - 1].map((at, index) =>
+        s(
+          "text",
+          { class: "axis", x: [LEFT, x(at), width][index]!, y: HEIGHT - 4, "text-anchor": ["start", "middle", "end"][index]! },
+          clock(times[at]!, days),
+        ),
+      ),
+    );
+    picture.setAttribute("viewBox", `0 0 ${width} ${HEIGHT}`);
+    cross.setAttribute("visibility", "hidden");
+    picture.replaceChildren(defs, axes, ...marks, cross);
+  };
+  draw(WIDTH);
+  new ResizeObserver(([entry]) => {
+    const to = Math.round(entry!.contentRect.width);
+    if (to > LEFT * 2 && to !== width) draw(to);
+  }).observe(picture);
 
   const readout = h("p", { class: "readout", role: "status" });
   const words = (at: number) =>
@@ -157,7 +172,7 @@ export function chart(id: string, { title, form, times, series, show }: Chart): 
   };
   picture.addEventListener("pointermove", (event) => {
     const box = picture.getBoundingClientRect();
-    read(Math.floor(((event.clientX - box.left) * (WIDTH / box.width) - LEFT) / step));
+    read(Math.floor(((event.clientX - box.left) * (width / box.width) - LEFT) / step));
   });
   picture.addEventListener("pointerleave", leave);
   picture.addEventListener("blur", leave);

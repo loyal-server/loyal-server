@@ -81,8 +81,8 @@ export async function alerts(): Promise<Node[]> {
   const canChange = may("admin");
   const status = said();
   const rulesPlace = h("div", {});
-  const formPlace = h("div", {});
-  const historyPlace = h("div", {});
+  const formPlace = h("section", {});
+  const historyPlace = h("section", {});
 
   const act = async (path: string, body: Record<string, unknown>, what: string): Promise<boolean> => {
     try {
@@ -187,8 +187,11 @@ export async function alerts(): Promise<Node[]> {
         ? h("div", { class: "wide" }, table("Rules", canChange ? ["Name", "Fires when", "Now", "Change"] : ["Name", "Fires when", "Now"], rows))
         : h("p", {}, "There are no rules yet."),
     );
+    // Without anything that fired, there is nothing to say.
+    historyPlace.hidden = !found.history.length;
     fill(
       historyPlace,
+      h("h2", {}, "What fired"),
       found.history.length
         ? h(
             "div",
@@ -209,7 +212,7 @@ export async function alerts(): Promise<Node[]> {
               [3],
             ),
           )
-        : h("p", {}, "Nothing fired in the last 90 days."),
+        : null,
     );
   };
   show();
@@ -221,8 +224,7 @@ export async function alerts(): Promise<Node[]> {
     h("p", { class: "hint" }, "The server checks each rule once a minute. A firing alert shows here, on the Overview and in the server's log."),
     h("h2", {}, "Rules"),
     rulesPlace,
-    formPlace,
-    h("h2", {}, "What fired"),
+    canChange ? formPlace : null,
     historyPlace,
   );
 }

@@ -6,6 +6,7 @@ import { agents } from "./agents.ts";
 import { alerts, count } from "./alerts.ts";
 import { appearance } from "./appearance.ts";
 import { audit } from "./audit.ts";
+import { cards } from "./cards.ts";
 import { may, setState } from "./change.ts";
 import { data } from "./data.ts";
 import { type Child, fill, h } from "./dom.ts";
@@ -28,14 +29,14 @@ const screens: { path: string; title: string; show: () => Promise<Node[]>; owner
   { path: "/endpoints", title: "Endpoints", show: endpoints },
   { path: "/data", title: "Data", show: data },
   { path: "/users", title: "Users", show: users },
-  { path: "/agents", title: "Agents MCP", show: agents },
-  { path: "/settings", title: "Settings", show: settings },
-  { path: "/alerts", title: "Alerts", show: alerts },
-  { path: "/theme", title: "Theme", show: theme },
+  { path: "/agents", title: "Agents", show: agents },
   { path: "/logs", title: "Logs", show: logs },
   { path: "/metrics", title: "Metrics", show: metrics },
+  { path: "/alerts", title: "Alerts", show: alerts },
+  { path: "/theme", title: "Theme", show: theme },
   { path: "/audit", title: "Audit trail", show: audit },
   { path: "/admins", title: "Admins", show: admins, owners: true },
+  { path: "/settings", title: "Settings", show: settings },
 ];
 
 /// The screens that this admin may open.
@@ -135,7 +136,7 @@ async function render(): Promise<void> {
     const content = await screen.show();
     if (number !== shown) return;
     status.remove();
-    main.append(...content);
+    main.append(...cards(content));
   } catch (error) {
     if (number !== shown) return;
     if (error instanceof ApiError && error.status === 401) {

@@ -22,7 +22,7 @@
 
 ## Steps
 
-1. **Layout.** Cards, hiding, the menu and the name. `check.mjs` on every screen.
+1. **Layout.** Cards, hiding, the menu and the name. `check.mjs` on every screen. *Built:* one function makes a card of each heading and what follows it, on every screen. A card takes a row if it has a table of four columns or more, or a block of code. Charts draw at the width that they have, so their labels stay readable in a narrow card. On the Overview, attention, the last hour, each list of who is active, each chart and each top list are left out when empty, and so is what fired on Alerts; the choice of time stays, to reach another. `check.mjs` finds nothing on any screen; at 1600 pixels there are up to three cards in a row, at 800 one.
 2. **Overview and theme.** The card's three links, `theme.js`, page views, and the two steps of the theme.
 3. **Endpoint charts.** The series for one endpoint, on its screen.
 

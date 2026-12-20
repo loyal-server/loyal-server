@@ -49,21 +49,21 @@ admins or viewers: viewers only look, and only owners manage admins.
 | Endpoints | Each endpoint with its calls, errors and times |
 | Data | Tables and their columns, migrations and snapshots |
 | Users | Users, invitations, roles, and disabling or deleting accounts |
-| Agents MCP | The switches that turn agents off, and every user's agents |
-| Settings | The app's settings and features |
-| Alerts | [Rules over the numbers, and what fired](#alerts) |
-| Theme | [Colors and logo](#colors-and-logo) |
+| Agents | The switches that turn agents off, and every user's agents |
 | Logs | Requests and log lines, by endpoint, status and time |
 | Metrics | Calls, errors and times over time |
+| Alerts | [Rules over the numbers, and what fired](#alerts) |
+| Theme | [Colors and logo](#colors-and-logo) |
 | Audit trail | Who changed what: the operator, users, admins |
 | Admins | Admins and their roles, for owners |
+| Settings | The app's settings and features |
 
 ## The overview
 
 First is a card of the app: its name and environment, which open it in a new
 tab, its [screenshots](#screenshots-of-the-app), and a link to its code, if
-`app.config.ts` names it with `repository`. Then comes what needs you, or that
-nothing does:
+`app.config.ts` names it with `repository`. Then comes what needs you, if anything
+does:
 
 - the runtime has a known [security problem](#security-updates);
 - one of your [alerts](#alerts) is firing;
