@@ -13,7 +13,19 @@ const COLORS = [
   ["text", "Text"],
   ["panel", "Panel"],
   ["line", "Line"],
+  ["card", "Card background"],
+  ["cardText", "Card text"],
+  ["header", "Header background"],
+  ["rowOdd", "Table odd row"],
+  ["rowEven", "Table even row"],
 ] as const;
+/// Each size in percent, with its least and most.
+const SIZES = [
+  ["text", "Text", 75, 150],
+  ["padding", "Paddings", 50, 200],
+  ["margin", "Margins", 50, 200],
+] as const;
+type Sizes = Partial<Record<(typeof SIZES)[number][0], number>>;
 type Name = (typeof COLORS)[number][0];
 type Mode = "light" | "dark";
 type Colors = Partial<Record<Name, string>>;
@@ -21,12 +33,14 @@ type Colors = Partial<Record<Name, string>>;
 interface Theme {
   light: Colors;
   dark: Colors;
+  sizes?: Sizes;
   logo?: string;
 }
 
 interface Found {
   theme: Theme;
-  defaults: Record<Mode, Record<Name, string>>;
+  /// Colors that, unless chosen, are another color.
+  defaults: Record<Mode, Record<Name, string>> & { follows: Partial<Record<Name, Name>> };
 }
 
 /// The problem color, which themes do not change.
@@ -68,7 +82,11 @@ export async function theme(): Promise<Node[]> {
   /// What is chosen but maybe not saved. A color that is not in it is the default.
   let chosen: Theme = structuredClone(found.theme);
 
-  const color = (mode: Mode, name: Name) => chosen[mode][name] ?? found.defaults[mode][name];
+  const color = (mode: Mode, name: Name): string => {
+    const followed = found.defaults.follows[name];
+    return chosen[mode][name] ?? (followed ? color(mode, followed) : found.defaults[mode][name]);
+  };
+  const size = (name: (typeof SIZES)[number][0]) => chosen.sizes?.[name] ?? 100;
   const preview = h("div", { class: "previews" });
   const warnings = h("div", {});
   const show = () => {
@@ -76,11 +94,21 @@ export async function theme(): Promise<Node[]> {
       const pane = h(
         "div",
         { class: "preview" },
-        h("p", {}, h("strong", {}, mode === "light" ? "Light" : "Dark")),
+        h("p", { class: "sample-header" }, h("strong", {}, mode === "light" ? "Light" : "Dark")),
         h("p", {}, "Some text, and ", h("span", { class: "sample-link" }, "a link"), "."),
         h("p", { class: "sample-panel" }, "Text on a panel."),
         h("p", {}, h("span", { class: "sample-button" }, "A button")),
+        h(
+          "div",
+          { class: "sample-card" },
+          h("p", {}, "A card"),
+          ["First row", "Second row"].map((row, at) => h("div", { class: at ? "sample-even" : "sample-odd" }, row)),
+        ),
       );
+      // The page already has the saved text size, so this is what differs.
+      pane.style.fontSize = `${size("text") / (found.theme.sizes?.text ?? 100)}em`;
+      pane.style.setProperty("--theme-padding", `${size("padding") / 100}`);
+      pane.style.setProperty("--theme-margin", `${size("margin") / 100}`);
       for (const [name] of COLORS) pane.style.setProperty(`--sample-${name}`, color(mode, name));
       return pane;
     });
@@ -91,8 +119,13 @@ export async function theme(): Promise<Node[]> {
           ["Text on background", color(mode, "text"), color(mode, "background")],
           ["Text on panel", color(mode, "text"), color(mode, "panel")],
           ["Text on accent", color(mode, "onAccent"), color(mode, "accent")],
+          ["Text on header", color(mode, "text"), color(mode, "header")],
+          ["Card text on card", color(mode, "cardText"), color(mode, "card")],
+          ["Card text on odd row", color(mode, "cardText"), color(mode, "rowOdd")],
+          ["Card text on even row", color(mode, "cardText"), color(mode, "rowEven")],
           ["Links on background", color(mode, "accent"), color(mode, "background")],
           ["Problems on background", PROBLEM[mode], color(mode, "background")],
+          ["Problems on card", PROBLEM[mode], color(mode, "card")],
         ] as const
       ).map(([what, front, back]) => {
         const ratio = contrast(front, back);
@@ -109,6 +142,7 @@ export async function theme(): Promise<Node[]> {
   };
 
   const fields = h("div", { class: "filter-forms" });
+  const sizes = h("fieldset", { class: "colors" });
   const logoPlace = h("div", {});
   const draw = () => {
     fill(
@@ -128,6 +162,7 @@ export async function theme(): Promise<Node[]> {
               chosen[mode][name] = input.value;
               note.textContent = "chosen";
               reset.disabled = false;
+              follow();
               show();
             });
             reset.addEventListener("click", () => {
@@ -136,6 +171,7 @@ export async function theme(): Promise<Node[]> {
               note.textContent = "default";
               reset.disabled = true;
               input.focus();
+              follow();
               show();
             });
             return h("p", { class: "color" }, input, h("label", { for: id }, label), note, canChange ? reset : null);
@@ -143,8 +179,45 @@ export async function theme(): Promise<Node[]> {
         ),
       ),
     );
+    drawSizes();
     drawLogo();
     show();
+  };
+
+  /// The inputs of colors that are not chosen show what they follow.
+  const follow = () => {
+    for (const mode of ["light", "dark"] as const)
+      for (const [name] of COLORS)
+        if (!chosen[mode][name]) fields.querySelector<HTMLInputElement>(`#color-${mode}-${name}`)!.value = color(mode, name);
+  };
+
+  const drawSizes = () => {
+    fill(
+      sizes,
+      h("legend", { class: "hidden" }, "Sizes"),
+      SIZES.map(([name, label, least, most]) => {
+        const id = `size-${name}`;
+        const input = h("input", { id, type: "range", min: least, max: most, step: 5, value: size(name), disabled: !canChange });
+        const note = h("output", { for: id }, `${size(name)}%`);
+        const reset = h("button", { type: "button", class: "small", "aria-label": `Default size, ${label}` }, "Default");
+        reset.disabled = !chosen.sizes?.[name];
+        input.addEventListener("input", () => {
+          (chosen.sizes ??= {})[name] = Number(input.value);
+          note.textContent = `${input.value}%`;
+          reset.disabled = false;
+          show();
+        });
+        reset.addEventListener("click", () => {
+          delete chosen.sizes?.[name];
+          input.value = "100";
+          note.textContent = "100%";
+          reset.disabled = true;
+          input.focus();
+          show();
+        });
+        return h("p", { class: "size" }, h("label", { for: id }, label), input, note, canChange ? reset : null);
+      }),
+    );
   };
 
   const drawLogo = () => {
@@ -235,6 +308,8 @@ export async function theme(): Promise<Node[]> {
     h("p", { class: "hint" }, "Used by this dashboard, the sign-in pages, and app pages that link the theme."),
     h("h2", {}, "Colors"),
     fields,
+    h("h2", {}, "Sizes"),
+    sizes,
     h("h2", {}, "Preview"),
     preview,
     warnings,

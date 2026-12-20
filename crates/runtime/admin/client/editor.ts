@@ -141,7 +141,7 @@ export function sqlEditor(id: string, tables: Named[], run: () => void) {
     // Lines do not wrap and letters are all as wide, so the place is known.
     const lines = before.split("\n");
     list.style.left = `min(${lines.at(-1)!.length}ch, 100% - 14rem)`;
-    list.style.top = `calc(${lines.length} * 1.5em + 0.6rem - ${field.scrollTop}px)`;
+    list.style.top = `calc(${lines.length} * 1.5em + 0.6rem * var(--pad) - ${field.scrollTop}px)`;
     list.hidden = false;
     mark();
   };

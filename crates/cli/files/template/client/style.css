@@ -1,5 +1,10 @@
+/* The colors and sizes come from /_app/theme.css, which the dashboard changes.
+   Sizes in rem follow its text size, and these follow the other two. */
 :root {
-  font: 1rem/1.5 system-ui, sans-serif;
+  --pad: var(--theme-padding, 1);
+  --space: var(--theme-margin, 1);
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
   color: var(--theme-text);
   background: var(--theme-background);
 }
@@ -8,16 +13,21 @@ a {
   color: var(--theme-accent);
 }
 
+h1,
+p {
+  margin-block: calc(1rem * var(--space));
+}
+
 main {
   max-width: 32rem;
   margin: 15vh auto;
-  padding: 0 1rem;
+  padding: 0 calc(1rem * var(--pad));
 }
 
 input,
 button {
   font: inherit;
-  padding: 0.25rem 0.5rem;
+  padding: calc(0.25rem * var(--pad)) calc(0.5rem * var(--pad));
 }
 
 button {

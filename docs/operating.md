@@ -145,11 +145,33 @@ theme. A later change of the app or its theme shows after taking them again.
 
 ## Colors and logo
 
-The dashboard's Theme screen chooses six colors, for light and for dark, and a
-logo: a PNG, JPEG or WebP of at most 200 kB. Changes show without a restart, in
+The dashboard's Theme screen chooses colors, for light and for dark, three
+sizes, and a logo: a PNG, JPEG or WebP of at most 200 kB. Changes show without a restart, in
 the dashboard, on the sign-in pages, and on the app's pages that opt in. Each
 person picks light or dark, or follows their device, separately in the
 dashboard and in the app.
+
+Besides accent, text on accent, background, text, panel and line, there are
+colors for card background, card text, header background and the odd and even
+rows of tables. Tables use the card colors. Until chosen, the card and header
+follow the background, card text follows text, and the rows follow the card.
+
+The sizes are percentages. Text (75 to 150) sets the size of the page's text,
+which everything in `rem` and `em` follows. Paddings and margins (50 to 200)
+apply on top. An app's CSS takes part by using `rem` or `em`, not setting a
+font size on `:root`, and multiplying by the two factors:
+
+```css
+.card {
+  color: var(--theme-card-text);
+  background: var(--theme-card);
+  padding: calc(1rem * var(--theme-padding, 1));
+  margin-block: calc(1rem * var(--theme-margin, 1));
+}
+```
+
+The other variables are `--theme-header`, `--theme-row-odd` and
+`--theme-row-even`.
 
 Each environment has its own theme. To move it, download it on the screen and
 choose that file in the other dashboard, or use the program:

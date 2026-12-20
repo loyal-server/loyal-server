@@ -64,17 +64,17 @@ The aim is that these work in an app with a documented recipe: FFmpeg.wasm, Tess
 
 ## Main choices
 
-These become decisions 84 to 90 in [00-decisions.md](../00-decisions.md) when the work starts.
+These become decisions 85 to 91 in [00-decisions.md](../00-decisions.md) when the work starts.
 
 | # | Decision | Why |
 |---|---|---|
-| 84 | Wasm is **browser-side only**. Server-side Wasm is a spike | Whether it fits snapshots and limits is not known |
-| 85 | The dashboard **may tighten at runtime, and loosens only through an opt-in the developer sets in code** | Staging and production keep one reviewed policy (decision 11) |
-| 86 | **CORS is opt-in, per endpoint, for tokens only**, with origins edited per environment | Cookies never cross sites (decision 42) |
-| 87 | The **dependency inventory is read-only** and built into the executable | It is compiled in, so removing one is a rebuild |
-| 88 | **CSP violations are counted, not stored** | Visitors' URLs stay out of the data folder |
-| 89 | This work is **additive**: new keys are optional and default to v1 behavior, and the bundle format byte does not change | Stability after 1.0 (decision 78) |
-| 90 | **Policy and inventory answers name their server** | One root dashboard can later cover nested servers |
+| 85 | Wasm is **browser-side only**. Server-side Wasm is a spike | Whether it fits snapshots and limits is not known |
+| 86 | The dashboard **may tighten at runtime, and loosens only through an opt-in the developer sets in code** | Staging and production keep one reviewed policy (decision 11) |
+| 87 | **CORS is opt-in, per endpoint, for tokens only**, with origins edited per environment | Cookies never cross sites (decision 42) |
+| 88 | The **dependency inventory is read-only** and built into the executable | It is compiled in, so removing one is a rebuild |
+| 89 | **CSP violations are counted, not stored** | Visitors' URLs stay out of the data folder |
+| 90 | This work is **additive**: new keys are optional and default to v1 behavior, and the bundle format byte does not change | Stability after 1.0 (decision 78) |
+| 91 | **Policy and inventory answers name their server** | One root dashboard can later cover nested servers |
 
 ## Points to settle
 

@@ -1,5 +1,17 @@
-/* The colors come from /_app/theme.css, which the dashboard changes. */
-body { font-family: system-ui; margin: 2rem; color: var(--theme-text); background: var(--theme-background); }
+/* The colors and sizes come from /_app/theme.css, which the dashboard changes.
+   Sizes in rem follow its text size, and these follow the other two. */
+:root { --pad: var(--theme-padding, 1); --space: var(--theme-margin, 1); }
+body { font-family: system-ui; line-height: 1.5; margin: 0; color: var(--theme-text); background: var(--theme-background); }
+header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: calc(1rem * var(--space)); padding: calc(.5rem * var(--pad)) calc(2rem * var(--pad)); background: var(--theme-header); }
+h1, p, ul { margin-block: calc(1rem * var(--space)); }
+main { padding: calc(1rem * var(--pad)) calc(2rem * var(--pad)); }
 a { color: var(--theme-accent); }
-button { font: inherit; color: var(--theme-on-accent); background: var(--theme-accent); border: 0; border-radius: .25rem; padding: .25rem .75rem; }
-input, select { font: inherit; }
+button { font: inherit; color: var(--theme-on-accent); background: var(--theme-accent); border: 0; border-radius: .25rem; padding: calc(.25rem * var(--pad)) calc(.75rem * var(--pad)); }
+input, select { font: inherit; padding: calc(.1rem * var(--pad)) calc(.25rem * var(--pad)); }
+.card { max-width: 32rem; margin-block: calc(1rem * var(--space)); padding: calc(.5rem * var(--pad)) calc(1rem * var(--pad)); color: var(--theme-card-text); background: var(--theme-card); border: 1px solid var(--theme-line); border-radius: .5rem; }
+.card label { display: inline-block; margin-inline-end: calc(.75rem * var(--space)); }
+table { border-collapse: collapse; min-width: 16rem; margin-block: calc(1rem * var(--space)); color: var(--theme-card-text); background: var(--theme-card); }
+caption { text-align: start; color: var(--theme-text); }
+th, td { padding: calc(.3rem * var(--pad)) calc(.6rem * var(--pad)); text-align: start; border-bottom: 1px solid var(--theme-line); }
+tbody tr:nth-child(odd) { background: var(--theme-row-odd); }
+tbody tr:nth-child(even) { background: var(--theme-row-even); }

@@ -34,7 +34,11 @@ function Account() {
   if (!user.value) {
     return (
       <p>
-        <button type="button" id="sign-in" onClick={signIn}>
+        <button
+          type="button"
+          id="sign-in"
+          onClick={signIn}
+        >
           Sign in to order
         </button>
       </p>
@@ -49,6 +53,7 @@ function Account() {
         </button>
       </p>
       <form
+        class="card"
         onSubmit={(event) => {
           event.preventDefault();
           order(event.currentTarget);
@@ -68,9 +73,9 @@ function Account() {
 
 function App() {
   return (
-    <main>
-      <h1>Orders</h1>
-      <p>
+    <>
+      <header>
+        <h1>Orders</h1>
         <label>
           Appearance{" "}
           <select
@@ -83,24 +88,40 @@ function App() {
             <option value="dark">Dark</option>
           </select>
         </label>
-      </p>
-      <ul>
-        {prices.value.map(([sku, price]) => (
-          <li key={sku} class={styles.price}>
-            {sku}: {inEuros(price)}
-          </li>
-        ))}
-      </ul>
-      <Account />
-      <p role="status">{status}</p>
-      <ol>
-        {orders.value.map(({ sku, quantity, total }, at) => (
-          <li key={at}>
-            {quantity} × {sku}: {inEuros(total)}
-          </li>
-        ))}
-      </ol>
-    </main>
+      </header>
+      <main>
+        <ul>
+          {prices.value.map(([sku, price]) => (
+            <li key={sku} class={styles.price}>
+              {sku}: {inEuros(price)}
+            </li>
+          ))}
+        </ul>
+        <Account />
+        <p role="status">{status}</p>
+        {orders.value.length ? (
+          <table>
+            <caption>Your orders</caption>
+            <thead>
+              <tr>
+                <th scope="col">Product</th>
+                <th scope="col">Quantity</th>
+                <th scope="col">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {orders.value.map(({ sku, quantity, total }, at) => (
+                <tr key={at}>
+                  <td>{sku}</td>
+                  <td>{quantity}</td>
+                  <td>{inEuros(total)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
+      </main>
+    </>
   );
 }
 

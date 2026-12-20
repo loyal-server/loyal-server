@@ -43,11 +43,85 @@ pub struct Colors {
     panel: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     line: Option<String>,
+    /// Of cards and tables, as is `card_text`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    header: Option<String>,
+    /// Of the first, third and so on row of a table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    row_odd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    row_even: Option<String>,
+}
+
+/// These, unless chosen, are another color: its name in CSS, and of which.
+/// Each comes after the one that it follows.
+const FOLLOWS: [(&str, &str); 5] = [
+    ("card", "background"),
+    ("card-text", "text"),
+    ("header", "background"),
+    ("row-odd", "card"),
+    ("row-even", "card"),
+];
+
+/// How large things are, in percent. Text sets the size of the page's text,
+/// which `rem` and `em` follow. The others are on top of that.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sizes {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    padding: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    margin: Option<u16>,
+}
+
+/// The least and most of each size, in percent.
+const TEXT: (u16, u16) = (75, 150);
+const SPACE: (u16, u16) = (50, 200);
+
+impl Sizes {
+    fn check(&self) -> Result<()> {
+        let all = [
+            ("text", self.text, TEXT),
+            ("padding", self.padding, SPACE),
+            ("margin", self.margin, SPACE),
+        ];
+        for (name, size, (least, most)) in all {
+            if size.is_some_and(|size| !(least..=most).contains(&size)) {
+                return Err(format!("the {name} size must be {least} to {most} percent"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Declarations for `:root`. Padding and margin are numbers for `calc`.
+    fn variables(&self) -> String {
+        let factor = |size: Option<u16>| f32::from(size.unwrap_or(100)) / 100.0;
+        format!(
+            "  --theme-padding: {};\n  --theme-margin: {};\n",
+            factor(self.padding),
+            factor(self.margin)
+        )
+    }
+
+    /// The size of the page's text, if chosen. It has no weight, so that any
+    /// rule of the app's wins.
+    fn root(&self) -> String {
+        match self.text {
+            Some(text) if text != 100 => format!(":where(:root) {{ font-size: {text}%; }}\n"),
+            _ => String::new(),
+        }
+    }
 }
 
 impl Colors {
     /// Each with its name in CSS, and its defaults for light and dark.
-    fn all(&self) -> [(&'static str, &Option<String>, &'static str, &'static str); 6] {
+    fn all(&self) -> [(&'static str, &Option<String>, &'static str, &'static str); 11] {
         [
             ("accent", &self.accent, "#2950c7", "#8fa8ff"),
             ("on-accent", &self.on_accent, "#ffffff", "#16161a"),
@@ -55,6 +129,12 @@ impl Colors {
             ("text", &self.text, "#1b1b1f", "#ececf1"),
             ("panel", &self.panel, "#f3f3f6", "#222228"),
             ("line", &self.line, "#d4d4dc", "#3a3a44"),
+            // The defaults of these are of the colors that they follow.
+            ("card", &self.card, "#ffffff", "#16161a"),
+            ("card-text", &self.card_text, "#1b1b1f", "#ececf1"),
+            ("header", &self.header, "#ffffff", "#16161a"),
+            ("row-odd", &self.row_odd, "#ffffff", "#16161a"),
+            ("row-even", &self.row_even, "#ffffff", "#16161a"),
         ]
     }
 
@@ -86,6 +166,18 @@ impl Colors {
     }
 }
 
+/// A name in CSS, as it is in JSON.
+fn camel(name: &str) -> String {
+    let mut parts = name.split('-');
+    let mut camel = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let mut letters = part.chars();
+        camel.extend(letters.next().map(|first| first.to_ascii_uppercase()));
+        camel.push_str(letters.as_str());
+    }
+    camel
+}
+
 /// The kind of an image, from how it starts. SVG is not among them, since it can
 /// hold scripts.
 fn kind(image: &[u8]) -> Option<&'static str> {
@@ -113,6 +205,8 @@ fn sets(style: &str, name: &str) -> bool {
 pub struct Theme {
     light: Colors,
     dark: Colors,
+    #[serde(skip_serializing_if = "is_default_sizes")]
+    sizes: Sizes,
     /// In base64.
     #[serde(skip_serializing_if = "Option::is_none")]
     logo: Option<String>,
@@ -123,6 +217,12 @@ pub struct Theme {
 struct Both {
     light: Colors,
     dark: Colors,
+    #[serde(skip_serializing_if = "is_default_sizes")]
+    sizes: Sizes,
+}
+
+fn is_default_sizes(sizes: &Sizes) -> bool {
+    *sizes == Sizes::default()
 }
 
 impl Theme {
@@ -141,6 +241,7 @@ impl Theme {
     fn stored(&self) -> Result<StoredTheme> {
         self.light.check("light")?;
         self.dark.check("dark")?;
+        self.sizes.check()?;
         let logo = self.logo.as_ref().map(|logo| {
             let image = BASE64
                 .decode(logo)
@@ -156,8 +257,11 @@ impl Theme {
         let colors = Both {
             light: self.light.clone(),
             dark: self.dark.clone(),
+            sizes: self.sizes.clone(),
         };
-        let is_default = colors.light == Colors::default() && colors.dark == Colors::default();
+        let is_default = colors.light == Colors::default()
+            && colors.dark == Colors::default()
+            && is_default_sizes(&colors.sizes);
         Ok(StoredTheme {
             colors: (!is_default).then(|| serde_json::to_vec(&colors).expect("is plain data")),
             logo: logo.transpose()?,
@@ -174,10 +278,14 @@ impl Theme {
                 .and_then(|colors| {
                     colors.light.check("light")?;
                     colors.dark.check("dark")?;
+                    colors.sizes.check()?;
                     Ok(colors)
                 });
             match colors {
-                Ok(colors) => (theme.light, theme.dark) = (colors.light, colors.dark),
+                Ok(colors) => {
+                    (theme.light, theme.dark) = (colors.light, colors.dark);
+                    theme.sizes = colors.sizes;
+                }
                 Err(problem) => problems.push(format!("the stored colors are not used: {problem}")),
             }
         }
@@ -198,16 +306,18 @@ impl Theme {
     pub fn defaults() -> serde_json::Value {
         let none = Colors::default();
         let mode = |pick: fn(&'static str, &'static str) -> &'static str| {
-            let colors = none.all().into_iter().map(|(name, _, light, dark)| {
-                let name = match name {
-                    "on-accent" => "onAccent",
-                    name => name,
-                };
-                (name.to_string(), pick(light, dark).into())
-            });
+            let colors = none
+                .all()
+                .into_iter()
+                .map(|(name, _, light, dark)| (camel(name), pick(light, dark).into()));
             serde_json::Value::Object(colors.collect())
         };
-        serde_json::json!({ "light": mode(|light, _| light), "dark": mode(|_, dark| dark) })
+        let follows = FOLLOWS.map(|(name, other)| (camel(name), camel(other).into()));
+        serde_json::json!({
+            "light": mode(|light, _| light),
+            "dark": mode(|_, dark| dark),
+            "follows": serde_json::Value::Object(follows.into_iter().collect()),
+        })
     }
 
     /// Of the data folder.
@@ -242,22 +352,36 @@ impl Theme {
                 css += &format!("  --theme-{name}: light-dark({light}, {dark});\n");
             }
         }
+        if self.sizes != Sizes::default() {
+            css += &self.sizes.variables();
+        }
         match css.is_empty() {
             true => css,
-            false => format!(":root {{\n{css}}}\n"),
+            false => format!(":root {{\n{css}}}\n{}", self.sizes.root()),
         }
     }
 
     fn css(&self) -> String {
         let mut css = String::from(":root {\n  color-scheme: light dark;\n");
+        let mut colors: Vec<(&str, String, String)> = Vec::new();
         for (light, dark) in self.light.all().into_iter().zip(self.dark.all()) {
             let (name, chosen, default, _) = light;
             let (_, chosen_dark, _, default_dark) = dark;
-            let light = chosen.as_deref().unwrap_or(default);
-            let dark = chosen_dark.as_deref().unwrap_or(default_dark);
+            let followed = FOLLOWS.iter().find(|(follows, _)| *follows == name);
+            let followed = followed.and_then(|(_, other)| {
+                let other = colors.iter().find(|(name, ..)| name == other)?;
+                Some((other.1.clone(), other.2.clone()))
+            });
+            let (default, default_dark) =
+                followed.unwrap_or_else(|| (default.into(), default_dark.into()));
+            let light = chosen.clone().unwrap_or(default);
+            let dark = chosen_dark.clone().unwrap_or(default_dark);
             css += &format!("  --theme-{name}: light-dark({light}, {dark});\n");
+            colors.push((name, light, dark));
         }
+        css += &self.sizes.variables();
         css + "}\n:root[data-theme=\"light\"] { color-scheme: light; }\n:root[data-theme=\"dark\"] { color-scheme: dark; }\n"
+            + &self.sizes.root()
     }
 }
 
@@ -469,6 +593,38 @@ mod tests {
         assert!(svg.contains("PNG, JPEG or WebP"), "{svg}");
         let large = [PNG, &vec![0; LOGO_MOST]].concat();
         assert!(logo(&large).unwrap_err().contains("at most 200 kB"));
+    }
+
+    #[test]
+    fn cards_and_rows_follow_other_colors_until_chosen() {
+        let json = br##"{"light":{"background":"#111111","rowEven":"#222222"}}"##;
+        let css = Theme::parse(json).unwrap().css();
+        for (name, light) in [
+            ("card", "#111111"),
+            ("header", "#111111"),
+            ("row-odd", "#111111"),
+            ("row-even", "#222222"),
+        ] {
+            let line = format!("--theme-{name}: light-dark({light}, #16161a);");
+            assert!(css.contains(&line), "{css}");
+        }
+    }
+
+    #[test]
+    fn sizes_are_percentages_within_limits() {
+        for json in [r#"{"sizes":{"text":74}}"#, r#"{"sizes":{"margin":201}}"#] {
+            let problem = Theme::parse(json.as_bytes()).unwrap_err();
+            assert!(problem.contains("percent"), "{problem}");
+        }
+        let theme = Theme::parse(br#"{"sizes":{"text":125,"padding":50}}"#).unwrap();
+        let css = theme.css();
+        assert!(css.contains("--theme-padding: 0.5;"), "{css}");
+        assert!(css.contains("--theme-margin: 1;"), "{css}");
+        assert!(css.contains("font-size: 125%;"), "{css}");
+        assert!(theme.page_css("").contains("font-size: 125%;"));
+        assert_eq!(Theme::read(&theme.stored().unwrap()).0, theme);
+        assert!(!Theme::default().css().contains("font-size"));
+        assert_eq!(Theme::default().page_css(""), "");
     }
 
     #[test]

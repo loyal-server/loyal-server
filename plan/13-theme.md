@@ -89,3 +89,7 @@ Each ends with something that runs:
 - A theme exported from staging and imported in production gives the same stylesheet and logo.
 - axe-core finds nothing on the Theme screen with the default colors.
 - The decisions that hold are added to [00-decisions.md](00-decisions.md), with the next free numbers.
+
+## Added 2026-12-20: more colors, and sizes
+
+Colors for card background, card text, header background and the odd and even rows of tables, each for light and dark; tables use the card colors. A color that is not chosen follows another, so an earlier theme looks as before. Three sizes: text, paddings and margins (decision 84). This replaces "spacing" under what is not in scope, and the six of choice 1.

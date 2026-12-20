@@ -87,6 +87,7 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 81 | **App pages opt in to the theme**; the server adds nothing to their HTML. The app's `auth.css` wins on the server's pages | An app that changes nothing looks as before | [13](13-theme.md) |
 | 82 | **Preact and its signals are built in** for pages, and a project's own copy wins. A new major version of them is a breaking change | One clear way to build a client without npm, and code written as for React behaves as expected | [17](17-client-jsx.md) |
 | 83 | **Code records the app's metrics** with `track`, stored as sums per hour with no user. Pages can record only what is declared for them, once and without labels | Only the code knows what an order is worth, and anyone can send what a page sends | [20](20-kpis.md) |
+| 84 | **A theme's sizes are percentages within limits.** Text sets the root font size, and padding and margin are factors that CSS applies itself | Sizes stay relative, no choice makes a screen unusable, and an app that ignores the factors still works | [13](13-theme.md) |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 

@@ -1692,6 +1692,7 @@ fn admins_change_the_theme() {
 
     let found = server.get("/api/theme", &sam).json();
     assert_eq!(found["theme"], json!({ "light": {}, "dark": {} }));
+    assert_eq!(found["defaults"]["follows"]["rowOdd"], "card", "{found}");
     assert_eq!(found["defaults"]["dark"]["onAccent"], "#16161a", "{found}");
     assert_eq!(server.get("/api/theme", "").status, 401);
     assert_eq!(server.get("/api/state", &sam).json()["logo"], false);
@@ -1703,7 +1704,11 @@ fn admins_change_the_theme() {
         use base64::Engine as _;
         base64::engine::general_purpose::STANDARD.encode(bytes)
     };
-    let theme = json!({ "light": { "accent": "#aa0000" }, "logo": logo(&png) });
+    let theme = json!({
+        "light": { "accent": "#aa0000", "cardText": "#112233" },
+        "sizes": { "text": 125 },
+        "logo": logo(&png),
+    });
     let set = json!({ "theme": theme, "confirm": true });
     assert_eq!(server.post("/api/theme/set", &sam, &set).status, 403);
     let unsure = json!({ "theme": theme });
