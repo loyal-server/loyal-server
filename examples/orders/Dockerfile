@@ -11,6 +11,9 @@
 # machine, as without Docker. Commands for the running app:
 #
 #   docker exec orders /app/server users
+#
+# For an x64 server, on a Mac with Apple silicon, add --platform linux/amd64 to
+# docker build.
 
 # Picks the newest program for the image's system from dist/.
 FROM --platform=$BUILDPLATFORM busybox:1.37 AS program

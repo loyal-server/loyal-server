@@ -66,8 +66,8 @@ own machine.
 
 On the repository's **Releases** page, the draft should have:
 
-- `loyal-server-VERSION-TARGET.tar.gz` for `macos-arm64`: the CLI,
-  with the runtimes for its own system. Linux is left out for now.
+- `loyal-server-VERSION-macos-arm64.tar.gz`: the CLI, with the runtimes for
+  its own system. There is no Linux CLI for now.
 - `loyal-server-runtime-VERSION-TARGET.gz` for each target, which the CLI
   downloads to build an app for another system.
 - `THIRD-PARTY-NOTICES.txt`, the SBOMs (`*.cdx.json`), `advisories.json` and

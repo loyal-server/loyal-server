@@ -37,8 +37,8 @@ cd "$(dirname "$0")/.."
 # The tools that the release uses, at versions that were tried.
 ABOUT=0.9.3
 CYCLONEDX=0.5.10
-# The targets that releases have. Linux is left out for now.
-RELEASED="macos-arm64"
+# The targets whose runtimes releases have. The CLI is for macOS only, for now.
+RELEASED="macos-arm64 linux-x64"
 # The newest glibc that Linux programs may need.
 GLIBC=2.28
 # Where the project is on GitHub. `repository` fills it in.

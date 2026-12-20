@@ -16,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Only macOS for now. Bring back ubuntu-24.04 and ubuntu-24.04-arm with Linux.
-        os: [macos-15]
+        # macOS for development and Linux x64 for production.
+        os: [macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -40,7 +40,7 @@ jobs:
   # Both builds run on the same machine, since no two are equally fast.
   speed:
     if: github.event_name == 'pull_request'
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7

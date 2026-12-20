@@ -4,9 +4,8 @@ An app is one program. To deploy it, copy it to a Linux server, give it a
 folder for its data, and keep it running: with systemd, or in Docker. A
 reverse proxy in front of it adds HTTPS.
 
-**For now, releases are for macOS only**, and cannot build for Linux. To follow
-this guide, build loyal-server from source on a Linux machine of the server's
-system.
+**For now**, develop on a Mac and deploy to Linux on x64. Releases have no
+runtime for Linux on arm64.
 
 This guide deploys the app of the [quick start](quick-start.md). To follow it
 with a new app instead:
@@ -19,8 +18,8 @@ cd hello
 
 ## Build for the server
 
-Build on your own computer, for the server's system: `linux-x64` or
-`linux-arm64`. Programs for Linux need glibc 2.28 or newer, and a kernel with
+Build on your own computer, for `linux-x64`. The first time, this downloads the
+runtime for Linux. Programs for Linux need glibc 2.28 or newer, and a kernel with
 Landlock turned on, from 5.13 on, for the sandbox of the app's code. Without
 it, the program's `check` says so, as does the server when it starts, and the
 app's workers do not start. It was tried on Ubuntu 24.04.
@@ -235,6 +234,9 @@ wrote there, which the server cannot tell apart.
 New projects have a `Dockerfile`. It makes an image with only the program, on
 [distroless](https://github.com/GoogleContainerTools/distroless): no shell and
 no package manager. Build the program for the system that runs Docker first:
+
+On a Mac with Apple silicon, add `--platform linux/amd64` to `docker build`,
+so that the image is for x64, as the program is.
 
 <!-- run where Docker is -->
 ```sh

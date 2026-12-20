@@ -3,7 +3,7 @@
 From nothing to one program that serves an app: a page, an endpoint, a
 database and tests. It takes about ten minutes.
 
-You need macOS on Apple silicon; releases have no Linux downloads for now. Nothing else: no
+You need macOS on Apple silicon; for now, the CLI is released for it only. Nothing else: no
 Node, no database, no Docker. Packages from npm need `npm`, as usual, but the
 app below has none.
 
@@ -294,5 +294,5 @@ become its first admin, with a passkey.
 - [Users](users.md): sign-in, roles and API tokens.
 - [Agents](agents.md): let users connect AI agents to your app.
 - [Testing](testing.md).
-- [Deploying](deploying.md) to a Linux server, with systemd or Docker.
+- [Deploying](deploying.md) to a Linux x64 server, with systemd or Docker.
 - [Operating](operating.md): settings, the dashboard, upgrades and rollbacks.

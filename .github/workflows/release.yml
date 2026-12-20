@@ -28,7 +28,10 @@ jobs:
     strategy:
       matrix:
         include:
-          # Linux is left out of releases for now. plan/12-v1.md says how to bring it back.
+          # The runtime for production. There is no Linux CLI for now, and no arm64.
+          - target: linux-x64
+            os: ubuntu-24.04
+            image: quay.io/pypa/manylinux_2_28_x86_64
           - target: macos-arm64
             os: macos-15
     runs-on: ${{ matrix.os }}
@@ -76,7 +79,7 @@ jobs:
     strategy:
       matrix:
         include:
-          # Linux is left out of releases for now. plan/12-v1.md says how to bring it back.
+          # The CLI is for macOS only, for now (plan/12-v1.md).
           - target: macos-arm64
             os: macos-15
     runs-on: ${{ matrix.os }}
