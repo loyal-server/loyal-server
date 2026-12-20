@@ -18,7 +18,7 @@ use crate::http::{not_found, wrong_method};
 use crate::log::{log, log_error, log_warn};
 
 const CSS: &str = "/_app/theme.css";
-const SCRIPT: &str = "/_app/theme.js";
+pub(crate) const SCRIPT: &str = "/_app/theme.js";
 const LOGO: &str = "/_app/logo";
 const CODE: &str = include_str!("theme.js");
 /// Bytes of the logo.
@@ -58,6 +58,17 @@ impl Colors {
         ]
     }
 
+    /// The colors that the server's own pages use, with their defaults there,
+    /// which are not those of `all`.
+    fn on_pages(&self) -> [(&'static str, &Option<String>, &'static str); 4] {
+        [
+            ("accent", &self.accent, "#1d5fd1"),
+            ("on-accent", &self.on_accent, "#fff"),
+            ("background", &self.background, "Canvas"),
+            ("text", &self.text, "CanvasText"),
+        ]
+    }
+
     /// The values are written into CSS, so nothing else may get in.
     fn check(&self, mode: &str) -> Result<()> {
         for (name, value, ..) in self.all() {
@@ -87,6 +98,13 @@ fn kind(image: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Whether the CSS gives the variable a value. Using it is something else.
+fn sets(style: &str, name: &str) -> bool {
+    let variable = format!("--{name}");
+    let mut after = style.split(&variable).skip(1);
+    after.any(|rest| rest.trim_start().starts_with(':'))
 }
 
 /// As it is exported and imported.
@@ -182,6 +200,34 @@ impl Theme {
         data.set_theme(&self.stored()?)
     }
 
+    /// For the server's own pages: only what was chosen, so that they look as
+    /// they did without a theme. `style` is the app's, which comes later.
+    fn page_css(&self, style: &str) -> String {
+        let mut css = String::new();
+        let all: Vec<_> = (self.light.on_pages().into_iter())
+            .zip(self.dark.on_pages())
+            .collect();
+        // Text must be readable on what it is on, so if the app sets one color
+        // of such a pair, the theme gives neither.
+        for pair in all.chunks(2) {
+            if pair.iter().any(|((name, ..), _)| sets(style, name)) {
+                continue;
+            }
+            for ((name, chosen, default), (_, chosen_dark, _)) in pair {
+                if chosen.is_none() && chosen_dark.is_none() {
+                    continue;
+                }
+                let light = chosen.as_deref().unwrap_or(default);
+                let dark = chosen_dark.as_deref().unwrap_or(default);
+                css += &format!("  --theme-{name}: light-dark({light}, {dark});\n");
+            }
+        }
+        match css.is_empty() {
+            true => css,
+            false => format!(":root {{\n{css}}}\n"),
+        }
+    }
+
     fn css(&self) -> String {
         let mut css = String::from(":root {\n  color-scheme: light dark;\n");
         for (light, dark) in self.light.all().into_iter().zip(self.dark.all()) {
@@ -245,10 +291,20 @@ struct Files {
     css: File,
     script: File,
     logo: Option<File>,
+    page: Page,
+}
+
+/// What the server's own pages take from the theme.
+#[derive(Clone)]
+pub struct Page {
+    /// Rules for a style element.
+    pub css: String,
+    /// HTML that shows the logo, or nothing.
+    pub logo: &'static str,
 }
 
 impl Files {
-    fn of(stored: &StoredTheme) -> Self {
+    fn of(stored: &StoredTheme, style: &str) -> Self {
         let (theme, problems) = Theme::read(stored);
         for problem in problems {
             log_warn!("{problem}");
@@ -257,7 +313,16 @@ impl Files {
             .logo
             .as_ref()
             .and_then(|logo| Some(File::new(logo.clone(), kind(logo)?)));
+        let page = Page {
+            css: theme.page_css(style),
+            logo: match logo {
+                // The name of the app follows, so it says nothing more.
+                Some(_) => "<img class=\"logo\" src=\"/_app/logo\" alt=\"\">\n",
+                None => "",
+            },
+        };
         Self {
+            page,
             css: File::new(theme.css().into_bytes(), "text/css; charset=utf-8"),
             script: File::new(CODE.into(), "text/javascript; charset=utf-8"),
             logo,
@@ -270,14 +335,15 @@ pub struct Served(RwLock<Files>);
 
 impl Served {
     /// Follows changes in `data` for as long as this exists. Without it, there
-    /// are only the defaults.
-    pub fn start(data: Option<&Folder>) -> Result<Arc<Self>> {
+    /// are only the defaults. `style` is the app's for the server's pages.
+    pub fn start(data: Option<&Folder>, style: &str) -> Result<Arc<Self>> {
+        let style = style.to_string();
         let mut changes = data.map(Folder::theme_changes);
         let stored = match &mut changes {
             Some(changes) => changes.look()?.unwrap_or_default(),
             None => StoredTheme::default(),
         };
-        let served = Arc::new(Self(RwLock::new(Files::of(&stored))));
+        let served = Arc::new(Self(RwLock::new(Files::of(&stored, &style))));
         let Some(mut changes) = changes else {
             return Ok(served);
         };
@@ -291,7 +357,7 @@ impl Served {
                 };
                 let problem = match changes.look() {
                     Ok(Some(stored)) => {
-                        *served.0.write().unwrap() = Files::of(&stored);
+                        *served.0.write().unwrap() = Files::of(&stored, &style);
                         log!("the theme was changed");
                         None
                     }
@@ -312,6 +378,10 @@ impl Served {
         let thread = thread.spawn(follow);
         thread.map_err(|error| format!("cannot follow changes of the theme: {error}"))?;
         Ok(served)
+    }
+
+    pub fn page(&self) -> Page {
+        self.0.read().unwrap().page.clone()
     }
 
     /// `None` if `path` is not one of the theme's.
@@ -375,6 +445,34 @@ mod tests {
             "{css}"
         );
         assert_eq!(Theme::default().stored().unwrap(), StoredTheme::default());
+    }
+
+    #[test]
+    fn pages_get_only_what_was_chosen() {
+        assert_eq!(Theme::default().page_css(""), "");
+        let theme = Theme::parse(br##"{"dark":{"background":"#000000","panel":"#111111"}}"##);
+        let css = theme.unwrap().page_css("");
+        assert_eq!(
+            css,
+            ":root {\n  --theme-background: light-dark(Canvas, #000000);\n}\n"
+        );
+    }
+
+    #[test]
+    fn the_app_takes_both_colors_of_a_pair() {
+        let chosen = br##"{"light":{"onAccent":"#000000","text":"#222222"}}"##;
+        let theme = Theme::parse(chosen).unwrap();
+        let css = theme.page_css(":root { --accent : #0f766e; }");
+        assert!(
+            !css.contains("accent") && css.contains("--theme-text"),
+            "{css}"
+        );
+        // Using a color does not set it.
+        let css = theme.page_css("a { color: var(--accent); border-color: var(--text, red) }");
+        assert!(
+            css.contains("--theme-on-accent") && css.contains("--theme-text"),
+            "{css}"
+        );
     }
 
     #[test]

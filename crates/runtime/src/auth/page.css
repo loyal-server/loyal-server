@@ -1,10 +1,13 @@
 /* An app can have an auth.css, which comes after this. */
+/* These have no weight of their own, so that any rule of the app's wins. */
+:where(:root) { color-scheme: light dark; }
+:where(:root[data-theme="light"]) { color-scheme: light; }
+:where(:root[data-theme="dark"]) { color-scheme: dark; }
 :root {
-  color-scheme: light dark;
-  --accent: #1d5fd1;
-  --on-accent: #fff;
-  --background: Canvas;
-  --text: CanvasText;
+  --accent: var(--theme-accent, #1d5fd1);
+  --on-accent: var(--theme-on-accent, #fff);
+  --background: var(--theme-background, Canvas);
+  --text: var(--theme-text, CanvasText);
   --problem: light-dark(#b3261e, #ffb4ab);
   --font: system-ui, sans-serif;
   --radius: .375rem;
@@ -28,6 +31,7 @@ legend { padding: 0; }
 .choice { display: flex; gap: .5rem; align-items: baseline; margin: .25rem 0 1rem; }
 .secret { padding: .5rem; border: 1px solid; border-radius: var(--radius); overflow-wrap: anywhere; user-select: all; }
 .app { margin: 0 0 .25rem; opacity: .75; }
+.logo { display: block; max-width: 100%; max-height: 4rem; margin: 0 0 .5rem; }
 .button { display: block; text-align: center; }
 .or { margin: 1rem 0; text-align: center; opacity: .75; }
 .problem { color: var(--problem); }

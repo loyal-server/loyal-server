@@ -3003,6 +3003,34 @@ fn people_sign_up_and_sign_in_with_passwords() {
         "{}",
         page.body
     );
+    // Without a theme, a page has only our own colors and the app's.
+    assert!(!page.body.contains("--theme-accent:"), "{}", page.body);
+    assert!(!page.body.contains("<img"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("<script src=\"/_app/theme.js\"></script>")
+    );
+    let theme = NamedTempFile::new().unwrap();
+    let chosen = r##"{"light":{"accent":"#aa0000"},"logo":"iVBORw0KGgo="}"##;
+    std::fs::write(theme.path(), chosen).unwrap();
+    let imported = runtime()
+        .args(["theme", "import"])
+        .arg(theme.path())
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    assert!(imported.status.success());
+    server.expect_log("the theme was changed");
+    let themed = get("/auth/sign-in", "").body;
+    let color = "--theme-accent: light-dark(#aa0000, #1d5fd1);";
+    assert!(
+        themed.contains("<img class=\"logo\" src=\"/_app/logo\""),
+        "{themed}"
+    );
+    // The app's own style comes last, so it wins.
+    let at = |text: &str| themed.find(text).unwrap_or_else(|| panic!("{themed}"));
+    assert!(at(color) < at("a{}<\\/style>"), "{themed}");
+
     let wrong = post("/auth/email", "1.1.1.1", "", "email=%22%3E%3Cb%3E");
     assert!(wrong.status == 422 && wrong.body.contains("value=\"&quot;&gt;&lt;b&gt;\""));
 

@@ -9,6 +9,7 @@ use super::password::SHORTEST;
 use super::{ACCOUNT, EMAIL, SIGN_IN};
 use crate::app::SignUp;
 use crate::http::Server;
+use crate::theme;
 
 /// The fields that a page has sent.
 pub struct Form(Vec<(String, String)>);
@@ -122,6 +123,7 @@ impl Server {
     /// `body` is HTML.
     pub fn page(&self, status: StatusCode, title: &str, body: &str) -> Response<Body> {
         let app = escape(&self.app().name);
+        let theme = self.endpoints.theme.page();
         let html = format!(
             "<!doctype html>
 <html lang=\"en\">
@@ -129,11 +131,12 @@ impl Server {
 <meta charset=\"utf-8\">
 <meta name=\"viewport\" content=\"width=device-width\">
 <title>{title} - {app}</title>
-<style>{}{}</style>
+<style>{}{}{}</style>
+<script src=\"{}\"></script>
 </head>
 <body>
 <main>
-<p class=\"app\">{app}</p>
+{}<p class=\"app\">{app}</p>
 <h1>{title}</h1>
 {body}
 </main>
@@ -141,7 +144,10 @@ impl Server {
 </html>
 ",
             include_str!("page.css"),
-            self.endpoints.auth.style
+            theme.css,
+            self.endpoints.auth.style,
+            theme::SCRIPT,
+            theme.logo,
         );
         let mut response = Response::new(Body::from(html));
         *response.status_mut() = status;

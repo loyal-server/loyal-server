@@ -31,7 +31,7 @@ Not in scope: fonts, corner radius, spacing, favicons, a separate logo for dark,
 5. **It moves between environments by itself,** not inside the settings file, where an app's setting could have the same name: `my-app theme export`, `import` and `reset`, and the same on the screen.
 6. **The logo is PNG, JPEG or WebP, at most 200 kB.** The server checks the first bytes, not the name or the type that was sent. SVG is refused, since it can hold scripts. This is an upload by an admin; app uploads stay out (decision 50).
 7. **App pages opt in** with a stylesheet and a script. Nothing is added to an app's HTML by the server. New projects from `init` and the example app include them.
-8. **The app's own CSS wins.** `auth.css` still comes last.
+8. **The app's own CSS wins.** `auth.css` still comes last. Text and what it is on move together: if `auth.css` sets `--accent` or `--on-accent`, the server's pages take neither from the theme, and the same for `--background` and `--text`. Otherwise the app's accent could get the theme's text on it, and be unreadable.
 9. **`admin` and `owner` change the theme, `viewer` sees it.** Every change is in the audit trail, and asks for confirmation in production.
 
 ## Approach
@@ -76,7 +76,7 @@ Without a data folder there is nowhere to save: everything has its defaults, and
 Each ends with something that runs:
 
 1. **Stored and served.** The theme in `system.db`, its checks, `my-app theme`, and the three paths, also in `dev`. *Built:* a `theme` table in `system.db`, as a new step of the server's own database, so an older version does not read the data folder afterwards, as with every such step. A revision number lets the server notice a change without reading the logo each time sessions change. `my-app theme export`, `import` and `reset`, with `import` and `reset` in the audit trail. `/_app/theme.css` always has all six colors, with defaults for those not chosen; a stored value that is not right is left out, with a warning. Tested with the real program: a change shows without a restart, a wrong one changes nothing, and reading the theme makes no database. `dev` serves the three paths too, tried with the example app.
-2. **The server's pages.** Sign-in and consent use the theme and logo.
+2. **The server's pages.** Sign-in and consent use the theme and logo. *Built:* every page of the server gets the chosen accent, text on accent, background and text, the logo, and `theme.js`. Panel and line are not used there, since the pages have no panels, and a light line would leave inputs hard to see. Without a theme, the pages' colors are as before. Tested with the real program on the sign-in page, and looked at in headless Chrome, light and dark, with the example app, whose `auth.css` sets the accent: that showed the need for the pairs of choice 8.
 3. **The dashboard.** The Theme screen, the preview, the contrast warnings, the logo upload, the selector, and `check.mjs` extended to the new screen.
 4. **The app.** `getTheme` and `setTheme`, the `init` template, the example app, and the docs: users, operating, the reference and the stability policy's list.
 

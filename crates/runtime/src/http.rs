@@ -80,7 +80,7 @@ pub struct Endpoints {
     pub(crate) bodies: Arc<Semaphore>,
     queries: Arc<Queries>,
     settings: Arc<Settings>,
-    theme: Arc<theme::Served>,
+    pub(crate) theme: Arc<theme::Served>,
     pub(crate) auth: Auth,
 }
 
@@ -121,7 +121,7 @@ impl Endpoints {
             let settings = Settings::start(declared, &env.json, data)?;
             let values = settings.values().clone();
             own_settings = Some(settings);
-            own_theme = Some(theme::Served::start(data)?);
+            own_theme = Some(theme::Served::start(data, &style)?);
             let queries = Arc::new(Queries::start(data, &app.endpoints)?);
             own_queries = Some(queries.clone());
             let answer: Answer = Arc::new(move |caller, question| {
