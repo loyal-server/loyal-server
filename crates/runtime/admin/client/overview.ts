@@ -3,6 +3,7 @@
 import { get, type News, type State } from "./api.ts";
 import { count as badge } from "./alerts.ts";
 import { fill, h, nodes } from "./dom.ts";
+import { indicators, recent, report, type Report } from "./indicators.ts";
 import { bytes, count, milliseconds, span, table } from "./format.ts";
 import { link, navigate, withQuery } from "./router.ts";
 import { chosenTime, type Step, timeSelect, trafficCharts } from "./traffic.ts";
@@ -133,7 +134,7 @@ function charts({ series, top }: NonNullable<Overview["charts"]>, since: string)
 }
 
 
-function content(state: State, found: Overview, who: Active | null, since: string): Node[] {
+function content(state: State, found: Overview, who: Active | null, kpis: Report | null, since: string): Node[] {
   const hour = found.lastHour;
   const facts: Node[] = [
     ...fact("App", `${state.app} ${state.version}`),
@@ -162,6 +163,7 @@ function content(state: State, found: Overview, who: Active | null, since: strin
             h("li", {}, h("strong", {}, count(hour.refused)), " refused"),
             h("li", {}, h("strong", {}, count(hour.limits)), " limits hit"),
           ),
+          kpis ? recent(kpis) : null,
           h("p", {}, link("/metrics", "Each endpoint"), " · ", link("/logs", "The last requests")),
         )
       : null;
@@ -181,6 +183,8 @@ function content(state: State, found: Overview, who: Active | null, since: strin
             h("h2", {}, "Over time"),
             h("p", { class: "filters" }, h("label", { for: "since" }, "Show the last"), select),
           ),
+          // The app's own first.
+          kpis ? indicators(kpis) : null,
           charts(found.charts, since),
         ]
       : null,
@@ -297,20 +301,21 @@ export async function overview(state: State): Promise<Node[]> {
     Promise.all([
       get<Overview>(withQuery("/api/overview", { since }), background),
       get<Active>("/api/active", background).catch(() => null),
+      report(since, background),
     ]);
   const place = h("div", { class: "contents" });
   // Outside of what is read again, so that the pictures stay.
-  const [[found, who], card] = await Promise.all([load(), get<Card>("/api/card").catch(() => null)]);
-  fill(place, content(state, found, who, since));
+  const [[found, who, kpis], card] = await Promise.all([load(), get<Card>("/api/card").catch(() => null)]);
+  fill(place, content(state, found, who, kpis, since));
   const timer = setInterval(async () => {
     if (!place.isConnected) return clearInterval(timer);
     // Not while someone reads or types in it, since it would be replaced.
     if (document.hidden || place.contains(document.activeElement) || place.matches(":hover")) return;
     const read = await load(true).catch(() => null);
     if (!read || !place.isConnected) return;
-    const [found, who] = read;
+    const [found, who, kpis] = read;
     const open = [...place.querySelectorAll("details[open]")].map((one) => one.getAttribute("data-key"));
-    fill(place, content(state, found, who, since));
+    fill(place, content(state, found, who, kpis, since));
     badge(found.attention.filter((one) => one.kind === "alert").length);
     for (const key of open) place.querySelector(`details[data-key="${key}"]`)?.setAttribute("open", "");
   }, AGAIN);

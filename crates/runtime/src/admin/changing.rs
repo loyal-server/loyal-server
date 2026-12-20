@@ -198,6 +198,7 @@ pub async fn answer(dashboard: &Dashboard, asked: Asked) -> Answer {
             return Err(error(StatusCode::PRECONDITION_REQUIRED, "confirm", message));
         }
     }
+    let asked_for = asked.parts.uri.query().unwrap_or_default().to_string();
     let body = asked.body;
     let done = tokio::task::spawn_blocking(move || {
         let doing = Doing {
@@ -207,6 +208,7 @@ pub async fn answer(dashboard: &Dashboard, asked: Asked) -> Answer {
         };
         match (path.as_str(), is_change) {
             ("/api/kpis", false) => kpis::list(&doing),
+            ("/api/kpis/report", false) => kpis::report(&doing, &asked_for),
             ("/api/kpis/save", true) => kpis::save(&doing, &body),
             ("/api/alerts", false) => alerts::list(&doing),
             ("/api/alerts/add" | "/api/alerts/change", true) => {

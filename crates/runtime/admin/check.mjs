@@ -499,7 +499,7 @@ try {
   await go("/settings");
   await shows("the app's metrics can be chosen", `!!document.querySelector("#kpi-conversion")`);
   await run(`(() => {
-    for (const name of ["conversion", "total_spend"]) document.querySelector("#kpi-" + name).click();
+    for (const name of ["conversion", "purchase", "total_spend"]) document.querySelector("#kpi-" + name).click();
     for (const step of ["page views", "sign_in_clicked", "conversion"]) {
       const add = document.querySelector("#funnel-add");
       add.value = step;
@@ -512,6 +512,23 @@ try {
   await go("/settings");
   await shows("the choice is kept", `document.querySelector("#kpi-total_spend").checked && document.querySelector("#currency").value === "EUR" && document.querySelectorAll(".funnel-steps li").length === 3`);
   await check("settings");
+  // As the server stores what the app records.
+  const sums = new DatabaseSync(join(folder, "data", "metrics.db"), { timeout: 5000 });
+  const hour = Math.floor(Date.now() / 3_600_000);
+  const add = sums.prepare("INSERT INTO sums VALUES (?, ?, ?, ?, ?)");
+  add.run(hour, "conversion", "{}", 3, 3);
+  add.run(hour - 5, "conversion", "{}", 2, 2);
+  add.run(hour, "total_spend", "{}", 3, 1250);
+  add.run(hour, "sign_in_clicked", "{}", 4, 4);
+  add.run(hour, "purchase", '{"sku":"A1"}', 2, 7);
+  add.run(hour, "purchase", '{"sku":"B2"}', 1, 1);
+  sums.close();
+  await go("/?since=24h");
+  await shows("the last hour has the key metrics", `document.querySelector("main").textContent.includes("Key metrics since") && document.querySelector("main").textContent.includes("€12.50")`);
+  await shows("the funnel has its steps", `document.querySelectorAll(".funnel li").length === 3 && document.querySelector(".funnel li:last-child").textContent.includes("5, 125.0% of the step before")`);
+  await shows("each KPI has a chart", `[...document.querySelectorAll(".chart h3")].filter((one) => one.textContent.includes("the last 24 hours")).length === 3`);
+  await shows("a label has its totals", `document.querySelector("main").textContent.includes("Items ordered by sku") && [...document.querySelectorAll("tbody th")].some((one) => one.textContent === "A1")`);
+  await check("overview, with KPIs");
   await go("/alerts");
   await check("alerts, without rules");
   await run(`(() => {

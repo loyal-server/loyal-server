@@ -2091,3 +2091,63 @@ fn admins_choose_kpis_a_funnel_and_a_currency() {
     assert_eq!(chosen["funnel"], json!(["page views", "sold"]));
     assert!(server.get("/api/audit", &sam).body.contains("kpis.change"));
 }
+
+#[test]
+fn the_overview_gets_the_apps_own_kpis() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    // Another app than the example, with names of its own.
+    let app = "export default { config: { name: 'gym', version: '1', metrics: {
+        booking: { description: 'Classes booked', by: ['class'] },
+        fees: { description: 'Fees', unit: 'money' },
+        unused: { description: 'Not a key one' } } }, endpoints: [] };";
+    let server = Server::start_app(data, &[("ENVIRONMENT_NAME", "staging")], app);
+    let [_, ann, sam] = three_admins(data, &server);
+    let report = |since: &str| {
+        let answer = server.get(&format!("/api/kpis/report?since={since}"), &sam);
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.json()
+    };
+    assert_eq!(report("1h")["kpis"], json!([]));
+    let choice = json!({ "kpis": ["booking", "fees"], "funnel": ["page views", "booking"], "currency": "JPY" });
+    assert_eq!(server.post("/api/kpis/save", &ann, &choice).status, 200);
+    let hour = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        / 3600;
+    let sum = |ago: i64, name: &str, labels: &str, total: i64| app_data::metrics::Sum {
+        hour: hour - ago,
+        name: name.into(),
+        labels: labels.into(),
+        count: 1,
+        total,
+    };
+    let sums = [
+        sum(0, "booking", r#"{"class":"yoga"}"#, 2),
+        sum(30, "booking", r#"{"class":"spin"}"#, 5),
+        sum(0, "fees", "{}", 1200),
+        sum(0, "unused", "{}", 9),
+    ];
+    let metrics = app_data::Folder::new(data).metrics().unwrap();
+    metrics.add(&sums, &|labels| labels.to_string()).unwrap();
+    let day = report("24h");
+    assert_eq!(day["currency"], "JPY");
+    assert_eq!(day["kpis"].as_array().unwrap().len(), 2, "{day}");
+    let booking = &day["kpis"][0];
+    assert_eq!(booking["all"], json!({ "count": 1, "total": 2 }), "{day}");
+    assert_eq!(booking["series"].as_array().unwrap().len(), 24);
+    assert_eq!(booking["labels"][0]["values"][0]["value"], "yoga");
+    assert_eq!(day["kpis"][1]["money"], true);
+    assert_eq!(
+        day["funnel"][1],
+        json!({ "step": "booking", "title": "Classes booked", "count": 1 })
+    );
+    // Two days ago is within a week, and larger.
+    let week = report("7d");
+    assert_eq!(week["kpis"][0]["all"]["total"], 7);
+    assert_eq!(week["kpis"][0]["labels"][0]["values"][0]["value"], "spin");
+    assert_eq!(week["kpis"][0]["lastHour"]["total"], 2);
+    assert_eq!(server.get("/api/kpis/report?since=2h", &sam).status, 400);
+    assert_eq!(server.get("/api/kpis/report", "").status, 401);
+}

@@ -101,6 +101,13 @@ browser, and agents that called in the last hour, with their user. A session's
 use is written down once an hour, so the list can reach back two. Each shows 20
 at most, and how many there are. The admin MCP gets neither list.
 
+For an app with [metrics](endpoints.md#metrics), the ones chosen as KPIs on the
+Settings screen are with the last hour's totals, for this clock hour and the one
+before. Below the charts are the funnel, a chart of each KPI, and its totals by
+label, such as by product. Metrics are stored by the hour, so for "1 hour" these
+show a day. The funnel compares how often each step happened, and follows
+nobody from one to the next.
+
 The page reads the numbers again each minute, but not while you point at it or
 have something on it in focus. That does not count as using the dashboard.
 
