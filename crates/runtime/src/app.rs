@@ -24,6 +24,9 @@ const RESERVED: &[&str] = &["_app", "auth", "mcp", "oauth", ".well-known"];
 pub struct App {
     pub name: String,
     pub version: String,
+    /// Where the app's own code is, which the dashboard links to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<Client>,
     /// Of users. New ones get the first. Without any, the app has no users.
@@ -858,6 +861,7 @@ impl App {
                 field.as_str(),
                 "name"
                     | "version"
+                    | "repository"
                     | "client"
                     | "scopes"
                     | "fetch"
@@ -871,6 +875,23 @@ impl App {
                 problems.add(config, format!("\"{field}\" is not supported yet"));
             }
         }
+
+        let repository = fields.get("repository").and_then(|value| {
+            let is_address = |text: &&str| {
+                let url = url::Url::parse(text).ok();
+                // Without a password, which would be shown.
+                url.is_some_and(|url| {
+                    url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+                }) && text.len() <= 300
+            };
+            let address = value.as_str().filter(is_address).map(String::from);
+            if address.is_none() {
+                let rule =
+                    "\"repository\" must be an address such as \"https://github.com/you/shop\"";
+                problems.add(config, rule);
+            }
+            address
+        });
 
         let client = fields.get("client").and_then(|client| {
             let client = Client::deserialize(client);
@@ -1010,6 +1031,7 @@ impl App {
             Ok(Self {
                 name,
                 version,
+                repository,
                 client,
                 roles,
                 sign_in,
@@ -1087,6 +1109,25 @@ mod tests {
         let changes = changes.as_object().unwrap().clone();
         endpoint.as_object_mut().unwrap().extend(changes);
         endpoint
+    }
+
+    #[test]
+    fn the_repository_is_an_https_address() {
+        let config = |address: Value| json!({ "name": "a", "version": "1", "repository": address });
+        let app = parse(config(json!("https://github.com/a/shop")), &[]).unwrap();
+        assert_eq!(app.repository.as_deref(), Some("https://github.com/a/shop"));
+        for wrong in [
+            json!("http://github.com/a/shop"),
+            json!("javascript:alert(1)"),
+            json!("https://rob:secret@github.com/a/shop"),
+            json!(1),
+        ] {
+            let problems = parse(config(wrong.clone()), &[]).unwrap_err();
+            assert!(
+                problems.contains("\"repository\" must be"),
+                "{wrong}: {problems}"
+            );
+        }
     }
 
     #[test]

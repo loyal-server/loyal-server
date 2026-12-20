@@ -7,9 +7,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use app_bundle::{AUTH_STYLE, Bundle};
+use app_bundle::{AUTH_STYLE, Bundle, SCREENSHOTS};
 use app_data::{Folder, Migration};
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::{Method, Response, StatusCode};
@@ -81,6 +81,8 @@ pub struct Endpoints {
     queries: Arc<Queries>,
     settings: Arc<Settings>,
     pub(crate) theme: Arc<theme::Served>,
+    /// Of the app's landing page, light and dark, if the project has them.
+    pub(crate) pictures: [Option<Bytes>; 2],
     pub(crate) auth: Auth,
 }
 
@@ -143,6 +145,11 @@ impl Endpoints {
                 values,
             })
         };
+        let picture = |name: &str| {
+            let found = bundle.get(&format!("{SCREENSHOTS}{name}"));
+            found.map_err(|error| error.to_string())
+        };
+        let pictures = [picture("light.png")?, picture("dark.png")?];
         let (app, program) = Program::start(bundle, options, App::parse, rules).await?;
         // One that hangs must not take every runtime.
         let half = (options.runtimes() / 2).max(1);
@@ -159,6 +166,7 @@ impl Endpoints {
             queries: own_queries.expect("the rules have made them"),
             settings: own_settings.expect("the rules have made them"),
             theme: own_theme.expect("the rules have made it"),
+            pictures,
             auth: own_auth.expect("the rules have made it"),
         })
     }

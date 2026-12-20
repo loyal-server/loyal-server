@@ -1879,3 +1879,29 @@ fn admins_write_alert_rules() {
         assert!(audit.contains(action), "{action}: {audit}");
     }
 }
+
+#[test]
+fn the_card_shows_the_app_to_admins_only() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let app = "export default { config: { name: 'shop', version: '2', repository: 'https://github.com/a/shop' }, endpoints: [] };";
+    let mut files = Files::from([(SERVER.to_string(), app.into())]);
+    files.insert("screenshots/light.png".into(), b"picture".to_vec());
+    let server = Server::start_files(data, &[], files);
+    let code = server.code.clone().unwrap();
+    let rob = server.join(&Authenticator::new(1), &code, "rob");
+    for path in ["/api/card", "/api/card/light.png"] {
+        assert_eq!(server.get(path, "").status, 401, "{path}");
+    }
+    let card = server.get("/api/card", &rob).json();
+    assert_eq!(card["repository"], "https://github.com/a/shop");
+    assert_eq!(card["pictures"], json!(["light"]));
+    assert_eq!(card["onThisComputer"], true);
+    let port = server.app.rsplit(':').next().unwrap();
+    assert_eq!(card["url"], format!("http://localhost:{port}/"));
+    let picture = server.get("/api/card/light.png", &rob);
+    assert_eq!(picture.header("content-type"), Some("image/png"));
+    assert_eq!(picture.body, "picture");
+    assert_eq!(server.get("/api/card/dark.png", &rob).status, 404);
+    assert_eq!(server.get("/api/card/../light.png", &rob).status, 404);
+}

@@ -60,7 +60,10 @@ admins or viewers: viewers only look, and only owners manage admins.
 
 ## The overview
 
-At the top is what needs you, or that nothing does:
+First is a card of the app: its name and environment, which open it in a new
+tab, its [screenshots](#screenshots-of-the-app), and a link to its code, if
+`app.config.ts` names it with `repository`. Then comes what needs you, or that
+nothing does:
 
 - the runtime has a known [security problem](#security-updates);
 - one of your [alerts](#alerts) is firing;

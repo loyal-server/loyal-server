@@ -15,6 +15,11 @@ export interface App<
 > {
   name: string;
   version: string;
+  /**
+   * Where the app's own code is, such as "https://github.com/you/shop". The
+   * dashboard links to it.
+   */
+  repository?: string;
   /** A front end with a build of its own, such as Vue or Svelte. */
   client?: {
     /** Runs in the project's folder. */

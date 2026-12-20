@@ -35,7 +35,7 @@ Not in scope: pictures of other pages, taking them on the server, ending session
 
 ## Approach
 
-- The build puts the pictures and the repository's address into the program. Both are additions: older runtimes ignore them, and an app without them builds as before.
+- The build puts the pictures and the repository's address into the program. Both are additions: an app without them builds as before.
 - The card's link is the public address. Without `PUBLIC_URL` it is the app's port on `localhost`, which through an SSH tunnel reaches the app only if that port is forwarded too; the card says so.
 - The card is one link with the title as its name, and the repository's link stands beside it, not inside. The pictures follow the admin's choice of light or dark, with both shown side by side and labelled.
 - The lists come from a route of their own, `/api/active`, so that the admin MCP cannot reach them by reaching the overview's.
@@ -43,7 +43,7 @@ Not in scope: pictures of other pages, taking them on the server, ending session
 ## Steps
 
 1. **The pictures.** `loyal-server screenshot`, after a short try of how headless Chrome is told light or dark and when a page has loaded; the build; the CLI reference and docs. *Built:* headless Chrome is told dark or light with `--blink-settings=preferredColorScheme`, and `--virtual-time-budget` waits for the page's timers and requests. That wait never ended under `dev`, whose reload script keeps a request open, so the command has the development runtime leave it out. The app starts with a new database, so a `dev` that runs is not in the way. Both pictures are written, or neither. The build takes them in if they are there, and refuses one that is not a PNG or is larger than 1 MB. Tested with a script in place of Chrome, and tried with the real one on the example app: the prices had loaded, light and dark.
-2. **The card.** `repository` in the config, the address and pictures in the dashboard, and the card.
+2. **The card.** `repository` in the config, the address and pictures in the dashboard, and the card. *Built:* `repository` must be an `https` address without a password. `/api/card` gives the address, the repository and which pictures there are, and `/api/card/light.png` and `dark.png` the pictures, all to signed-in admins only. The card is above the attention list, and outside what the page reads again each minute. `check.mjs` checks that it opens in a new tab and that its pictures load; tried with the example app's real pictures.
 3. **Who is active.** `/api/active`, the two lists, `check.mjs` and [operating](../docs/operating.md).
 
 ## Done when

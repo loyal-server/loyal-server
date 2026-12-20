@@ -56,6 +56,8 @@ const BODY_TIME: Duration = Duration::from_secs(10);
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
     connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
+const CARD: &str = "/api/card";
+
 /// The client, as built from `admin/client`. A test keeps it up to date.
 mod built {
     include!("../admin/built/files.rs");
@@ -490,6 +492,13 @@ impl Dashboard {
             path if path == calling::LIST || path.starts_with("/api/endpoints/") => {
                 calling::answer(self, asked).await
             }
+            path if path == CARD || path.starts_with("/api/card/") => {
+                if asked.parts.method != Method::GET {
+                    return Err(wrong_method("GET"));
+                }
+                self.admin(&asked, Role::Viewer)?;
+                self.card(path)
+            }
             path if reading::PATHS.contains(&path) => {
                 self.admin(&asked, Role::Viewer)?;
                 let news = self.updates.as_ref().and_then(|updates| updates.news());
@@ -502,6 +511,44 @@ impl Dashboard {
                 Err(not_found())
             }
         }
+    }
+
+    /// What the overview shows of the app: where it is, its code, and pictures
+    /// of its landing page.
+    fn card(&self, path: &str) -> Answer {
+        let Some(running) = self.running() else {
+            let message = "The app is not running yet";
+            return Err(error(StatusCode::SERVICE_UNAVAILABLE, "busy", message));
+        };
+        let pictures = ["light", "dark"]
+            .into_iter()
+            .zip(&running.endpoints.pictures);
+        if path == CARD {
+            let url = match &running.address {
+                Address::Local => format!("http://localhost:{}/", running.port),
+                Address::Public(url) => url.to_string(),
+            };
+            let card = json!({
+                "url": url,
+                "onThisComputer": running.address == Address::Local,
+                "repository": running.endpoints.app().repository,
+                "pictures": pictures
+                    .filter_map(|(name, picture)| picture.as_ref().map(|_| name))
+                    .collect::<Vec<_>>(),
+            });
+            return Ok(json_response(StatusCode::OK, card.to_string()));
+        }
+        for (name, picture) in pictures {
+            if let Some(picture) = picture
+                && path == format!("{CARD}/{name}.png")
+            {
+                let mut response = Response::new(Body::from(picture.clone()));
+                let kind = HeaderValue::from_static("image/png");
+                response.headers_mut().insert(header::CONTENT_TYPE, kind);
+                return Ok(response);
+            }
+        }
+        Err(not_found())
     }
 
     /// The client. Every page that is not a file is the same, which shows the

@@ -211,12 +211,55 @@ function content(state: State, found: Overview, since: string): Node[] {
   );
 }
 
+interface Card {
+  url: string;
+  onThisComputer: boolean;
+  repository: string | null;
+  pictures: ("light" | "dark")[];
+}
+
+/// Which app this is, as its users see it. A click on it opens the app.
+function appCard(state: State, card: Card): Node {
+  const outside = { target: "_blank", rel: "noopener noreferrer" };
+  return h(
+    "section",
+    { class: "card" },
+    h(
+      "a",
+      { class: "card-app", href: card.url, ...outside },
+      h("h2", {}, state.app),
+      h("p", {}, state.environment ?? "Environment not named, treated as production"),
+      card.pictures.length
+        ? h(
+            "div",
+            { class: "pictures" },
+            card.pictures.map((mode) =>
+              h(
+                "figure",
+                {},
+                h("img", { src: `/api/card/${mode}.png`, width: 320, height: 200, alt: `The landing page, ${mode}` }),
+                h("figcaption", {}, mode === "light" ? "Light" : "Dark"),
+              ),
+            ),
+          )
+        : null,
+      h("span", { class: "hidden" }, "Opens in a new tab"),
+    ),
+    h("p", {}, h("code", {}, card.url), card.repository ? [" · ", h("a", { href: card.repository, ...outside }, "Source code")] : null),
+    card.onThisComputer
+      ? h("p", { class: "hint" }, "PUBLIC_URL is not set, so this reaches the app only from its own computer, or with its port forwarded.")
+      : null,
+  );
+}
+
 export async function overview(state: State): Promise<Node[]> {
   const asked = new URLSearchParams(location.search).get("since") ?? "";
   const since = TIMES.includes(asked) ? asked : "1h";
   const load = (background = false) => get<Overview>(withQuery("/api/overview", { since }), background);
   const place = h("div", {});
-  fill(place, content(state, await load(), since));
+  // Outside of what is read again, so that the pictures stay.
+  const [found, card] = await Promise.all([load(), get<Card>("/api/card").catch(() => null)]);
+  fill(place, content(state, found, since));
   const timer = setInterval(async () => {
     if (!place.isConnected) return clearInterval(timer);
     // Not while someone reads or types in it, since it would be replaced.
@@ -228,5 +271,5 @@ export async function overview(state: State): Promise<Node[]> {
     badge(found.attention.filter((one) => one.kind === "alert").length);
     for (const key of open) place.querySelector(`details[data-key="${key}"]`)?.setAttribute("open", "");
   }, AGAIN);
-  return [place];
+  return nodes(card && appCard(state, card), place);
 }

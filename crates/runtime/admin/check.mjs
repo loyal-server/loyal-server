@@ -333,6 +333,13 @@ async function agentPages() {
   }
 }
 
+/// What axe-core does not look for.
+async function shows(what, expression) {
+  if (await run(expression)) return;
+  failures++;
+  console.log(`FAIL  ${what}`);
+}
+
 try {
   await send("Page.enable");
   await send("Runtime.enable");
@@ -362,6 +369,8 @@ try {
   await pause(6000);
   await go("/");
   await check("overview");
+  await shows("the card opens the app in a new tab", `document.querySelector("a.card-app")?.target === "_blank"`);
+  await shows("the card's pictures load", `[...document.querySelectorAll(".pictures img")].every((one) => one.complete && one.naturalWidth > 0)`);
   // axe says nothing of a chart that draws nothing.
   const empty = await run(`[...document.querySelectorAll(".chart svg")].filter((one) => !one.querySelector(".mark, .line[d]") || !one.querySelector(".grid")).length`);
   const drawn = await run(`document.querySelectorAll(".chart svg").length`);
@@ -415,11 +424,6 @@ try {
     .prepare("INSERT INTO alerts (rule, name, started, worst) SELECT id, name, ?, 12 FROM alert_rules")
     .run(Date.now() - 60_000);
   alerts.close();
-  const shows = async (what, expression) => {
-    if (await run(expression)) return;
-    failures++;
-    console.log(`FAIL  ${what}`);
-  };
   await go("/alerts");
   await shows("the rule is firing", `document.querySelector("td strong.bad")?.textContent.startsWith("Firing since")`);
   await shows("the menu has the number", `document.querySelector('nav a[href="/alerts"]').textContent === "Alerts (1)"`);
