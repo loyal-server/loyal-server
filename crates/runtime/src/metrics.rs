@@ -18,6 +18,10 @@ use crate::text::printable;
 const LONGEST_LABEL: usize = 64;
 /// How often what was recorded is stored.
 const PAUSE: Duration = Duration::from_secs(5);
+/// The most that one call adds, either way. Sums of these cannot overflow.
+const MOST_VALUE: i64 = 1_000_000_000_000;
+/// The most label sets that wait between two stores; more are counted as "other".
+const MOST_WAITING: usize = 5_000;
 /// What a value that is left out, or too many to tell apart, is stored as.
 const OTHER: &str = "other";
 
@@ -63,7 +67,7 @@ pub(crate) fn accept(declared: &BTreeMap<String, Metric>, raw: &str) -> Option<E
         .collect();
     Some(Event {
         name,
-        value,
+        value: value.clamp(-MOST_VALUE, MOST_VALUE),
         labels,
     })
 }
@@ -85,7 +89,10 @@ pub(crate) fn add(events: &[Event]) {
     };
     for event in events {
         let labels = serde_json::to_string(&event.labels).expect("is plain data");
-        let key = (hour, event.name.clone(), labels);
+        let mut key = (hour, event.name.clone(), labels);
+        if waiting.sums.len() >= MOST_WAITING && !waiting.sums.contains_key(&key) {
+            key.2 = other(&key.2);
+        }
         let sum = waiting.sums.entry(key).or_default();
         sum.0 += 1;
         sum.1 = sum.1.saturating_add(event.value);
@@ -180,6 +187,8 @@ mod tests {
         assert_eq!(label(json!("kim@a.example")), "other");
         assert_eq!(label(json!("x".repeat(200))).len(), 64);
         assert_eq!(label(json!({ "a": 1 })), "");
+        let huge = found(json!(["purchase", i64::MAX, null])).unwrap();
+        assert_eq!(huge.value, 1_000_000_000_000);
         assert_eq!(found(json!(["nothing", 1, null])), None);
         assert_eq!(found(json!(["purchase", 1.5, null])), None);
         assert_eq!(found(json!("purchase")), None);
