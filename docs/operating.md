@@ -49,7 +49,7 @@ admins or viewers: viewers only look, and only owners manage admins.
 | Endpoints | Each endpoint with its calls, errors and times |
 | Data | Tables and their columns, migrations and snapshots |
 | Users | Users, invitations, roles, and disabling or deleting accounts |
-| Agents | The switches that turn agents off, and every user's agents |
+| Agents MCP | The switches that turn agents off, and every user's agents |
 | Settings | The app's settings and features |
 | Logs | Requests and log lines, by endpoint, status and time |
 | Metrics | Calls, errors and times over time |

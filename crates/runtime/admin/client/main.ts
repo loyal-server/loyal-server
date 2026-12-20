@@ -25,7 +25,7 @@ const screens: { path: string; title: string; show: () => Promise<Node[]>; owner
   { path: "/endpoints", title: "Endpoints", show: endpoints },
   { path: "/data", title: "Data", show: data },
   { path: "/users", title: "Users", show: users },
-  { path: "/agents", title: "Agents", show: agents },
+  { path: "/agents", title: "Agents MCP", show: agents },
   { path: "/settings", title: "Settings", show: settings },
   { path: "/logs", title: "Logs", show: logs },
   { path: "/metrics", title: "Metrics", show: metrics },
