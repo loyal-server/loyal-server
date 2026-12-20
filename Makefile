@@ -13,7 +13,8 @@ SECONDS_PER_TARGET ?= 60
 
 .DEFAULT_GOAL := help
 .PHONY: help build release fmt fmt-check lint test check ci clean cli \
-        dev-orders dev-orders-reset check-orders test-orders build-orders \
+        dev-orders dev-orders-reset check-orders test-orders screenshot-orders \
+        build-orders \
         fuzz fuzz-list
 
 help: ## List the commands
@@ -62,6 +63,9 @@ check-orders: build ## Look for mistakes in the orders example
 
 test-orders: build ## Run the orders example's tests
 	$(CLI) test $(ORDERS)
+
+screenshot-orders: build ## Take the pictures of the orders example for the dashboard (needs Chrome)
+	$(CLI) screenshot $(ORDERS)
 
 build-orders: build ## Build the orders example into one executable, in its dist/
 	$(CLI) build $(ORDERS)
