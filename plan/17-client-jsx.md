@@ -4,7 +4,7 @@
 
 **Goal:** pages are written in JSX with [Preact](https://preactjs.com) and its signals, which come with loyal-server, so that people and coding agents have one clear way to build a client without npm.
 
-It comes before the next release (the owner, 2026-12-20). It replaces the note [client JSX and signals](later/client-jsx.md), which proposed a runtime of our own.
+It comes before the next release (the owner, 2026-12-20). It replaces the note client JSX and signals note (in git history), which proposed a runtime of our own.
 
 ## Why Preact and not our own
 
