@@ -1,6 +1,6 @@
 # 19: Tables and SQL
 
-> **Proposed 2026-12-20.** Not approved yet.
+> **Design approved 2026-12-20.**
 
 **Goal:** an admin finds what they look for in any table, and writes SQL with help. The second of [round 2](later/admin-polish-2.md).
 
