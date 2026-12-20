@@ -122,10 +122,14 @@ impl From<&str> for AppError {
 /// asks the kernel's version with `uname` the first time one is made, to know
 /// whether it can protect compiled code with memory keys, and stops if it is
 /// refused. It keeps the answer for the life of the process, so a platform made
-/// and dropped here, which starts no threads, asks while it may. The platform
-/// that runs the app later is refused the key, and goes on without one.
+/// and dropped here asks while it may. The platform that runs the app later is
+/// refused the key, and goes on without one.
+///
+/// It must be the single-threaded platform. To `new_default_platform`, a pool of
+/// 0 threads means one for each processor but one, and Linux can still count
+/// them just after they are joined, when the process may no longer lock down.
 pub fn ask_the_kernel_first() {
-    drop(deno_core::v8::new_default_platform(0, false));
+    drop(deno_core::v8::new_single_threaded_default_platform(false));
 }
 
 /// Call this before the process loses access to files. V8 reads `/dev/urandom`
