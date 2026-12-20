@@ -1,0 +1,61 @@
+# 15: Alerts
+
+> **Design approved 2026-12-20.**
+
+**Goal:** an admin says what is not normal for their app, and the dashboard shows when it happens, also if nobody was looking then.
+
+It is the third item of [admin site changes](later/admin-polish.md), after the [Overview](14-overview.md).
+
+## Scope
+
+- An **Alerts** screen: rules, which of them are firing, and when each fired before.
+- Firing alerts in the Overview's attention list, and their number beside "Alerts" in the menu.
+
+Not in scope: webhooks, email or anything else sent out (the owner, 2026-12-20: dashboard only for now), rules over the app's data, silencing, and carrying rules between environments.
+
+## What exists today
+
+- `telemetry.db` has sums for each minute and endpoint, kept for 90 days.
+- The Overview's attention list is fixed. Its rule for errors, over 5% of the last hour, lets a short spike pass.
+- Nothing in the server looks at the numbers by itself.
+
+## Main choices
+
+1. **A rule is:** a name, a metric, all endpoints or one, a time window, "above" or "below", and a number.
+
+   | Metric | Over the window |
+   |---|---|
+   | Calls | how many |
+   | Errors, refused, limits hit | how many |
+   | Error share | errors in percent of calls |
+   | Response time | the 95th percentile |
+
+   Windows are 5 minutes, 15 minutes and 1 hour. "Calls below 1" notices an app that nobody reaches.
+2. **Shares and times need enough calls.** Below 20 calls in the window, they neither fire nor clear.
+3. **The server checks the rules once a minute,** over whole minutes. So an alert is at most about two minutes late, and fires also when no dashboard is open.
+4. **An alert is one firing:** from when the rule first matches until it first does not. It keeps the highest value, or the lowest for "below". History is kept for 90 days.
+5. **Rules and history are in `admin.db`,** outside snapshots, like the agent switches (decision 63). A restore must not bring back old rules or erase what fired.
+6. **No rules to start with.** The fixed attention list stays, and firing alerts are added to it.
+7. **`viewer` sees, `admin` and `owner` change rules.** Changes are in the audit trail, and ask for confirmation in production. Firings are not audit entries, since nobody did them.
+8. **At most 50 rules.**
+
+## Approach
+
+A thread of the server reads the rules and the sums, and writes what starts and ends firing. After a restart it goes on with what was firing. While the server is down nothing is checked, and it does not look back. A rule for an endpoint that the app no longer has is shown as such, and does not fire.
+
+Each new firing also writes a warning to the server's log, so that whoever collects logs can act on it without the server sending anything.
+
+`/api/alerts` lists rules and history, and adds, changes, removes and pauses rules. A change to a rule ends what it was firing.
+
+## Steps
+
+1. **Rules and checking.** The tables, the thread and its log line, tested with sums put in by the test.
+2. **The API and the screen.** The list, the form, pause, history, the menu's number and the attention list.
+3. **Checks and docs.** `check.mjs` with a rule that fires, and [operating](../docs/operating.md).
+
+## Done when
+
+- A rule "error share above 5% in 5 minutes" on the example app fires within two minutes of failing calls, shows on the Overview, and clears after they stop.
+- It fires also while no dashboard is open, and a restart of the server does not start a second alert.
+- Tests cover too few calls, a removed endpoint, a changed rule, and a change by a `viewer`.
+- axe-core finds nothing on the screen, light and dark.

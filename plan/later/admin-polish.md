@@ -20,6 +20,8 @@ Planned in [14-overview.md](../14-overview.md).
 
 ## Alerts
 
+Planned in [15-alerts.md](../15-alerts.md).
+
 - New "Alerts" page. An alert is a saved rule over a metric and fires when the rule matches.
 - To settle: where alerts are delivered (dashboard only, webhook, email), and how a fired alert shows on the overview.
 
