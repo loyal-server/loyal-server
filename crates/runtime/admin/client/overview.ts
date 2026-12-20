@@ -1,6 +1,7 @@
 // What a person checks first: is the server well, how busy is it, and how has
 // that changed.
 import { get, type News, type State } from "./api.ts";
+import { count as badge } from "./alerts.ts";
 import { chart } from "./chart.ts";
 import { fill, h, nodes } from "./dom.ts";
 import { bytes, count, milliseconds, sinceSelect, span, table } from "./format.ts";
@@ -21,7 +22,9 @@ interface Top {
 }
 
 interface Attention {
-  kind: "security" | "dropped" | "errors" | "limits";
+  kind: "security" | "alert" | "dropped" | "errors" | "limits";
+  /// Of the alert's rule.
+  name?: string;
   count: number;
   calls?: number;
   where?: string;
@@ -78,11 +81,13 @@ function news(news: News | null): Node[] {
   ];
 }
 
-function words({ kind, count: number, calls }: Attention): string {
+function words({ kind, count: number, calls, name }: Attention): string {
   const many = number !== 1;
   switch (kind) {
     case "security":
       return `This runtime has ${count(number)} known security ${many ? "problems, listed" : "problem, listed"} below.`;
+    case "alert":
+      return `Alert: ${name} is firing.`;
     case "dropped":
       return `${count(number)} ${many ? "entries" : "entry"} could not be recorded in the last hour.`;
     case "errors":
@@ -220,6 +225,7 @@ export async function overview(state: State): Promise<Node[]> {
     if (!found || !place.isConnected) return;
     const open = [...place.querySelectorAll("details[open]")].map((one) => one.getAttribute("data-key"));
     fill(place, content(state, found, since));
+    badge(found.attention.filter((one) => one.kind === "alert").length);
     for (const key of open) place.querySelector(`details[data-key="${key}"]`)?.setAttribute("open", "");
   }, AGAIN);
   return [place];

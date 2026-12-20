@@ -69,4 +69,6 @@ export interface State {
   gate: { signIn: boolean; firstAdmin?: boolean };
   /// Whether the theme has one.
   logo: boolean;
+  /// How many alert rules fire.
+  alerts: number;
 }

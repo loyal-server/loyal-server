@@ -50,7 +50,7 @@ Each new firing also writes a warning to the server's log, so that whoever colle
 ## Steps
 
 1. **Rules and checking.** The tables, the thread and its log line, tested with sums put in by the test. *Built:* `alert_rules` and `alerts` in `alerts.db`, which is made with the first rule, and a thread that checks them 10 seconds into each minute. Two additions to the choices: a rule waits until the server has been up for its whole window, or "calls below 1" would fire at each start; and "all endpoints" means calls of endpoints, without files and the server's own pages. `dev` checks the rules too, without knowing which endpoints are gone, since its app changes while it runs. Tests put sums in and check at chosen times. With the real program, "calls below 1 in 5 minutes" fired 6 minutes after the start, and wrote its warning to the log.
-2. **The API and the screen.** The list, the form, pause, history, the menu's number and the attention list.
+2. **The API and the screen.** The list, the form, pause, history, the menu's number and the attention list. *Built:* `/api/alerts` with `add`, `change` and `remove`, in the audit trail, and the Alerts screen after Settings. The menu's number is read with each screen change, and from the Overview's reloads, not on a timer of its own. Building it showed that the Overview's reload every minute counted as use, so that an unattended page stayed signed in; what a page reads by itself no longer does.
 3. **Checks and docs.** `check.mjs` with a rule that fires, and [operating](../docs/operating.md).
 
 ## Done when

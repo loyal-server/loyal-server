@@ -3,6 +3,7 @@
 import { type Admin, ApiError, get, post, type State } from "./api.ts";
 import { admins } from "./admins.ts";
 import { agents } from "./agents.ts";
+import { alerts, count } from "./alerts.ts";
 import { appearance } from "./appearance.ts";
 import { audit } from "./audit.ts";
 import { may, setState } from "./change.ts";
@@ -29,6 +30,7 @@ const screens: { path: string; title: string; show: () => Promise<Node[]>; owner
   { path: "/users", title: "Users", show: users },
   { path: "/agents", title: "Agents MCP", show: agents },
   { path: "/settings", title: "Settings", show: settings },
+  { path: "/alerts", title: "Alerts", show: alerts },
   { path: "/theme", title: "Theme", show: theme },
   { path: "/logs", title: "Logs", show: logs },
   { path: "/metrics", title: "Metrics", show: metrics },
@@ -121,6 +123,7 @@ async function render(): Promise<void> {
   const screen = open().find((screen) => screen.path === location.pathname) ?? null;
   document.title = `${screen?.title ?? "Not found"} · ${state.app} ${state.environment ?? ""} admin`;
   fill(app, header(state.admin), nav(location.pathname), main);
+  count(state.alerts);
   if (!screen) {
     fill(main, h("h1", {}, "There is no such screen"), h("p", {}, link("/", "Overview")));
     return;
@@ -148,6 +151,9 @@ async function render(): Promise<void> {
 
 /// After moving to another screen, its heading comes next for the keyboard.
 async function moved(): Promise<void> {
+  // A person asked for another screen, so this counts as use anyway.
+  const found = await get<State>("/api/state").catch(() => null);
+  if (found) state.alerts = found.alerts;
   await render();
   document.querySelector<HTMLElement>("#main")?.focus();
 }

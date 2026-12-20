@@ -187,6 +187,14 @@ fn overview(data: &Folder, query: &HashMap<String, String>, started: i64, proble
     if problems > 0 {
         attention.push(json!({ "kind": "security", "count": problems }));
     }
+    for alert in super::firing(data) {
+        attention.push(json!({
+            "kind": "alert",
+            "count": 1,
+            "name": alert.name,
+            "where": "/alerts",
+        }));
+    }
     if let Some(reader) = data
         .telemetry_reader()
         .map_err(|problem| failed(&problem))?

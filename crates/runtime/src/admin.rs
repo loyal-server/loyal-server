@@ -34,8 +34,10 @@ use crate::address::Address;
 use crate::connection::{self, Limits};
 use crate::http::Endpoints;
 use crate::http::{error, json_response, not_found, wrong_method};
+use crate::log::log_error;
 use crate::settings::Declared;
 use crate::theme::{self, Theme};
+use app_data::alerts::MOST_RULES;
 
 pub use sign_in::{Passkeys, new_code};
 
@@ -223,6 +225,21 @@ pub struct Asked {
 
 pub type Answer = std::result::Result<Response<Body>, Response<Body>>;
 pub type Boxed<'a> = std::pin::Pin<Box<dyn Future<Output = Response<Body>> + Send + 'a>>;
+
+/// The alerts that are firing.
+fn firing(data: &Folder) -> Vec<app_data::alerts::Alert> {
+    // Reading makes no file.
+    let found = match data.has(app_data::ALERTS) {
+        true => data.alerts().and_then(|alerts| alerts.alerts(MOST_RULES)),
+        false => Ok(Vec::new()),
+    };
+    let mut found = found.unwrap_or_else(|problem| {
+        log_error!("the dashboard cannot read the alerts: {problem}");
+        Vec::new()
+    });
+    found.retain(|alert| alert.ended.is_none());
+    found
+}
 
 /// Decides who the admin of a request is.
 pub trait Gate: Send + Sync + 'static {
@@ -453,6 +470,11 @@ impl Dashboard {
                     "admin": admin,
                     "gate": self.gate.state(),
                     "logo": logo,
+                    // How many rules fire, for the menu. Only admins may know.
+                    "alerts": match (&admin, &self.data) {
+                        (Some(_), Some(data)) => firing(data).len(),
+                        _ => 0,
+                    },
                 });
                 Ok(json_response(StatusCode::OK, state.to_string()))
             }

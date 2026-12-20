@@ -1804,3 +1804,78 @@ fn the_overview_shows_times_and_what_needs_attention() {
     assert_eq!(attention.as_array().unwrap().len(), 1, "{attention}");
     assert_eq!(server.get("/api/overview?since=2h", &cookie).status, 400);
 }
+
+#[test]
+fn admins_write_alert_rules() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    // Without a name, it is production.
+    let server = Server::start_app(data, &[], SHOP);
+    let [_, ann, sam] = three_admins(data, &server);
+    let error = |answer: Answer| (answer.status, answer.json()["error"]["code"].clone());
+
+    let found = server.get("/api/alerts", &sam).json();
+    assert_eq!(found["rules"], json!([]));
+    assert!(!data.join("alerts.db").exists(), "reading makes no file");
+    assert_eq!(server.get("/api/alerts", "").status, 401);
+
+    let mut rule = json!({
+        "name": "Errors", "metric": "error_share", "minutes": 5, "below": false,
+        "number": 5, "confirm": true,
+    });
+    assert_eq!(server.post("/api/alerts/add", &sam, &rule).status, 403);
+    let mut unsure = rule.clone();
+    unsure["confirm"] = false.into();
+    assert_eq!(
+        error(server.post("/api/alerts/add", &ann, &unsure)),
+        (428, json!("confirm"))
+    );
+    for (field, wrong) in [
+        ("number", json!(101)),
+        ("minutes", json!(7)),
+        ("name", json!(" ")),
+        ("endpoint", json!("nothing")),
+    ] {
+        let mut wrong_rule = rule.clone();
+        wrong_rule[field] = wrong;
+        let answer = server.post("/api/alerts/add", &ann, &wrong_rule);
+        assert_eq!(error(answer), (400, json!("refused")), "{field}");
+    }
+    let added = server.post("/api/alerts/add", &ann, &rule);
+    assert_eq!(added.status, 200, "{}", added.body);
+    let found = server.get("/api/alerts", &sam).json();
+    let id = found["rules"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(found["rules"][0]["firing"], Value::Null);
+
+    // As the server's thread does when the rule matches.
+    {
+        let alerts = app_data::Folder::new(data).alerts().unwrap();
+        let stored = alerts.alert_rules().unwrap();
+        alerts.fire_alert(&stored[0], 12.0, 1_000).unwrap();
+    }
+    assert_eq!(server.get("/api/state", &sam).json()["alerts"], 1);
+    assert_eq!(server.get("/api/state", "").json()["alerts"], 0);
+    let attention = server.get("/api/overview", &sam).json()["attention"].clone();
+    assert_eq!(attention[0]["kind"], "alert", "{attention}");
+    assert_eq!(attention[0]["name"], "Errors");
+    let found = server.get("/api/alerts", &sam).json();
+    assert_eq!(found["rules"][0]["firing"]["worst"], 12.0, "{found}");
+
+    // A changed rule ends what it was firing.
+    rule["id"] = id.clone().into();
+    rule["paused"] = true.into();
+    assert_eq!(server.post("/api/alerts/change", &ann, &rule).status, 200);
+    assert_eq!(server.get("/api/state", &sam).json()["alerts"], 0);
+    let remove = json!({ "id": id, "confirm": true });
+    assert_eq!(server.post("/api/alerts/remove", &sam, &remove).status, 403);
+    assert_eq!(server.post("/api/alerts/remove", &ann, &remove).status, 200);
+    assert_eq!(server.post("/api/alerts/remove", &ann, &remove).status, 404);
+    assert_eq!(server.post("/api/alerts/change", &ann, &rule).status, 404);
+    let found = server.get("/api/alerts", &sam).json();
+    assert_eq!(found["rules"], json!([]));
+    assert_eq!(found["history"].as_array().unwrap().len(), 1, "{found}");
+    let audit = server.get("/api/audit", &sam).body;
+    for action in ["alerts.add", "alerts.change", "alerts.remove"] {
+        assert!(audit.contains(action), "{action}: {audit}");
+    }
+}

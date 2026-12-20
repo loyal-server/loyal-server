@@ -22,7 +22,8 @@ const DAY: i64 = 24 * 60 * 60;
 pub const THEME_SET: &str = "/api/theme/set";
 /// A logo of 200 kB, as base64, and the colors.
 pub const THEME_KB: usize = 300;
-pub const PREFIXES: [&str; 6] = [
+pub const PREFIXES: [&str; 7] = [
+    "/api/alerts",
     "/api/theme",
     "/api/users",
     "/api/settings",
@@ -161,6 +162,7 @@ impl Doing<'_> {
 }
 
 mod agents;
+mod alerts;
 mod tokens;
 
 pub async fn answer(dashboard: &Dashboard, asked: Asked) -> Answer {
@@ -202,6 +204,11 @@ pub async fn answer(dashboard: &Dashboard, asked: Asked) -> Answer {
             running: &running,
         };
         match (path.as_str(), is_change) {
+            ("/api/alerts", false) => alerts::list(&doing),
+            ("/api/alerts/add" | "/api/alerts/change", true) => {
+                alerts::save(&doing, path.ends_with("/add"), &body)
+            }
+            ("/api/alerts/remove", true) => alerts::remove(&doing, &body),
             ("/api/theme", false) => theme(&doing),
             (THEME_SET | "/api/theme/reset", true) => change_theme(&doing, &path, &body),
             ("/api/users", false) => users(&doing),

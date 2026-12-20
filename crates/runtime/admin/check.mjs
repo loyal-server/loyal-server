@@ -398,6 +398,16 @@ try {
   await check("agents, with a new token");
   await go("/settings");
   await check("settings");
+  await go("/alerts");
+  await check("alerts, without rules");
+  await run(`(() => {
+    document.querySelector("#alert-name").value = "Many errors";
+    document.querySelector("#alert-number").value = "5";
+  })()`);
+  await click("Add the rule");
+  await check("alerts, with a rule");
+  await click("Edit Many errors");
+  await check("alerts, changing a rule");
   await go("/theme");
   await check("theme");
   await go("/logs");
