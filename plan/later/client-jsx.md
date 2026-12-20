@@ -1,5 +1,7 @@
 # After v1: Client JSX and signals
 
+Planned in [17-client-jsx.md](../17-client-jsx.md), which holds where the two differ.
+
 **Goal:** pages are written in JSX by default, with a small built-in runtime and signals, so that people and coding agents have one blessed way to build a client without installing a framework.
 
 ## Why
