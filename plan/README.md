@@ -36,6 +36,7 @@ The original notes are in [pre.plan.md](pre.plan.md). Where they differ from thi
 | 13 | [Theme](13-theme.md): colors, logo, light and dark | 09 |
 | 14 | [Overview](14-overview.md): charts and what needs attention | 09 |
 | 15 | [Alerts](15-alerts.md): rules over the metrics, shown in the dashboard | 09, 14 |
+| 16 | [App card](16-app-card.md): the app, its screenshots, and who is active | 14 |
 
 After v1: [admin site changes](later/admin-polish.md), [nested servers](later/nesting.md), the [Tauri client](later/tauri-client.md), [per-action agent approvals](later/agent-approvals.md), [Wasm, policy and dependency views](later/policy-and-wasm.md), and [client JSX and signals](later/client-jsx.md).
 

@@ -27,6 +27,8 @@ Planned in [15-alerts.md](../15-alerts.md).
 
 ## Dashboards
 
+Postponed (the owner, 2026-12-20).
+
 - New "Dashboards" view for building visuals from the metrics.
 - It also edits the "overview" dashboard shown on the Overview page.
 
