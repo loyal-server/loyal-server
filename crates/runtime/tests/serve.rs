@@ -4142,3 +4142,98 @@ fn audit_of(data: &Path) -> String {
     assert!(output.status.success(), "{output:?}");
     String::from_utf8(output.stdout).unwrap()
 }
+
+#[test]
+fn serves_the_theme_and_follows_changes() {
+    let data = TempDir::new().unwrap();
+    let path = data.path().to_str().unwrap();
+    let mut files = app(&[("ok", "return 1;")]);
+    files.insert("client/index.html".into(), "<p>page".into());
+    let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
+
+    let css = server.get("/_app/theme.css");
+    assert_eq!(css.status, 200);
+    assert_eq!(css.header("content-type"), Some("text/css; charset=utf-8"));
+    assert!(
+        css.body
+            .contains("--theme-accent: light-dark(#2950c7, #8fa8ff);"),
+        "{}",
+        css.body
+    );
+    let script = server.get("/_app/theme.js");
+    assert!(
+        script.body.contains("loyal-server-theme"),
+        "{}",
+        script.body
+    );
+    assert_eq!(server.get("/_app/logo").status, 404);
+    let tag = css.header("etag").unwrap().to_string();
+    let condition = format!("if-none-match: {tag}\r\n");
+    let same = server.send("GET /_app/theme.css", &condition, "");
+    assert_eq!(same.status, 304);
+
+    // Apps that store nothing have no database, and reading makes none.
+    let theme = |arguments: &[&str]| {
+        let mut command = runtime();
+        command.arg("theme").args(arguments).env("DATA_DIR", path);
+        command.output().unwrap()
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&theme(&["export"]).stdout).trim(),
+        "{\n  \"light\": {},\n  \"dark\": {}\n}"
+    );
+    assert!(!data.path().join("system.db").exists());
+
+    let file = NamedTempFile::new().unwrap();
+    // The first bytes of a PNG.
+    let chosen = r##"{"light":{"accent":"#aa0000"},"logo":"iVBORw0KGgo="}"##;
+    std::fs::write(file.path(), chosen).unwrap();
+    let imported = theme(&["import", file.path().to_str().unwrap()]);
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    server.expect_log("the theme was changed");
+    let changed = server.send("GET /_app/theme.css", &condition, "");
+    assert_eq!(changed.status, 200);
+    assert!(
+        changed.body.contains("light-dark(#aa0000, #8fa8ff)"),
+        "{}",
+        changed.body
+    );
+    let logo = server.send("HEAD /_app/logo", "", "");
+    assert_eq!(logo.status, 200);
+    assert_eq!(logo.header("content-type"), Some("image/png"));
+    let exported = String::from_utf8(theme(&["export"]).stdout).unwrap();
+    assert!(
+        exported.contains("#aa0000") && exported.contains("iVBORw0KGgo="),
+        "{exported}"
+    );
+
+    // A wrong one changes nothing.
+    std::fs::write(file.path(), r#"{"light":{"accent":"red"}}"#).unwrap();
+    let refused = theme(&["import", file.path().to_str().unwrap()]);
+    assert!(!refused.status.success());
+    assert_eq!(
+        String::from_utf8(theme(&["export"]).stdout).unwrap(),
+        exported
+    );
+
+    assert!(theme(&["reset"]).status.success());
+    let start = Instant::now();
+    while server.send("HEAD /_app/logo", "", "").status != 404 {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let audit = runtime()
+        .arg("audit")
+        .env("DATA_DIR", path)
+        .output()
+        .unwrap();
+    let audit = String::from_utf8_lossy(&audit.stdout).into_owned();
+    assert!(
+        audit.contains("theme.import") && audit.contains("theme.reset"),
+        "{audit}"
+    );
+}

@@ -10,7 +10,7 @@ use crate::{Result, text};
 
 /// Each brings the tables to the next version. What is here must never change,
 /// since databases exist that have it.
-const STEPS: [&str; 7] = [
+const STEPS: [&str; 8] = [
     "CREATE TABLE settings (
         name TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -119,6 +119,12 @@ const STEPS: [&str; 7] = [
         gave INTEGER
     ) STRICT, WITHOUT ROWID;
     CREATE INDEX agent_tokens_of_grant ON agent_tokens (grant_id, pair);",
+    // What the operator chose for the look of the app: rows "colors" and "logo",
+    // and "revision", which changes with each of them.
+    "CREATE TABLE theme (
+        name TEXT PRIMARY KEY,
+        value ANY NOT NULL
+    ) STRICT, WITHOUT ROWID;",
 ];
 const VERSION: i64 = STEPS.len() as i64;
 
@@ -199,6 +205,14 @@ pub struct Stored {
     pub value: String,
 }
 
+/// The theme as it is stored. Nothing here checks it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoredTheme {
+    /// JSON.
+    pub colors: Option<Vec<u8>>,
+    pub logo: Option<Vec<u8>>,
+}
+
 pub struct System {
     connection: Mutex<Connection>,
 }
@@ -240,6 +254,57 @@ impl System {
             None => connection.execute("DELETE FROM settings WHERE name = ?", [name]),
         };
         result.map(drop).map_err(text)
+    }
+
+    pub fn theme(&self) -> Result<StoredTheme> {
+        let connection = self.connection.lock().unwrap();
+        let read = || {
+            // In one statement, so that both are of the same moment.
+            let mut query = connection.prepare_cached("SELECT name, value FROM theme")?;
+            let mut theme = StoredTheme::default();
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                match row.get_ref(0)?.as_str()? {
+                    "colors" => theme.colors = Some(row.get(1)?),
+                    "logo" => theme.logo = Some(row.get(1)?),
+                    _ => {}
+                }
+            }
+            Ok(theme)
+        };
+        read().map_err(|error: rusqlite::Error| text(error))
+    }
+
+    /// Different after each change of the theme, and much smaller than it.
+    pub fn theme_revision(&self) -> Result<i64> {
+        let connection = self.connection.lock().unwrap();
+        let sql = "SELECT coalesce((SELECT value FROM theme WHERE name = 'revision'), 0)";
+        connection
+            .query_row(sql, [], |row| row.get(0))
+            .map_err(text)
+    }
+
+    /// Replaces the whole theme.
+    pub fn set_theme(&self, theme: &StoredTheme) -> Result<()> {
+        let mut connection = self.connection.lock().unwrap();
+        let mut write = || {
+            let change =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            change.execute("DELETE FROM theme WHERE name != 'revision'", [])?;
+            let rows = [("colors", &theme.colors), ("logo", &theme.logo)];
+            for (name, value) in rows {
+                if let Some(value) = value {
+                    change.execute("INSERT INTO theme VALUES (?, ?)", params![name, value])?;
+                }
+            }
+            change.execute(
+                "INSERT INTO theme VALUES ('revision', 1)
+                 ON CONFLICT DO UPDATE SET value = value + 1",
+                [],
+            )?;
+            change.commit()
+        };
+        write().map_err(text)
     }
 
     /// A number that is different after another process has changed something.

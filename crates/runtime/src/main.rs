@@ -22,7 +22,8 @@ use runtime::{
     ADMIN_ADDRESS, ADMIN_URL, Address, AdminAbout, AdminPlace, App, DATA_DIR, Dashboard, Declared,
     ENVIRONMENT_NAME, Endpoints, KeepTelemetry, LOG_FORMAT, LOG_LEVEL, LogStyle, MAIL_FROM, Mail,
     Need, Options, Outside, PASSKEYS_OFF, PUBLIC_URL, Passkeys, Proxies, Result, RunningApp,
-    SMTP_URL, SNAPSHOTS, Server, Smtp, TELEMETRY_DAYS, TELEMETRY_MB, TRUSTED_PROXIES, Updates,
+    SMTP_URL, SNAPSHOTS, Server, Smtp, TELEMETRY_DAYS, TELEMETRY_MB, TRUSTED_PROXIES, Theme,
+    Updates,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -78,6 +79,10 @@ enum Command {
         #[command(subcommand)]
         change: Option<Change>,
     },
+    /// The colors and logo: print, replace or reset them. Also works while the app
+    /// runs
+    #[command(subcommand)]
+    Theme(ThemeCommand),
     /// Show all users, or change one. Also works while the app runs
     Users {
         /// The app, if none is attached to this program
@@ -131,6 +136,19 @@ enum Change {
     },
     /// Go back to the default
     Reset { name: String },
+}
+
+#[derive(Subcommand)]
+enum ThemeCommand {
+    /// Print the theme as JSON, to import it elsewhere
+    Export,
+    /// Replace the whole theme with one that was exported
+    Import {
+        /// What export printed
+        file: PathBuf,
+    },
+    /// Go back to the default colors, without a logo
+    Reset,
 }
 
 #[derive(Subcommand)]
@@ -229,6 +247,7 @@ fn main_command() -> Result<()> {
         Command::Settings { bundle, change } => {
             run(settings(&open(attached, bundle)?, &data_folder()?, change))
         }
+        Command::Theme(command) => theme(&data_folder()?, command),
         Command::Logs(asked) => logs::run(&data_folder()?, asked),
         Command::Stats(asked) => stats::run(&data_folder()?, asked),
         Command::Audit(asked) => audit::run(&data_folder()?, asked),
@@ -438,6 +457,33 @@ async fn settings(bundle: &Bundle, data: &Folder, change: Option<Change>) -> Res
         }
     };
     print!("{text}");
+    Ok(())
+}
+
+fn theme(data: &Folder, command: ThemeCommand) -> Result<()> {
+    let (theme, action, said) = match command {
+        ThemeCommand::Export => {
+            println!("{}", Theme::load(data)?.json());
+            return Ok(());
+        }
+        ThemeCommand::Import { file } => {
+            let json =
+                std::fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+            (
+                Theme::parse(&json)?,
+                "theme.import",
+                "the theme was imported",
+            )
+        }
+        ThemeCommand::Reset => (
+            Theme::default(),
+            "theme.reset",
+            "the theme is the default again",
+        ),
+    };
+    let entry = by_operator(action, None, None);
+    data.audit()?.record(&entry, || theme.save(data))?;
+    println!("{said}");
     Ok(())
 }
 

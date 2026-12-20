@@ -43,6 +43,7 @@ use crate::settings::{Declared, Settings};
 use crate::site::Site;
 use crate::telemetry;
 use crate::text::printable;
+use crate::theme;
 use crate::{DATA_DIR, Result, query};
 
 /// Followed by the name of an endpoint. Our own client uses this, so that pages do
@@ -79,6 +80,7 @@ pub struct Endpoints {
     pub(crate) bodies: Arc<Semaphore>,
     queries: Arc<Queries>,
     settings: Arc<Settings>,
+    theme: Arc<theme::Served>,
     pub(crate) auth: Auth,
 }
 
@@ -100,6 +102,7 @@ impl Endpoints {
         let style = bundle.get(AUTH_STYLE).map_err(|error| error.to_string())?;
         let style = String::from_utf8_lossy(&style.unwrap_or_default()).into_owned();
         let (mut own_queries, mut own_settings, mut own_auth) = (None, None, None);
+        let mut own_theme = None;
         let rules = |app: &App| {
             let env = Env::read(&app.env, env, |name| std::env::var_os(name))?;
             if let Some(problem) = mail.check(app)? {
@@ -118,6 +121,7 @@ impl Endpoints {
             let settings = Settings::start(declared, &env.json, data)?;
             let values = settings.values().clone();
             own_settings = Some(settings);
+            own_theme = Some(theme::Served::start(data)?);
             let queries = Arc::new(Queries::start(data, &app.endpoints)?);
             own_queries = Some(queries.clone());
             let answer: Answer = Arc::new(move |caller, question| {
@@ -154,6 +158,7 @@ impl Endpoints {
             bodies: Arc::new(Semaphore::new(MAX_BODIES)),
             queries: own_queries.expect("the rules have made them"),
             settings: own_settings.expect("the rules have made them"),
+            theme: own_theme.expect("the rules have made it"),
             auth: own_auth.expect("the rules have made it"),
         })
     }
@@ -480,6 +485,10 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
             Method::POST => call(server, index, Way::Name, request, client).await,
             _ => wrong_method("POST"),
         };
+    }
+    let theme = &server.endpoints.theme;
+    if let Some(response) = theme.respond(path, request.method(), request.headers()) {
+        return response;
     }
     let mut methods = Vec::new();
     for (index, endpoint) in server.endpoints.app.endpoints.iter().enumerate() {

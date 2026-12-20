@@ -24,7 +24,7 @@ pub use database::{
 pub use folder::{ADMINS, AUDIT, Changes, Folder, SYSTEM, Status, TELEMETRY};
 pub use migrations::{Checked, Migration, check, new_name};
 pub use snapshots::{Restore, Snapshot, now};
-pub use system::{Stored, System};
+pub use system::{Stored, StoredTheme, System};
 pub use users::{
     AGENT_ACCESS, Agent, Code, Connected, ConnectedAgent, Exchanged, Grant, Issued, NewCode,
     NewGrant, NewPair, REFRESH_GRACE, Revoked, UserAgent,

@@ -13,7 +13,7 @@ use crate::audit::{Actor, Audit, NewEntry, operator};
 use crate::database::{Database, Rights};
 use crate::migrations::{self, Applied, Migration, Refused};
 use crate::snapshots::{self, Snapshot};
-use crate::system::{self, Stored, System};
+use crate::system::{self, Stored, StoredTheme, System};
 use crate::telemetry::{Reader, Telemetry};
 use crate::users::Users;
 use crate::{Result, set_up, text};
@@ -99,6 +99,43 @@ impl Changes {
         let stored = system.settings()?;
         *last = state;
         Ok(Some(stored))
+    }
+}
+
+pub struct ThemeChanges {
+    folder: Folder,
+    /// Once the file is there, with its state and the theme's revision at the
+    /// last look.
+    system: Option<(System, i64, i64)>,
+}
+
+impl ThemeChanges {
+    /// The theme, if it may have changed since the last time. Makes no file.
+    pub fn look(&mut self) -> Result<Option<StoredTheme>> {
+        let Some((system, state, revision)) = &mut self.system else {
+            if !self.folder.path.join(SYSTEM).exists() || self.folder.has_outdated_system()? {
+                return Ok(None);
+            }
+            let system = self.folder.system()?;
+            // First, so that nothing after it is missed.
+            let state = system.state()?;
+            let revision = system.theme_revision()?;
+            let theme = system.theme()?;
+            self.system = Some((system, state, revision));
+            return Ok(Some(theme));
+        };
+        let new_state = system.state()?;
+        if new_state == *state {
+            return Ok(None);
+        }
+        // Sessions change the same file often, so look at little first.
+        let new_revision = system.theme_revision()?;
+        let theme = match new_revision == *revision {
+            true => None,
+            false => Some(system.theme()?),
+        };
+        (*state, *revision) = (new_state, new_revision);
+        Ok(theme)
     }
 }
 
@@ -316,6 +353,32 @@ impl Folder {
         match self.path.join(SYSTEM).exists() {
             true => self.system()?.settings(),
             false => Ok(Vec::new()),
+        }
+    }
+
+    /// What is stored for the theme. Makes nothing.
+    pub fn theme(&self) -> Result<StoredTheme> {
+        // An older database has no theme yet.
+        match self.path.join(SYSTEM).exists() && !self.has_outdated_system()? {
+            true => self.system()?.theme(),
+            false => Ok(StoredTheme::default()),
+        }
+    }
+
+    pub fn set_theme(&self, theme: &StoredTheme) -> Result<()> {
+        if self.has_outdated_system()? {
+            let reason =
+                "it is from an older version of the server. Start the app with this version first";
+            return Err(format!("{}: {reason}", self.path.join(SYSTEM).display()));
+        }
+        self.system()?.set_theme(theme)
+    }
+
+    /// Follows what is stored for the theme, also by other processes.
+    pub fn theme_changes(&self) -> ThemeChanges {
+        ThemeChanges {
+            folder: Self::new(&self.path),
+            system: None,
         }
     }
 

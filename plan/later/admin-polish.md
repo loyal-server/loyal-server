@@ -4,6 +4,8 @@
 
 ## Theme (Branding)
 
+Planned in [13-theme.md](../13-theme.md).
+
 - A "Theme" page with a light and a dark theme.
 - Saving a theme updates the admin site live and updates the configuration the client app runtime reads.
 - The end user picks system, light or dark in the client app. The choice is saved in the browser's local storage. The admin site does the same, separately.

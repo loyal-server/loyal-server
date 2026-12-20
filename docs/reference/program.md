@@ -14,6 +14,7 @@ Commands:
   verify    Check that no file of the app is damaged
   snapshot  Copies of all data, kept in the data folder
   settings  Show settings and features, or change them. Also works while the app runs
+  theme     The colors and logo: print, replace or reset them. Also works while the app runs
   users     Show all users, or change one. Also works while the app runs
   logs      Show the last requests and log lines. Also works while the app runs
   stats     Show calls, errors and times of each endpoint. Also works while the app runs
@@ -190,6 +191,59 @@ Usage: my-app settings reset <NAME>
 
 Arguments:
   <NAME>  
+
+Options:
+  -h, --help  Print help
+```
+
+### `my-app theme`
+
+```text
+The colors and logo: print, replace or reset them. Also works while the app runs
+
+Usage: my-app theme <COMMAND>
+
+Commands:
+  export  Print the theme as JSON, to import it elsewhere
+  import  Replace the whole theme with one that was exported
+  reset   Go back to the default colors, without a logo
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+#### `my-app theme export`
+
+```text
+Print the theme as JSON, to import it elsewhere
+
+Usage: my-app theme export
+
+Options:
+  -h, --help  Print help
+```
+
+#### `my-app theme import`
+
+```text
+Replace the whole theme with one that was exported
+
+Usage: my-app theme import <FILE>
+
+Arguments:
+  <FILE>  What export printed
+
+Options:
+  -h, --help  Print help
+```
+
+#### `my-app theme reset`
+
+```text
+Go back to the default colors, without a logo
+
+Usage: my-app theme reset
 
 Options:
   -h, --help  Print help

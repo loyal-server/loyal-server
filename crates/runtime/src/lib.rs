@@ -36,6 +36,7 @@ mod snapshots;
 pub mod systemd;
 mod telemetry;
 mod text;
+mod theme;
 mod updates;
 mod wire;
 mod worker;
@@ -77,6 +78,7 @@ pub use snapshots::snapshot_daily;
 pub use telemetry::{
     Keep as KeepTelemetry, TELEMETRY_DAYS, TELEMETRY_MB, start as start_telemetry,
 };
+pub use theme::Theme;
 pub use updates::{Updates, warning as update_warning};
 pub use wire::Requests;
 
