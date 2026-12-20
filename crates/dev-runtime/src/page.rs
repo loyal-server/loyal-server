@@ -24,6 +24,10 @@ use crate::{Shown, sign_in};
 const SCRIPT: &str = "/_app/_dev/page.js";
 const EVENTS: &str = "/_app/_dev/events";
 
+/// Set by whoever only takes pictures of the pages. The script keeps a request
+/// open, so a browser would wait forever for such a page to be done.
+const NO_RELOAD: &str = "LOYAL_SERVER_NO_RELOAD";
+
 type Watching = watch::Receiver<Shown>;
 
 pub async fn serve(listener: TcpListener, watching: Watching) {
@@ -123,7 +127,10 @@ fn events(watching: Watching) -> Response<Body> {
 }
 
 fn page(html: &str, version: &str) -> impl IntoResponse {
-    let script = format!("<script src=\"{SCRIPT}\" data-version=\"{version}\"></script>");
+    let script = match std::env::var_os(NO_RELOAD) {
+        Some(_) => String::new(),
+        None => format!("<script src=\"{SCRIPT}\" data-version=\"{version}\"></script>"),
+    };
     let headers = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
         (header::CACHE_CONTROL, "no-store"),

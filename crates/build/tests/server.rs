@@ -56,6 +56,28 @@ async fn the_look_of_sign_in_pages_is_included() {
 }
 
 #[tokio::test]
+async fn pictures_of_the_app_are_included() {
+    let png = "\u{89}PNG";
+    let project = Project::new(&[("screenshots/other.png", png)]);
+    let files = project.files().await;
+    assert!(!files.keys().any(|name| name.starts_with("screenshots/")));
+    std::fs::create_dir_all(project.0.join("screenshots")).unwrap();
+    let picture = [app_bundle::PNG, b"rest"].concat();
+    std::fs::write(project.0.join("screenshots/light.png"), &picture).unwrap();
+    let files = project.files().await;
+    assert_eq!(files["screenshots/light.png"], picture);
+    let large = [app_bundle::PNG, &vec![0; app_bundle::MOST_SCREENSHOT]].concat();
+    for wrong in [b"<svg/>".to_vec(), large] {
+        std::fs::write(project.0.join("screenshots/dark.png"), wrong).unwrap();
+        let problems = project.problems().await;
+        assert!(
+            problems.contains("screenshots/dark.png: must be a PNG"),
+            "{problems}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_package_that_needs_node_is_named_with_the_path_to_it() {
     let project = Project::new(&[
         (

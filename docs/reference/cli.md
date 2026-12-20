@@ -10,14 +10,15 @@ Builds an app server from a folder of JavaScript or TypeScript
 Usage: loyal-server <COMMAND>
 
 Commands:
-  new        Create a project in a new folder
-  dev        Run a project on this computer, and update it on every save
-  migration  Add a file with SQL that changes the app's database
-  settings   Show the settings and features of the app that `dev` runs, or change them
-  check      Look for mistakes: types, config, endpoints and packages
-  test       Run the tests of a project, in files named like tests/orders.test.ts
-  build      Check a project and build it into one executable, in dist/
-  help       Print this message or the help of the given subcommand(s)
+  new         Create a project in a new folder
+  dev         Run a project on this computer, and update it on every save
+  screenshot  Take pictures of the app's landing page, light and dark, for the dashboard. Needs Chrome or Chromium, which CHROME can name
+  migration   Add a file with SQL that changes the app's database
+  settings    Show the settings and features of the app that `dev` runs, or change them
+  check       Look for mistakes: types, config, endpoints and packages
+  test        Run the tests of a project, in files named like tests/orders.test.ts
+  build       Check a project and build it into one executable, in dist/
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help     Print help
@@ -53,6 +54,21 @@ Options:
       --admin-port <ADMIN_PORT>  For the admin dashboard [default: 3001]
       --reset                    Start with a new database. Deletes what is in the current one
   -h, --help                     Print help
+```
+
+### `loyal-server screenshot`
+
+```text
+Take pictures of the app's landing page, light and dark, for the dashboard. Needs Chrome or Chromium, which CHROME can name
+
+Usage: loyal-server screenshot [OPTIONS] [PROJECT]
+
+Arguments:
+  [PROJECT]  The project's folder [default: .]
+
+Options:
+      --url <URL>  Of a running site to take them of, such as staging [default: run the project with its seed]
+  -h, --help       Print help
 ```
 
 ### `loyal-server migration`

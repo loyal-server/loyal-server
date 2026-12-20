@@ -32,8 +32,17 @@ struct Runtime {
 impl Runtime {
     /// Also returns the port, which the system picks if it was 0.
     /// Returns the ports of the app and the dashboard.
-    async fn start(port: u16, admin: u16, data: &Path) -> Result<(Self, (u16, u16))> {
-        let mut process = Command::new(runtime::path(DEVELOPMENT, None)?)
+    async fn start(
+        port: u16,
+        admin: u16,
+        data: &Path,
+        reloads: bool,
+    ) -> Result<(Self, (u16, u16))> {
+        let mut command = Command::new(runtime::path(DEVELOPMENT, None)?);
+        if !reloads {
+            command.env("LOYAL_SERVER_NO_RELOAD", "1");
+        }
+        let mut process = command
             .arg(port.to_string())
             .arg(admin.to_string())
             .arg(data)
@@ -187,6 +196,50 @@ impl Types {
     }
 }
 
+/// A project that runs as under `dev`, for as long as this is kept.
+pub struct Once {
+    runtime: Runtime,
+    /// With the database, which goes with it.
+    _data: tempfile::TempDir,
+}
+
+impl Once {
+    pub async fn stop(self) {
+        self.runtime.stop().await;
+    }
+}
+
+/// Builds once and serves, on a port that the system picks, with a new database
+/// and the project's seed, so that a `dev` that runs is not in the way.
+pub async fn serve_once(project: &Path) -> Result<(Once, u16)> {
+    let project = &project.canonicalize()?;
+    project::prepare(project)?;
+    let data = tempfile::tempdir()?;
+    let data_folder = data.path().join(DATA);
+    let (runtime, (port, _)) = Runtime::start(0, 0, &data_folder, false).await?;
+    let mut dev = Dev {
+        project,
+        runtime,
+        server: None,
+    };
+    let built = dev.update().await;
+    let once = Once {
+        runtime: dev.runtime,
+        _data: data,
+    };
+    match built {
+        Ok(Ok(())) => Ok((once, port)),
+        Ok(Err(problem)) => {
+            once.stop().await;
+            Err(format!("the app does not build\n\n{problem}").into())
+        }
+        Err(error) => {
+            once.stop().await;
+            Err(error)
+        }
+    }
+}
+
 /// Runs until it is interrupted.
 pub async fn run(project: &Path, port: u16, admin: u16, reset: bool) -> Result<()> {
     let project = &project
@@ -198,7 +251,7 @@ pub async fn run(project: &Path, port: u16, admin: u16, reset: bool) -> Result<(
         Folder::for_development(&data).reset()?;
         println!("Deleted the old database and settings");
     }
-    let (runtime, (port, admin)) = Runtime::start(port, admin, &data).await?;
+    let (runtime, (port, admin)) = Runtime::start(port, admin, &data, true).await?;
     let mut dev = Dev {
         project,
         runtime,

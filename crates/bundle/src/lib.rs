@@ -31,6 +31,13 @@ pub const SERVER_MAP: &str = "server/app.js.map";
 pub const AUTH_STYLE: &str = "server/auth.css";
 /// SQL files that change the app's database when the server starts.
 pub const MIGRATIONS: &str = "migrations/";
+/// Pictures of the app's landing page, `light.png` and `dark.png`. The same
+/// folder in a project and in a bundle.
+pub const SCREENSHOTS: &str = "screenshots/";
+/// Bytes of one of them.
+pub const MOST_SCREENSHOT: usize = 1024 * 1024;
+/// How every PNG starts.
+pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Files under this are public: `client/a/b.png` is served at `/a/b.png`.
 pub const CLIENT: &str = "client/";
 /// Source maps of client scripts. Never served.

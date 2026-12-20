@@ -3,6 +3,7 @@ mod download;
 mod env;
 mod project;
 mod runtime;
+mod screenshot;
 mod typescript;
 mod updates;
 mod watch;
@@ -49,6 +50,17 @@ enum Command {
         /// Start with a new database. Deletes what is in the current one
         #[arg(long)]
         reset: bool,
+    },
+    /// Take pictures of the app's landing page, light and dark, for the dashboard.
+    /// Needs Chrome or Chromium, which CHROME can name
+    Screenshot {
+        /// The project's folder
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// Of a running site to take them of, such as staging [default: run the
+        /// project with its seed]
+        #[arg(long)]
+        url: Option<String>,
     },
     /// Add a file with SQL that changes the app's database
     Migration {
@@ -135,6 +147,7 @@ async fn run(command: Command) -> Result<ExitCode> {
             admin_port,
             reset,
         } => dev::run(&project, port, admin_port, reset).await?,
+        Command::Screenshot { project, url } => screenshot::run(&project, url).await?,
         Command::Migration { title, project } => {
             println!("{}", project::add_migration(&project, &title)?.display());
         }

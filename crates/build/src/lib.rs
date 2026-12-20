@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use app_bundle::{AUTH_STYLE, MIGRATIONS};
+use app_bundle::{AUTH_STYLE, MIGRATIONS, MOST_SCREENSHOT, PNG, SCREENSHOTS};
 
 /// What app code imports for `defineApp` and `defineEndpoint`.
 const LIBRARY: &str = "loyal-server";
@@ -88,6 +88,21 @@ pub async fn server(project: &Path, mode: Mode) -> Result<Files, Problems> {
             )));
         }
         files.insert(AUTH_STYLE.into(), css);
+    }
+    for name in ["light.png", "dark.png"] {
+        let name = format!("{SCREENSHOTS}{name}");
+        let path = project.join(&name);
+        if !path.is_file() {
+            continue;
+        }
+        let picture = std::fs::read(&path);
+        let picture = picture.map_err(|error| Problems::one(format!("{name}: {error}")))?;
+        if picture.len() > MOST_SCREENSHOT || !picture.starts_with(PNG) {
+            return Err(Problems::one(format!(
+                "{name}: must be a PNG of at most 1 MB, as `loyal-server screenshot` writes it"
+            )));
+        }
+        files.insert(name, picture);
     }
     Ok(files)
 }

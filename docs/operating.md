@@ -105,6 +105,19 @@ There are no rules at first, and there can be 50. What fired is kept for 90
 days. Both are in `alerts.db`, which snapshots leave out, so a restore does not
 change them. Each environment has its own.
 
+## Screenshots of the app
+
+`loyal-server screenshot`, run in the project, takes pictures of the landing
+page in light and in dark, and writes `screenshots/light.png` and
+`screenshots/dark.png`. Commit them: the next build puts them into the program,
+for the dashboard. It needs Chrome or Chromium on your computer, which
+`CHROME` can name.
+
+It runs the app as `dev` does, with the seed and a new database, so the
+pictures show what a visitor sees who is not signed in. `--url
+https://staging.my-app.example` takes them of a running site instead, with its
+theme. A later change of the app or its theme shows after taking them again.
+
 ## Colors and logo
 
 The dashboard's Theme screen chooses six colors, for light and for dark, and a

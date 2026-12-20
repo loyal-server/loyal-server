@@ -42,7 +42,7 @@ Not in scope: pictures of other pages, taking them on the server, ending session
 
 ## Steps
 
-1. **The pictures.** `loyal-server screenshot`, after a short try of how headless Chrome is told light or dark and when a page has loaded; the build; the CLI reference and docs.
+1. **The pictures.** `loyal-server screenshot`, after a short try of how headless Chrome is told light or dark and when a page has loaded; the build; the CLI reference and docs. *Built:* headless Chrome is told dark or light with `--blink-settings=preferredColorScheme`, and `--virtual-time-budget` waits for the page's timers and requests. That wait never ended under `dev`, whose reload script keeps a request open, so the command has the development runtime leave it out. The app starts with a new database, so a `dev` that runs is not in the way. Both pictures are written, or neither. The build takes them in if they are there, and refuses one that is not a PNG or is larger than 1 MB. Tested with a script in place of Chrome, and tried with the real one on the example app: the prices had loaded, light and dark.
 2. **The card.** `repository` in the config, the address and pictures in the dashboard, and the card.
 3. **Who is active.** `/api/active`, the two lists, `check.mjs` and [operating](../docs/operating.md).
 
