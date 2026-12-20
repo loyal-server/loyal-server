@@ -72,9 +72,12 @@ const user = await getUser(); // or null
 if (!user) signIn(); // to the server's page, and back
 ```
 
-The pages are at `/auth/sign-in` and `/auth/account`. A file `auth.css` in the
-project changes their colors, fonts and logo. They cannot be replaced, so
-that no script of the front end sees passwords.
+The pages are at `/auth/sign-in` and `/auth/account`. They have the
+[colors and logo](operating.md#colors-and-logo) that the dashboard chooses. A
+file `auth.css` in the project changes their colors, fonts and logo too, and
+wins over the dashboard: if it sets `--accent` or `--on-accent`, the pages take
+neither color from the theme, and the same for `--background` and `--text`.
+They cannot be replaced, so that no script of the front end sees passwords.
 
 ## API tokens
 

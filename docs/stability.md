@@ -20,6 +20,8 @@ notes say how.
 - The environment values of [Operating](operating.md#settings).
 - The addresses of the server's own pages, such as `/auth/sign-in`, `/mcp` and
   `/oauth/authorize`.
+- For pages: `/_app/theme.css` with its `--theme-` colors, `/_app/theme.js` and
+  `/_app/logo`, and what `my-app theme export` prints.
 - The data folder. A newer version always upgrades it in place. An older
   version never reads it after that, and says which snapshot to restore.
 

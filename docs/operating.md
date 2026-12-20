@@ -51,10 +51,45 @@ admins or viewers: viewers only look, and only owners manage admins.
 | Users | Users, invitations, roles, and disabling or deleting accounts |
 | Agents MCP | The switches that turn agents off, and every user's agents |
 | Settings | The app's settings and features |
+| Theme | [Colors and logo](#colors-and-logo) |
 | Logs | Requests and log lines, by endpoint, status and time |
 | Metrics | Calls, errors and times over time |
 | Audit trail | Who changed what: the operator, users, admins |
 | Admins | Admins and their roles, for owners |
+
+## Colors and logo
+
+The dashboard's Theme screen chooses six colors, for light and for dark, and a
+logo: a PNG, JPEG or WebP of at most 200 kB. Changes show without a restart, in
+the dashboard, on the sign-in pages, and on the app's pages that opt in. Each
+person picks light or dark, or follows their device, separately in the
+dashboard and in the app.
+
+Each environment has its own theme. To move it, download it on the screen and
+import it in the other dashboard, or use the program:
+
+```sh
+my-app theme export > theme.json   # with DATA_DIR of staging
+my-app theme import theme.json     # with DATA_DIR of production
+my-app theme reset
+```
+
+The theme is stored with the settings, so restoring a snapshot brings back the
+theme of then.
+
+A page of the app opts in by linking both in its `<head>`, as new projects do.
+The script has no `defer` or `type="module"`, so that a choice of dark applies
+before the page is drawn:
+
+```html
+<link rel="stylesheet" href="/_app/theme.css">
+<script src="/_app/theme.js"></script>
+```
+
+The colors are `--theme-accent`, `--theme-on-accent` (text on the accent),
+`--theme-background`, `--theme-text`, `--theme-panel` and `--theme-line`. The
+logo is at `/_app/logo`, which answers 404 while there is none. `setTheme` of
+`loyal-server/client` makes the choice of light or dark.
 
 ## Commands
 

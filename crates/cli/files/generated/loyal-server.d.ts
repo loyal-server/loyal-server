@@ -536,6 +536,17 @@ declare module "loyal-server/client" {
   /** Ends this session. Then show the page for visitors, such as with `location.reload()`. */
   export function signOut(): Promise<void>;
 
+  /**
+   * Light or dark, as this person chose for this app in this browser, or
+   * "system" without a choice.
+   */
+  export function getTheme(): "system" | "light" | "dark";
+  /**
+   * Chooses light or dark, or "system" to follow the device. Pages that link
+   * /_app/theme.css and load /_app/theme.js show it, and so do the server's own.
+   */
+  export function setTheme(choice: "system" | "light" | "dark"): void;
+
   /** Calls an endpoint by its name. Throws a `CallError` if that fails. */
   export function call<Name extends keyof Endpoints>(
     name: Name,

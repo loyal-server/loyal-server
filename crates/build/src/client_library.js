@@ -60,6 +60,29 @@ export const signOut = async () => {
   if (!response.ok) throw new CallError({ code: "unexpected", message: "Signing out did not work", status: response.status });
 };
 
+// /_app/theme.js reads the same key before the page is drawn.
+const THEME = "loyal-server-theme";
+const isMode = (choice) => choice === "light" || choice === "dark";
+export const getTheme = () => {
+  try {
+    const choice = localStorage.getItem(THEME);
+    if (isMode(choice)) return choice;
+  } catch {
+    // A browser that keeps nothing.
+  }
+  return "system";
+};
+export const setTheme = (choice) => {
+  if (isMode(choice)) document.documentElement.dataset.theme = choice;
+  else delete document.documentElement.dataset.theme;
+  try {
+    if (isMode(choice)) localStorage.setItem(THEME, choice);
+    else localStorage.removeItem(THEME);
+  } catch {
+    // The choice holds until the page is left.
+  }
+};
+
 const read = () => {
   // Not there in workers, or if another server sent the page.
   const element = globalThis.document?.querySelector("script#loyal-server-env");

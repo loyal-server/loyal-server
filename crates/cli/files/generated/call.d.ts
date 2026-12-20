@@ -4,4 +4,4 @@
 
 /// <reference path="./loyal-server.d.ts" />
 /// <reference path="./endpoints.d.ts" />
-export { call, CallError, env, getUser, signIn, signOut } from "loyal-server/client";
+export { call, CallError, env, getTheme, getUser, setTheme, signIn, signOut } from "loyal-server/client";

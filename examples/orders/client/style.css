@@ -1,1 +1,5 @@
-body { font-family: system-ui; margin: 2rem; }
+/* The colors come from /_app/theme.css, which the dashboard changes. */
+body { font-family: system-ui; margin: 2rem; color: var(--theme-text); background: var(--theme-background); }
+a { color: var(--theme-accent); }
+button { font: inherit; color: var(--theme-on-accent); background: var(--theme-accent); border: 0; border-radius: .25rem; padding: .25rem .75rem; }
+input, select { font: inherit; }

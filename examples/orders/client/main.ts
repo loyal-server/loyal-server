@@ -1,10 +1,14 @@
-import { call, CallError, getUser, signIn, signOut } from "loyal-server/client";
+import { call, CallError, getTheme, getUser, setTheme, signIn, signOut } from "loyal-server/client";
 import styles from "./prices.module.css";
 
 const list = document.querySelector("#prices")!;
 const form = document.querySelector("form")!;
 const status = document.querySelector("[role=status]")!;
 const inEuros = (cents: number) => (cents / 100).toFixed(2);
+
+const appearance = document.querySelector<HTMLSelectElement>("#appearance")!;
+appearance.value = getTheme();
+appearance.addEventListener("change", () => setTheme(appearance.value as ReturnType<typeof getTheme>));
 
 for (const [sku, price] of Object.entries(await call("prices.list"))) {
   const item = document.createElement("li");

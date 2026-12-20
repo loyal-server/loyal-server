@@ -720,6 +720,22 @@ Ends this session. Then show the page for visitors, such as with `location.reloa
 export function signOut(): Promise<void>;
 ```
 
+### `getTheme`
+
+Light or dark, as this person chose for this app in this browser, or "system" without a choice.
+
+```ts
+export function getTheme(): "system" | "light" | "dark";
+```
+
+### `setTheme`
+
+Chooses light or dark, or "system" to follow the device. Pages that link /_app/theme.css and load /_app/theme.js show it, and so do the server's own.
+
+```ts
+export function setTheme(choice: "system" | "light" | "dark"): void;
+```
+
 ### `call`
 
 Calls an endpoint by its name. Throws a `CallError` if that fails.

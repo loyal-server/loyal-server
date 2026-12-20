@@ -1,2 +1,4 @@
 /* How the server's own pages look, such as /auth/sign-in. */
-:root { --accent: #0f766e; }
+/* Colors and a logo are on the dashboard's Theme screen. A color set here would
+   win over it. */
+:root { --radius: .5rem; }

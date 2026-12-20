@@ -1,6 +1,11 @@
 :root {
-  color-scheme: light dark;
   font: 1rem/1.5 system-ui, sans-serif;
+  color: var(--theme-text);
+  background: var(--theme-background);
+}
+
+a {
+  color: var(--theme-accent);
 }
 
 main {
@@ -13,4 +18,11 @@ input,
 button {
   font: inherit;
   padding: 0.25rem 0.5rem;
+}
+
+button {
+  color: var(--theme-on-accent);
+  background: var(--theme-accent);
+  border: 0;
+  border-radius: 0.25rem;
 }

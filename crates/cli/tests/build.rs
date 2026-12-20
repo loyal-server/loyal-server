@@ -139,7 +139,9 @@ fn builds_the_example_into_one_program() {
     assert!(bundle.get(SERVER).unwrap().is_some());
     let page = bundle.get("client/index.html").unwrap().unwrap();
     let page = std::str::from_utf8(&page).unwrap();
-    for url in page.split('"').filter(|part| part.starts_with("/_app/")) {
+    // The server makes the theme's files. All others are in the program.
+    let built = |part: &&str| part.starts_with("/_app/") && !part.starts_with("/_app/theme.");
+    for url in page.split('"').filter(built) {
         let path = format!("client{url}");
         assert!(bundle.get(&path).unwrap().is_some(), "{path}");
     }

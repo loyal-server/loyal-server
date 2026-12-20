@@ -5,10 +5,21 @@
     <meta name="viewport" content="width=device-width">
     <title>Orders</title>
     <link rel="icon" href="./icon.svg">
+    <link rel="stylesheet" href="/_app/theme.css">
+    <script src="/_app/theme.js"></script>
     <link rel="stylesheet" href="./style.css">
   </head>
   <body>
     <h1>Orders</h1>
+    <p>
+      <label>Appearance
+        <select id="appearance">
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+    </p>
     <ul id="prices"></ul>
     <p id="visitor" hidden><button type="button" id="sign-in">Sign in to order</button></p>
     <p id="account" hidden><a href="/auth/account" id="email"></a> <button type="button" id="sign-out">Sign out</button></p>

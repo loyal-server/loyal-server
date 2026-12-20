@@ -83,6 +83,8 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 77 | **Security: threat model, fuzzing, a review by the maintainer before v1 (changed in phase 12; it was an outside review), and `SECURITY.md`. Fuzzing runs by hand (changed in phase 12)** | The OAuth server and the worker boundary are where mistakes cost most. | 11 |
 | 78 | **What app code and operators touch follows semantic versioning**; the data folder is only upgraded forward | Developers must be able to upgrade without surprises. | 11 |
 | 79 | **Docs are Markdown in the repository, and tests run the quick start and deployment guide** | Docs that are run stay true. | 11 |
+| 80 | **The theme is data of each instance**: colors and a logo, changed while the server runs, moved between environments by export and import | Branding is the operator's, and needs no rebuild | 06, 09, [13](13-theme.md) |
+| 81 | **App pages opt in to the theme**; the server adds nothing to their HTML. The app's `auth.css` wins on the server's pages | An app that changes nothing looks as before | [13](13-theme.md) |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 
