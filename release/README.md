@@ -1,8 +1,9 @@
 # Making a release
 
 Releases are made only by the [release workflow](../.github/workflows/release.yml),
-on a tag such as `v0.1.0`. It builds on GitHub's machines, runs every fuzz target
-for an hour, and leaves a draft release for the owner to check and publish.
+on a tag such as `v0.1.0`. It builds on GitHub's machines, runs the unit and
+integration tests, and leaves a draft release for the owner to check and publish.
+
 [`make.sh`](make.sh) does the work of each step, and runs the same way on your
 own machine.
 
@@ -39,9 +40,8 @@ own machine.
    Once the certificate is set, the other four must be too, or the macOS job
    fails.
 
-5. **Check that the nightly fuzz workflow passes.** Run it once from *Actions*,
-   *Fuzz*, *Run workflow*. A release waits for an hour of it, and fails on what
-   it finds.
+5. **Fuzz** when you choose, from *Actions*, *Fuzz*, *Run workflow*. It runs
+   only by hand, and a release does not wait for it.
 6. **Review the code.** Before 1.0, the maintainer reviews the OAuth server,
    the sandbox and the worker boundary, following [review.md](review.md).
 
@@ -60,14 +60,14 @@ own machine.
        git tag v0.1.0
        git push origin v0.1.0
 
-   It takes about an hour, most of it fuzzing.
+   It builds and tests, then drafts the release.
 
 ## Check the draft before publishing it
 
 On the repository's **Releases** page, the draft should have:
 
-- `loyal-server-VERSION-TARGET.tar.gz` for `linux-x64`, `linux-arm64` and
-  `macos-arm64`: the CLI, with the runtimes for its own system.
+- `loyal-server-VERSION-TARGET.tar.gz` for `macos-arm64`: the CLI,
+  with the runtimes for its own system. Linux is left out for now.
 - `loyal-server-runtime-VERSION-TARGET.gz` for each target, which the CLI
   downloads to build an app for another system.
 - `THIRD-PARTY-NOTICES.txt`, the SBOMs (`*.cdx.json`), `advisories.json` and

@@ -5,6 +5,10 @@ it fits your app.
 
 ## Systems
 
+- For now, releases are for macOS only: there are no Linux downloads, and a
+  released CLI cannot build for Linux. Building loyal-server from source on
+  Linux still works, but is not tested on every change. Linux releases will
+  come back.
 - Apps run in production on Linux, x64 or arm64, with glibc 2.28 or newer
   and a kernel from 5.13 on with Landlock turned on. Without it, the app's
   workers do not start, and the server says why. Distributions with musl, such as Alpine, are not

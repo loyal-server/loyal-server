@@ -80,7 +80,7 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 74 | **Only our own CLI and development runtime are notarized** | Apps run on macOS only for development, where Gatekeeper does not check them. | 11 |
 | 75 | **Security fixes ship as soon as they can; no times are promised** (changed in phase 12; it was 7 days, 2 if exploited). `check`, `build` and the dashboard warn from an advisory file; `UPDATE_CHECK=off` stops the server reading it | Every app must be rebuilt to get a fix, so operators must hear of it. | 11 |
 | 76 | **Deployment: a printed systemd unit, and a tested Dockerfile** | The memory limit needs `Delegate=yes`; Docker is the common alternative. | 11 |
-| 77 | **Security: threat model, fuzzing, a review by the maintainer before v1 (changed in phase 12; it was an outside review), and `SECURITY.md`** | The OAuth server and the worker boundary are where mistakes cost most. | 11 |
+| 77 | **Security: threat model, fuzzing, a review by the maintainer before v1 (changed in phase 12; it was an outside review), and `SECURITY.md`. Fuzzing runs by hand (changed in phase 12)** | The OAuth server and the worker boundary are where mistakes cost most. | 11 |
 | 78 | **What app code and operators touch follows semantic versioning**; the data folder is only upgraded forward | Developers must be able to upgrade without surprises. | 11 |
 | 79 | **Docs are Markdown in the repository, and tests run the quick start and deployment guide** | Docs that are run stay true. | 11 |
 

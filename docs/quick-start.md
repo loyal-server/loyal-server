@@ -3,7 +3,7 @@
 From nothing to one program that serves an app: a page, an endpoint, a
 database and tests. It takes about ten minutes.
 
-You need macOS on Apple silicon, or Linux on x64 or arm64. Nothing else: no
+You need macOS on Apple silicon; releases have no Linux downloads for now. Nothing else: no
 Node, no database, no Docker. Packages from npm need `npm`, as usual, but the
 app below has none.
 
@@ -26,7 +26,7 @@ tar -xzf loyal-server-0.1.0-macos-arm64.tar.gz
 export PATH="$PWD/loyal-server-0.1.0-macos-arm64:$PATH"
 ```
 
-On Linux, use `linux-x64` or `linux-arm64` in the name. The folder has three
+The folder has three
 programs: `loyal-server`, which you use, and the two runtimes that it needs.
 Keep them together. `export` lasts until the terminal closes: to keep it, add
 that line to your shell's profile, such as `~/.zshrc`, with the folder's full

@@ -4,6 +4,10 @@ An app is one program. To deploy it, copy it to a Linux server, give it a
 folder for its data, and keep it running: with systemd, or in Docker. A
 reverse proxy in front of it adds HTTPS.
 
+**For now, releases are for macOS only**, and cannot build for Linux. To follow
+this guide, build loyal-server from source on a Linux machine of the server's
+system.
+
 This guide deploys the app of the [quick start](quick-start.md). To follow it
 with a new app instead:
 

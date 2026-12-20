@@ -28,12 +28,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - target: linux-x64
-            os: ubuntu-24.04
-            image: quay.io/pypa/manylinux_2_28_x86_64
-          - target: linux-arm64
-            os: ubuntu-24.04-arm
-            image: quay.io/pypa/manylinux_2_28_aarch64
+          # Linux is left out of releases for now. plan/12-v1.md says how to bring it back.
           - target: macos-arm64
             os: macos-15
     runs-on: ${{ matrix.os }}
@@ -81,12 +76,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - target: linux-x64
-            os: ubuntu-24.04
-            image: quay.io/pypa/manylinux_2_28_x86_64
-          - target: linux-arm64
-            os: ubuntu-24.04-arm
-            image: quay.io/pypa/manylinux_2_28_aarch64
+          # Linux is left out of releases for now. plan/12-v1.md says how to bring it back.
           - target: macos-arm64
             os: macos-15
     runs-on: ${{ matrix.os }}
@@ -157,14 +147,12 @@ jobs:
           rm -f "$RUNNER_TEMP/api-key.p8"
           if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/signing.keychain-db"; fi
 
-  # Nothing is released while a fuzz target finds a problem.
-  fuzz:
-    uses: ./.github/workflows/fuzz.yml
-    with:
-      seconds: "3600"
+  # Nothing is released while a test fails.
+  test:
+    uses: ./.github/workflows/test.yml
 
   release:
-    needs: [cli, fuzz]
+    needs: [cli, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

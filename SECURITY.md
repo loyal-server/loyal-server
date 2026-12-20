@@ -59,8 +59,8 @@ Each release has `SHA256SUMS` and build attestations:
 
 ## Fuzzing
 
-The fuzz targets in [fuzz/](fuzz) run every night and for an hour before each
-release. To run them yourself, with the nightly compiler that
+The fuzz targets in [fuzz/](fuzz) are run by hand, not on a schedule or before
+each release. To run them yourself, with the nightly compiler that
 `fuzz/rust-toolchain.toml` names and `cargo install cargo-fuzz`:
 
     fuzz/run.sh 60            # each target for a minute

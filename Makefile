@@ -39,7 +39,7 @@ lint: ## Run clippy, with warnings as errors
 test: ## Run the Rust tests
 	cargo test --workspace --locked
 
-ci: fmt-check lint test ## Everything the test workflow runs
+ci: fmt-check lint test ## Formatting, lints and all tests, as on pull requests
 
 clean: ## Delete build output
 	cargo clean

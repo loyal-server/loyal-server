@@ -27,7 +27,7 @@ On Linux, the sandbox tests need a kernel with Landlock, from 5.13 on.
 
 ```sh
 make build        # every crate; the CLI finds its runtimes in target/debug
-make ci           # what the test workflow runs: formatting, clippy and the tests
+make ci           # as on pull requests: formatting, clippy and all tests
 make dev-orders   # the example app in examples/orders, updating on every save
 ```
 

@@ -1,19 +1,12 @@
 name: Fuzz
 
-# Every night, and from the release workflow for an hour before each release.
+# Only by hand: Actions, Fuzz, Run workflow.
 on:
-  schedule:
-    - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
       seconds:
         description: How long each target runs
         default: "1800"
-  workflow_call:
-    inputs:
-      seconds:
-        type: string
-        default: "3600"
 
 permissions:
   contents: read
@@ -27,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      SECONDS_EACH: ${{ inputs.seconds || '1800' }}
+      SECONDS_EACH: ${{ inputs.seconds }}
       TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

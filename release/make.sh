@@ -37,6 +37,8 @@ cd "$(dirname "$0")/.."
 # The tools that the release uses, at versions that were tried.
 ABOUT=0.9.3
 CYCLONEDX=0.5.10
+# The targets that releases have. Linux is left out for now.
+RELEASED="macos-arm64"
 # The newest glibc that Linux programs may need.
 GLIBC=2.28
 # Where the project is on GitHub. `repository` fills it in.
@@ -199,7 +201,7 @@ case "${1:-}" in
         out=${3:?OUT}
         url=${4:?URL}
         check_target "$target"
-        for one in linux-x64 linux-arm64 macos-arm64; do
+        for one in $RELEASED; do
             [ -f "$out/loyal-server-runtime-$version-$one.gz" ] || fail "the runtime for $one is not in $out"
         done
         [ -f "$out/THIRD-PARTY-NOTICES.txt" ] || fail "make the notices first"

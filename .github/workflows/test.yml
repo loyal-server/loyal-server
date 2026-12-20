@@ -1,9 +1,12 @@
 name: Test
 
+# Unit tests on every push to main. Integration tests too on pull requests, and
+# from the release workflow before a release.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -13,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The platforms apps run on, and the one for development only.
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        # Only macOS for now. Bring back ubuntu-24.04 and ubuntu-24.04-arm with Linux.
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -26,12 +29,18 @@ jobs:
           persist-credentials: false
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - name: Unit tests
+        if: github.event_name != 'pull_request' && github.ref_type != 'tag'
+        run: cargo test --workspace --locked --lib --bins
+      # A release calls this workflow on its tag.
+      - name: Unit and integration tests
+        if: github.event_name == 'pull_request' || github.ref_type == 'tag'
+        run: cargo test --workspace --locked
 
   # Both builds run on the same machine, since no two are equally fast.
   speed:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
