@@ -1,8 +1,31 @@
-// What a person checks first: is the server well, and how busy is it.
+// What a person checks first: is the server well, how busy is it, and how has
+// that changed.
 import { get, type News, type State } from "./api.ts";
-import { h, nodes } from "./dom.ts";
-import { bytes, count, span } from "./format.ts";
-import { link } from "./router.ts";
+import { chart } from "./chart.ts";
+import { fill, h, nodes } from "./dom.ts";
+import { bytes, count, milliseconds, sinceSelect, span, table } from "./format.ts";
+import { link, navigate, withQuery } from "./router.ts";
+
+interface Step {
+  startMs: number;
+  calls: number;
+  errors: number;
+  refused: number;
+  p50Ms: number | null;
+  p95Ms: number | null;
+}
+
+interface Top {
+  name: string;
+  value: number;
+}
+
+interface Attention {
+  kind: "security" | "dropped" | "errors" | "limits";
+  count: number;
+  calls?: number;
+  where?: string;
+}
 
 interface Overview {
   startedMs: number;
@@ -11,7 +34,13 @@ interface Overview {
   lastHour?: { calls: number; errors: number; refused: number; limits: number; dropped: number };
   users?: { accounts: number; invited: number; disabled: number };
   admins: number;
+  attention: Attention[];
+  charts?: { series: Step[]; top: { calls: Top[]; slow: Top[]; errors: Top[] } };
 }
+
+const TIMES = ["1h", "24h", "7d", "30d"];
+/// How often the page reads the numbers again.
+const AGAIN = 60_000;
 
 function fact(name: string, ...value: (Node | string)[]): Node[] {
   return [h("dt", {}, name), h("dd", {}, ...value)];
@@ -49,8 +78,90 @@ function news(news: News | null): Node[] {
   ];
 }
 
-export async function overview(state: State): Promise<Node[]> {
-  const found = await get<Overview>("/api/overview");
+function words({ kind, count: number, calls }: Attention): string {
+  const many = number !== 1;
+  switch (kind) {
+    case "security":
+      return `This runtime has ${count(number)} known security ${many ? "problems, listed" : "problem, listed"} below.`;
+    case "dropped":
+      return `${count(number)} ${many ? "entries" : "entry"} could not be recorded in the last hour.`;
+    case "errors":
+      return `${count(number)} of ${count(calls!)} calls failed in the last hour.`;
+    case "limits":
+      return `${count(number)} ${many ? "calls" : "call"} hit a limit in the last hour.`;
+  }
+}
+
+function attention(found: Attention[]): Node[] {
+  return [
+    h("h2", {}, "Attention"),
+    found.length
+      ? h(
+          "ul",
+          { class: "attention" },
+          found.map((one) => h("li", { class: "bad" }, words(one), one.where ? [" ", link(one.where, "Show")] : null)),
+        )
+      : h("p", {}, "Nothing needs attention."),
+  ];
+}
+
+function charts({ series, top }: NonNullable<Overview["charts"]>, since: string): Node[] {
+  const times = series.map((step) => step.startMs);
+  const of = (read: (step: Step) => number | null) => series.map(read);
+  const list = (title: string, unit: string, found: Top[], show: (value: number) => string, errors = false) =>
+    h(
+      "section",
+      {},
+      h("h3", {}, title),
+      found.length
+        ? table(
+            title,
+            ["Endpoint", unit],
+            found.map((one) =>
+              h(
+                "tr",
+                {},
+                h("th", { scope: "row" }, link(withQuery("/logs", { endpoint: one.name, since, errors: errors ? "1" : "" }), one.name)),
+                h("td", { class: "number" }, show(one.value)),
+              ),
+            ),
+            [1],
+          )
+        : h("p", {}, errors ? "No errors." : "No calls."),
+    );
+  return [
+    chart("calls", { title: "Calls", form: "columns", times, show: count, series: [{ name: "Calls", kind: "calls", values: of((step) => step.calls) }] }),
+    chart("failures", {
+      title: "Errors and refused calls",
+      form: "columns",
+      times,
+      show: count,
+      series: [
+        { name: "Errors", kind: "errors", values: of((step) => step.errors) },
+        { name: "Refused", kind: "refused", values: of((step) => step.refused) },
+      ],
+    }),
+    chart("times", {
+      title: "Response time of endpoints",
+      form: "lines",
+      times,
+      show: milliseconds,
+      series: [
+        { name: "Median", kind: "median", values: of((step) => step.p50Ms) },
+        { name: "95th percentile", kind: "slow", values: of((step) => step.p95Ms) },
+      ],
+    }),
+    h(
+      "div",
+      { class: "tops" },
+      list("Busiest", "Calls", top.calls, count),
+      list("Slowest", "95th percentile", top.slow, milliseconds),
+      list("Most errors", "Errors", top.errors, count, true),
+    ),
+  ];
+}
+
+function content(state: State, found: Overview, since: string): Node[] {
   const hour = found.lastHour;
   const facts: Node[] = [
     ...fact("App", `${state.app} ${state.version}`),
@@ -64,31 +175,52 @@ export async function overview(state: State): Promise<Node[]> {
     facts.push(...fact("Users", `${count(accounts)} accounts, ${count(invited)} invited, ${count(disabled)} disabled`));
   }
   facts.push(...fact("Admins", count(found.admins)));
-  const traffic: Node[] = hour
-    ? nodes(
-        h(
-          "ul",
-          { class: "numbers" },
-          h("li", {}, h("strong", {}, count(hour.calls)), " requests"),
+  const traffic: Node[] =
+    hour && found.charts
+      ? nodes(
           h(
-            "li",
-            { class: hour.errors ? "bad" : null },
-            h("strong", {}, count(hour.errors)),
-            " errors",
-            hour.errors ? [" ", link("/logs?errors=1&since=1h", "Show them")] : null,
+            "ul",
+            { class: "numbers" },
+            h("li", {}, h("strong", {}, count(hour.calls)), " requests"),
+            h("li", { class: hour.errors ? "bad" : null }, h("strong", {}, count(hour.errors)), " errors"),
+            h("li", {}, h("strong", {}, count(hour.refused)), " refused"),
+            h("li", {}, h("strong", {}, count(hour.limits)), " limits hit"),
           ),
-          h("li", {}, h("strong", {}, count(hour.refused)), " refused"),
-          h("li", {}, h("strong", {}, count(hour.limits)), " limits hit"),
-        ),
-        hour.dropped
-          ? h(
-              "p",
-              { class: "bad" },
-              `${count(hour.dropped)} entries could not be recorded, since the server was too busy or the disk full.`,
-            )
-          : null,
-        h("p", {}, link("/metrics", "Each endpoint"), " · ", link("/logs", "The last requests")),
-      )
-    : [h("p", {}, "Nothing was recorded yet.")];
-  return [...news(state.news), h("dl", { class: "facts" }, facts), h("h2", {}, "The last hour"), ...traffic];
+          h("p", {}, link("/metrics", "Each endpoint"), " · ", link("/logs", "The last requests")),
+        )
+      : [h("p", {}, "Nothing was recorded yet.")];
+
+  const select = sinceSelect("since", since, false);
+  for (const option of [...select.options]) if (!TIMES.includes(option.value)) option.remove();
+  select.addEventListener("change", () => navigate(withQuery("/", { since: select.value })));
+  return nodes(
+    attention(found.attention),
+    news(state.news),
+    h("h2", {}, "The last hour"),
+    traffic,
+    found.charts
+      ? [h("h2", {}, "Over time"), h("p", { class: "filters" }, h("label", { for: "since" }, "Show the last"), select), charts(found.charts, since)]
+      : null,
+    h("h2", {}, "This server"),
+    h("dl", { class: "facts" }, facts),
+  );
+}
+
+export async function overview(state: State): Promise<Node[]> {
+  const asked = new URLSearchParams(location.search).get("since") ?? "";
+  const since = TIMES.includes(asked) ? asked : "1h";
+  const load = () => get<Overview>(withQuery("/api/overview", { since }));
+  const place = h("div", {});
+  fill(place, content(state, await load(), since));
+  const timer = setInterval(async () => {
+    if (!place.isConnected) return clearInterval(timer);
+    // Not while someone reads or types in it, since it would be replaced.
+    if (document.hidden || place.contains(document.activeElement) || place.matches(":hover")) return;
+    const found = await load().catch(() => null);
+    if (!found || !place.isConnected) return;
+    const open = [...place.querySelectorAll("details[open]")].map((one) => one.getAttribute("data-key"));
+    fill(place, content(state, found, since));
+    for (const key of open) place.querySelector(`details[data-key="${key}"]`)?.setAttribute("open", "");
+  }, AGAIN);
+  return [place];
 }

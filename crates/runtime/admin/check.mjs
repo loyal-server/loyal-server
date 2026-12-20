@@ -357,8 +357,22 @@ try {
   await run(`document.querySelector(".call input[type=number]").value = "3"`);
   await click("Call");
 
+  // The writer stores sums every few seconds.
+  await pause(6000);
   await go("/");
   await check("overview");
+  // axe says nothing of a chart that draws nothing.
+  const empty = await run(`[...document.querySelectorAll(".chart svg")].filter((one) => !one.querySelector(".mark, .line[d]") || !one.querySelector(".grid")).length`);
+  const drawn = await run(`document.querySelectorAll(".chart svg").length`);
+  // Nothing may have failed or been refused, so that chart can be without marks.
+  if (drawn !== 3 || empty > 1) {
+    failures++;
+    console.log(`FAIL  overview: ${drawn} charts, ${empty} of them empty`);
+  }
+  await run(`document.querySelectorAll("details").forEach((one) => (one.open = true))`);
+  await check("overview, with the numbers");
+  await go("/?since=30d");
+  await check("overview, 30 days");
   await go("/endpoints");
   await check("endpoints");
   await go("/endpoints?name=orders.create");

@@ -332,3 +332,29 @@ input[type="color"] { width: 3rem; height: 2rem; padding: 0.1rem; }
 .sample-link { color: var(--sample-accent); text-decoration: underline; }
 .sample-panel { padding: 0.5rem; background: var(--sample-panel); border: 1px solid var(--sample-line); border-radius: 0.3rem; }
 .sample-button { display: inline-block; padding: 0.3rem 0.9rem; border-radius: 0.3rem; color: var(--sample-onAccent); background: var(--sample-accent); }
+
+/* Overview: what needs attention, and charts over time. The mark colors were
+   checked for color blindness, light and dark; errors also have a pattern. */
+.attention { padding-left: 1.2rem; }
+.chart { max-width: 48rem; margin-bottom: 1.5rem; }
+.chart h3, .tops h3 { font-size: 1rem; margin: 0 0 0.4rem; }
+.chart svg { display: block; width: 100%; height: auto; --errors: light-dark(#b3261e, #d03b3b); --refused: light-dark(#c77700, #b58900); }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .axis { fill: var(--quiet); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chart .mark.calls { fill: var(--accent); }
+.chart .mark.errors { fill: var(--errors); }
+.chart .mark.refused { fill: var(--refused); }
+.chart .hatch { stroke: var(--back); stroke-width: 1.5; }
+.chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .line.median { stroke: var(--quiet); }
+.chart .line.slow { stroke: var(--accent); }
+.chart .cross { stroke: var(--text); stroke-width: 1; }
+.readout { min-height: 1.5em; margin: 0; font-variant-numeric: tabular-nums; }
+.legend { display: flex; gap: 1rem; list-style: none; margin: 0 0 0.3rem; padding: 0; }
+.legend .key { display: inline-block; width: 0.8rem; height: 0.8rem; margin-right: 0.3rem; border-radius: 0.15rem; }
+.key.errors { background: repeating-linear-gradient(45deg, light-dark(#b3261e, #d03b3b) 0 3px, var(--back) 3px 4px); }
+.key.refused { background: light-dark(#c77700, #b58900); }
+.key.median { background: var(--quiet); }
+.key.slow { background: var(--accent); }
+.tops { display: flex; flex-wrap: wrap; gap: 1.5rem 3rem; margin-bottom: 1rem; }
+.tops table { width: auto; min-width: 16rem; }
