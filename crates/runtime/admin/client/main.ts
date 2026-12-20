@@ -15,6 +15,7 @@ import { logs } from "./logs.ts";
 import { metrics } from "./metrics.ts";
 import { overview } from "./overview.ts";
 import { hasPasskeys, join, problem, signIn } from "./passkeys.ts";
+import { forget } from "./history.ts";
 import { link } from "./router.ts";
 import { settings } from "./settings.ts";
 import { theme } from "./theme.ts";
@@ -161,6 +162,8 @@ async function moved(): Promise<void> {
 
 async function signOut(): Promise<void> {
   await post("/api/sign-out").catch(() => null);
+  // The next person at this browser should not read them.
+  forget();
   state.admin = null;
   history.replaceState(null, "", "/");
   render();

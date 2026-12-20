@@ -5,8 +5,10 @@ import { ApiError, get, post } from "./api.ts";
 import { change, copyable, may, said, tell } from "./change.ts";
 import { type Look, lookQuery } from "./datatable.ts";
 import { fill, h, nodes } from "./dom.ts";
+import { sqlEditor } from "./editor.ts";
 import { bytes, milliseconds, table, time } from "./format.ts";
 import { problem } from "./passkeys.ts";
+import { queries, remember } from "./history.ts";
 import { link, navigate, withQuery } from "./router.ts";
 
 interface Column {
@@ -130,8 +132,8 @@ export async function data(): Promise<Node[]> {
   if (name !== null) return [tabs(""), ...(await tableScreen(name))];
   const asked = query.get("tab") ?? "";
   const tab = TABS.some(([one]) => one === asked) ? asked : "";
-  if (tab === "query") return [tabs(tab), queryTool()];
   const found = await get<Overview>("/api/data");
+  if (tab === "query") return [tabs(tab), queryTool(found.tables)];
   if (tab === "snapshots") return [tabs(tab), snapshots(found)];
   if (tab === "migrations") {
     return nodes(
@@ -177,8 +179,25 @@ export async function data(): Promise<Node[]> {
   );
 }
 
-function queryTool(): Node {
-  const sql = h("textarea", { id: "sql", rows: 5, spellcheck: "false", class: "code", "aria-describedby": "sql-hint" });
+function queryTool(tables: Table[]): Node {
+  const editor = sqlEditor("sql", tables, () => form.requestSubmit());
+  const sql = editor.field;
+  const recent = h("select", { id: "sql-recent" });
+  const recentPlace = h("p", { class: "copy-row" }, h("label", { for: "sql-recent" }, "Recent queries"), recent);
+  const listed = () => {
+    const all = queries();
+    recentPlace.hidden = !all.length;
+    fill(
+      recent,
+      h("option", { value: "" }, "Choose one to edit or run again"),
+      all.map((one, at) => h("option", { value: at }, one.replaceAll(/\s+/g, " ").slice(0, 80))),
+    );
+  };
+  recent.addEventListener("change", () => {
+    const one = queries()[Number(recent.value)];
+    if (recent.value && one !== undefined) editor.set(one);
+  });
+  listed();
   const write = h("input", { type: "checkbox", id: "sql-write" });
   const status = said();
   const result = h("div", { "aria-live": "polite" });
@@ -187,15 +206,19 @@ function queryTool(): Node {
     "form",
     { class: "stack wide-form" },
     h("label", { for: "sql" }, "SQL"),
-    sql,
-    h("small", { id: "sql-hint", class: "hint" }, "One query. It stops after 5 seconds, and shows at most 1,000 rows. It cannot change tables, or read the server's own."),
+    editor.node,
+    h("small", { id: "sql-hint", class: "hint" }, "One query. It stops after 5 seconds, and shows at most 1,000 rows. It cannot change tables, or read the server's own. Ctrl or ⌘ with Enter runs it, Ctrl with Space completes."),
+    recentPlace,
     may("owner") && h("p", { class: "check" }, write, h("label", { for: "sql-write" }, "Let it write. The query is kept in the audit trail")),
     button,
     status,
   );
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (button.disabled) return;
     button.disabled = true;
+    remember(sql.value);
+    listed();
     tell(status, "Running…");
     fill(result);
     try {

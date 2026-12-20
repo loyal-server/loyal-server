@@ -413,6 +413,37 @@ try {
     await shows(`the ${tab} tab is the current one`, `document.querySelector('.tabs a[aria-current="page"]')?.textContent.toLowerCase() === "${tab}"`);
     await check(`data, ${tab}`);
   }
+  // The editor: completion, colors, running and undoing.
+  await go("/data?tab=query");
+  const typed = async (text) => {
+    for (const letter of text) await send("Input.insertText", { text: letter });
+    await pause(150);
+  };
+  const value = () => run(`document.querySelector("#sql").value`);
+  const offered = () => run(`[...document.querySelectorAll(".sql-offers li")].map((one) => one.textContent).join()`);
+  await run(`document.querySelector("#sql").focus()`);
+  await typed("select * from prod");
+  await shows("a table is offered", `[...document.querySelectorAll(".sql-offers li")].some((one) => one.textContent === "products")`);
+  await check("the editor, offering");
+  // Tabbing through the page closed the list.
+  await run(`(() => { const one = document.querySelector("#sql"); one.focus(); one.setSelectionRange(one.value.length, one.value.length); })()`);
+  await typed("u");
+  await key("Tab", "Tab", 9);
+  await typed(" where pri");
+  await shows("a column of the named table is offered first", `document.querySelector(".sql-offers li")?.textContent === "price"`);
+  await key("Enter", "Enter", 13);
+  if ((await value()) !== "select * from products where price") {
+    failures++;
+    console.log(`FAIL  completion wrote ${await value()}`);
+  }
+  await typed(" > 'x' -- why");
+  await shows("it is colored", `["keyword", "name", "string", "comment"].every((kind) => document.querySelector(".sql-" + kind))`);
+  await key("Escape", "Escape", 27);
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: 2 });
+  await pause(900);
+  await shows("Ctrl and Enter runs it", `document.querySelector("#sql-recent").options.length === 2`);
+  await key("Tab", "Tab", 9);
+  await shows("Tab leaves the editor", `document.activeElement.id !== "sql"`);
   await go("/data?table=products");
   await check("one table");
   // The server looks, sorts and filters.

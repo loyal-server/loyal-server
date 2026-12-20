@@ -64,6 +64,11 @@ window. Table rows, logs and the audit
 trail are searched on the server, through all of them; a search that takes more
 than 5 seconds stops and says so.
 
+The Query tab of Data has a small SQL editor. It colors the query and offers
+names of tables and columns as you type: Tab or Enter takes one, and Ctrl with
+Space asks. Ctrl or ⌘ with Enter runs the query. The last 10 are kept in your
+browser until you sign out, with whatever values they have in them.
+
 ## The overview
 
 First is a card of the app: its name and environment, its

@@ -391,3 +391,28 @@ th[aria-sort="descending"] button.sort::after { content: " ↓"; }
 .tabs ul { display: flex; flex-wrap: wrap; gap: 0.25rem; list-style: none; margin: 0 0 1rem; padding: 0; border-bottom: 1px solid var(--line); }
 .tabs a { display: block; padding: 0.4rem 0.9rem; border-bottom: 3px solid transparent; color: inherit; text-decoration: none; }
 .tabs a[aria-current="page"] { border-bottom-color: var(--accent); font-weight: 600; }
+
+/* The SQL editor. The field's text is not seen, and its colored copy lies behind
+   it, so both must be set alike to the pixel. */
+.sql-editor { display: flex; align-self: stretch; border: 1px solid var(--quiet); border-radius: 0.3rem; background: var(--back); }
+.sql-numbers, .sql-colors, .sql-field textarea {
+  margin: 0; padding: 0.6rem; border: 0; font: 0.9rem/1.5 ui-monospace, monospace; letter-spacing: normal; tab-size: 4; white-space: pre;
+}
+.sql-numbers { min-width: 2.5rem; max-height: calc(8 * 1.5em + 1.2rem); overflow: hidden; text-align: right; color: var(--quiet); border-right: 1px solid var(--line); user-select: none; }
+.sql-field { position: relative; flex: 1; min-width: 0; font: 0.9rem/1.5 ui-monospace, monospace; }
+.sql-colors { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+/* The field's scrollbars let it scroll further than its text is long, so the
+   copies have room to follow. */
+.sql-field .sql-colors { padding-right: 3rem; padding-bottom: 3rem; }
+.sql-numbers { padding-bottom: 3rem; }
+.sql-field textarea { position: relative; display: block; width: 100%; height: calc(8 * 1.5em + 1.2rem); resize: none; overflow: auto; background: transparent; color: transparent; caret-color: var(--text); }
+.sql-field textarea::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.sql-keyword { color: var(--accent); font-weight: bold; }
+.sql-string { color: light-dark(#1b6e2b, #8fd694); }
+.sql-number { color: light-dark(#8a4f00, #ffb74d); }
+.sql-name { color: light-dark(#7a2f8f, #d9a4ea); }
+.sql-comment { color: var(--quiet); font-style: italic; }
+.sql-offers { position: absolute; z-index: 1; width: 14rem; margin: 0; padding: 0.2rem; list-style: none; background: var(--back); border: 1px solid var(--quiet); border-radius: 0.3rem; }
+.sql-offers li { padding: 0 0.4rem; cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
+.sql-offers li[aria-selected="true"] { background: var(--accent); color: var(--on-accent); }
+.sql-offers[hidden] { display: none; }
