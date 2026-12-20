@@ -56,7 +56,7 @@ admins or viewers: viewers only look, and only owners manage admins.
 | Theme | [Colors and logo](#colors-and-logo) |
 | Audit trail | Who changed what: the operator, users, admins |
 | Admins | Admins and their roles, for owners |
-| Settings | The app's settings and features |
+| Settings | The app's settings and features, and which of its [metrics](endpoints.md#metrics) are KPIs, the funnel and the currency |
 
 Every table can be sorted by a click on a heading. One with more than five
 rows can also be searched, filtered by column, paged and shown in the whole

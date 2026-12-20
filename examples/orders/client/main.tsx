@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { signal } from "@preact/signals";
-import { call, CallError, getTheme, getUser, setTheme, signIn, signOut } from "loyal-server/client";
+import { call, CallError, getTheme, getUser, setTheme, signIn, signOut, track } from "loyal-server/client";
 import styles from "./prices.module.css";
 
 const inEuros = (cents: number) => (cents / 100).toFixed(2);
@@ -37,7 +37,10 @@ function Account() {
         <button
           type="button"
           id="sign-in"
-          onClick={signIn}
+          onClick={() => {
+            track("sign_in_clicked");
+            signIn();
+          }}
         >
           Sign in to order
         </button>

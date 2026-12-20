@@ -4,6 +4,7 @@ import { get, post } from "./api.ts";
 import { change, copyable, may, said, tell } from "./change.ts";
 import { fill, h, nodes } from "./dom.ts";
 import { table } from "./format.ts";
+import { kpis } from "./kpis.ts";
 import { problem } from "./passkeys.ts";
 
 interface Setting {
@@ -159,6 +160,7 @@ export async function settings(): Promise<Node[]> {
   };
   show();
 
+  const indicators = await kpis();
   return nodes(
     status,
     found.ignored.map((text) => h("p", { class: "bad" }, text)),
@@ -169,6 +171,7 @@ export async function settings(): Promise<Node[]> {
       ? h("p", { class: "hint" }, `A feature is on, off, on for a role (${found.roles.join(", ")}), or on for a share of users, such as 20%.`)
       : null,
     featuresPlace,
+    indicators,
     h("h2", {}, "Carry to another environment"),
     await exportPart(),
     canChange ? importPart(status, async () => {

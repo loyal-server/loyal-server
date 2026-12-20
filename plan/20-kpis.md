@@ -40,7 +40,7 @@
 ## Steps
 
 1. `metrics` in the config, `track` for handlers, pages and tests, and `metrics.db`. *Built:* `track` collects in the worker and returns with the reply, at most 100 entries of 1 kB a call; the server keeps those that the app declares, when the call succeeds, and drops labels that it did not declare. Pages record through `POST /_app/track`, only from their own origin, 120 a minute from each client. Calls from the dashboard do not count, so that trying an endpoint adds nothing. Sums are stored every 5 seconds and at a clean stop, so a crash can lose the last 5. `dev` records into its data folder.
-2. Settings: which are KPIs, the funnel and the currency.
+2. Settings: which are KPIs, the funnel and the currency. *Built:* a KPIs card on the Settings screen, for apps that declare metrics: a box for each, funnel steps added from a list and moved up, down or out, at most 8, and a currency of three letters. The choice is stored in `metrics.db`, checked against what the app declares, and in the audit trail; admins change it, viewers see it. The example app declares four metrics and records them. `check.mjs` marks KPIs, builds a funnel, saves and reads it back.
 3. The Overview's numbers, section and funnel, the example app and the docs.
 
 ## Done when

@@ -497,6 +497,20 @@ try {
   await click("Make a token");
   await check("agents, with a new token");
   await go("/settings");
+  await shows("the app's metrics can be chosen", `!!document.querySelector("#kpi-conversion")`);
+  await run(`(() => {
+    for (const name of ["conversion", "total_spend"]) document.querySelector("#kpi-" + name).click();
+    for (const step of ["page views", "sign_in_clicked", "conversion"]) {
+      const add = document.querySelector("#funnel-add");
+      add.value = step;
+      add.dispatchEvent(new Event("change"));
+    }
+    document.querySelector("#currency").value = "eur";
+  })()`);
+  await click("Save the KPIs");
+  await pause(600);
+  await go("/settings");
+  await shows("the choice is kept", `document.querySelector("#kpi-total_spend").checked && document.querySelector("#currency").value === "EUR" && document.querySelectorAll(".funnel-steps li").length === 3`);
   await check("settings");
   await go("/alerts");
   await check("alerts, without rules");

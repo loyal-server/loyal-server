@@ -18,7 +18,7 @@ export default defineEndpoint({
   },
   scope: "orders:write",
   mcp: { expose: true },
-  async handler({ input: { sku, quantity }, user, db, error, features, settings }) {
+  async handler({ input: { sku, quantity }, user, db, error, features, settings, track }) {
     if (features.closed) throw error("closed");
     if (quantity > settings.mostPerOrder) throw error("above_limit");
     const order = await db.first<{ id: number; total: number }>(
@@ -27,6 +27,9 @@ export default defineEndpoint({
           RETURNING id, total`,
     );
     if (!order) throw error("unknown_sku");
+    track("conversion");
+    track("purchase", quantity, { sku });
+    track("total_spend", order.total);
     return order;
   },
 });

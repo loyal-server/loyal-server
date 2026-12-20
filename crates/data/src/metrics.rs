@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{Result, text};
 
-const STEPS: [&str; 1] = [
+const STEPS: [&str; 2] = [
     // labels: JSON, such as {"sku":"A1"}, its names in order.
     "CREATE TABLE sums (
         hour INTEGER NOT NULL,
@@ -17,6 +17,11 @@ const STEPS: [&str; 1] = [
         count INTEGER NOT NULL,
         total INTEGER NOT NULL,
         PRIMARY KEY (name, hour, labels)
+    ) STRICT, WITHOUT ROWID;",
+    // What admins chose for the dashboard, each as JSON.
+    "CREATE TABLE chosen (
+        name TEXT PRIMARY KEY,
+        value TEXT NOT NULL
     ) STRICT, WITHOUT ROWID;",
 ];
 
@@ -110,6 +115,24 @@ impl Metrics {
             rows.collect::<rusqlite::Result<Vec<_>>>()
         };
         read().map_err(|error: rusqlite::Error| text(error))
+    }
+
+    /// What was stored under `name`, if anything was.
+    pub fn chosen(&self, name: &str) -> Result<Option<String>> {
+        let connection = self.connection.lock().expect("nothing panics with it");
+        let sql = "SELECT value FROM chosen WHERE name = ?1";
+        let found = connection.query_row(sql, [name], |row| row.get(0));
+        found.optional().map_err(text)
+    }
+
+    pub fn choose(&self, name: &str, value: &str) -> Result<()> {
+        let connection = self.connection.lock().expect("nothing panics with it");
+        let sql = "INSERT INTO chosen VALUES (?1, ?2)
+             ON CONFLICT DO UPDATE SET value = excluded.value";
+        connection
+            .execute(sql, [name, value])
+            .map(drop)
+            .map_err(text)
     }
 
     /// Deletes what is older than `hour`.

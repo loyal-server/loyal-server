@@ -3,6 +3,12 @@ import { defineApp, schema } from "loyal-server";
 export default defineApp({
   name: "orders",
   version: "0.1.0",
+  metrics: {
+    conversion: { description: "Orders made" },
+    purchase: { description: "Items ordered", by: ["sku"] },
+    total_spend: { description: "Spent", unit: "money" },
+    sign_in_clicked: { description: "Went to sign in", from: "page" },
+  },
   roles: ["customer", "staff"],
   signIn: { signUp: "open", password: true, passkeys: true, tokens: true, google: true, github: true },
   scopes: {

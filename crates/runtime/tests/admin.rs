@@ -2052,3 +2052,42 @@ fn tables_are_searched_filtered_and_sorted_whole() {
         (1, &json!(true))
     );
 }
+
+#[test]
+fn admins_choose_kpis_a_funnel_and_a_currency() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let app = "export default { config: { name: 'shop', version: '2', metrics: {
+        sold: { description: 'Sold' }, spent: { description: 'Spent', unit: 'money' } } }, endpoints: [] };";
+    let server = Server::start_app(data, &[("ENVIRONMENT_NAME", "staging")], app);
+    let [_, ann, sam] = three_admins(data, &server);
+    let found = server.get("/api/kpis", &sam).json();
+    assert_eq!(found["metrics"][1]["money"], true, "{found}");
+    assert_eq!(
+        found["chosen"],
+        json!({ "kpis": [], "funnel": [], "currency": "" })
+    );
+    assert!(!data.join("metrics.db").exists(), "reading makes no file");
+    let choice = json!({ "kpis": ["spent"], "funnel": ["page views", "sold"], "currency": "jpy" });
+    assert_eq!(server.post("/api/kpis/save", &sam, &choice).status, 403);
+    for (field, wrong) in [
+        ("kpis", json!(["nothing"])),
+        ("funnel", json!(["nothing"])),
+        ("funnel", json!(vec!["sold"; 9])),
+        ("currency", json!("euro")),
+    ] {
+        let mut body = choice.clone();
+        body[field] = wrong;
+        assert_eq!(
+            server.post("/api/kpis/save", &ann, &body).status,
+            400,
+            "{field}"
+        );
+    }
+    let saved = server.post("/api/kpis/save", &ann, &choice);
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let chosen = server.get("/api/kpis", &sam).json()["chosen"].clone();
+    assert_eq!(chosen["currency"], "JPY");
+    assert_eq!(chosen["funnel"], json!(["page views", "sold"]));
+    assert!(server.get("/api/audit", &sam).body.contains("kpis.change"));
+}
