@@ -7,6 +7,7 @@ pub mod audit;
 mod browse;
 mod database;
 mod folder;
+mod look;
 mod migrations;
 mod snapshots;
 mod system;
@@ -23,6 +24,7 @@ pub use database::{
     starts_like_a_write as looks_like_a_write,
 };
 pub use folder::{ADMINS, ALERTS, AUDIT, Changes, Folder, SYSTEM, Status, TELEMETRY};
+pub use look::{Look, TOO_LONG};
 pub use migrations::{Checked, Migration, check, new_name};
 pub use snapshots::{Restore, Snapshot, now};
 pub use system::{Stored, StoredTheme, System};

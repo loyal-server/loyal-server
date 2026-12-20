@@ -9,7 +9,7 @@
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
-use crate::{Result, text};
+use crate::{Look, Result, text};
 
 /// Bits below the time in milliseconds.
 pub const TIME_SHIFT: u32 = 20;
@@ -490,6 +490,108 @@ impl Reader {
             }
         }
         Ok(found)
+    }
+
+    /// A page of requests, and of the server's own lines, that have what `look`
+    /// asks for, newest first unless it says otherwise, and whether there is
+    /// another page. Columns are `endpoint`, `method`, `status`, `error` and
+    /// `user`, and it can sort by `time`, `endpoint`, `status` and `took`.
+    pub fn search(&mut self, filter: &Filter, look: &Look) -> Result<(Vec<Recorded>, bool)> {
+        let since = filter.since_ms.map_or(0, |ms| ms << TIME_SHIFT);
+        let mut values: Vec<rusqlite::types::Value> = vec![since.into()];
+        let has = |what: &str, at: &str| format!("instr(lower(coalesce({what}, '')), {at}) > 0");
+        let mut requests = vec!["id >= ?1".to_string()];
+        let mut lines = vec!["request IS NULL AND id >= ?1".to_string()];
+        // The server's own lines have no columns, and only a time to sort by.
+        let mut with_lines = filter.name.is_none() && matches!(look.sort.as_str(), "" | "time");
+        if let Some(name) = &filter.name {
+            values.push(name.clone().into());
+            requests.push(format!("name = ?{}", values.len()));
+        }
+        let mut value = |given: &str| {
+            values.push(given.to_lowercase().into());
+            format!("?{}", values.len())
+        };
+        if filter.errors {
+            requests.push(
+                "(status >= 500 OR EXISTS (
+                    SELECT 1 FROM lines WHERE request = requests.id AND level >= 3))"
+                    .into(),
+            );
+            lines.push("level >= 3".into());
+        }
+        if !look.text.is_empty() {
+            let at = value(&look.text);
+            let all = "name || ' ' || method || ' ' || status || ' ' || coalesce(error, '')
+                || ' ' || coalesce(user, '')";
+            requests.push(format!(
+                "({} OR EXISTS (SELECT 1 FROM lines WHERE request = requests.id AND {}))",
+                has(all, &at),
+                has("message", &at)
+            ));
+            lines.push(has("message", &at));
+        }
+        for (column, wanted) in &look.columns {
+            let column = match column.as_str() {
+                "endpoint" => "name",
+                "method" => "method",
+                "status" => "status",
+                "error" => "error",
+                "user" => "user",
+                _ => continue,
+            };
+            if !wanted.is_empty() {
+                requests.push(has(column, &value(wanted)));
+                with_lines = false;
+            }
+        }
+        let by = match look.sort.as_str() {
+            "endpoint" => "name",
+            "status" => "status",
+            "took" => "took",
+            _ => "id",
+        };
+        let way = match look.descending || look.sort.is_empty() {
+            true => "DESC",
+            false => "ASC",
+        };
+        let mut query = format!(
+            "SELECT id, 0 AS is_line, {by} AS by FROM requests WHERE {}",
+            requests.join(" AND ")
+        );
+        if with_lines {
+            let by = if by == "id" { "id" } else { "0" };
+            query += &format!(
+                " UNION ALL SELECT id, 1, {by} FROM lines WHERE {}",
+                lines.join(" AND ")
+            );
+        }
+        let size = look.size.max(1);
+        query += &format!(
+            " ORDER BY by {way}, id DESC LIMIT {} OFFSET {}",
+            size + 1,
+            look.page.saturating_mul(size)
+        );
+        let mut found = crate::look::within_time(&mut self.connection, |connection| {
+            let mut statement = connection.prepare(&query)?;
+            let rows = statement.query_map(params_from_iter(values), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        let more = found.len() > size;
+        found.truncate(size);
+        let line_query = "SELECT id, request, level, endpoint, message FROM lines WHERE id = ?1";
+        let entries = found.into_iter().map(|(id, is_line)| {
+            if is_line {
+                let found = self.connection.query_row(line_query, [id], line);
+                return Ok(Recorded::Line(found.map_err(text)?));
+            }
+            let (request, lines) = self.request(id)?;
+            let request = request.ok_or("the request is gone")?;
+            Ok(Recorded::Request(request, lines))
+        });
+        Ok((entries.collect::<Result<_>>()?, more))
     }
 
     /// One request, if it was stored, and its lines.

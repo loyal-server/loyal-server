@@ -19,7 +19,7 @@
 
 ## Steps
 
-1. **The server** searches, filters and sorts rows, logs and audit entries.
+1. **The server** searches, filters and sorts rows, logs and audit entries. *Built:* `/api/data/rows`, `/api/logs` and `/api/audit` take `search`, `f.column`, `sort`, `desc` and `page`, and say whether there is another page. Without any of them, logs and the audit trail answer as before, so the commands and the admin MCP are unchanged. Search ignores the case of letters, of ASCII only in rows. People in the audit trail are found by address or name, though it stores IDs; a user in the logs only by ID, since the request log holds no addresses. A search of logs or the audit trail stops after 5 seconds, and says so.
 2. **The component,** on every screen with a table.
 3. **Data's tabs.**
 4. **The editor.**

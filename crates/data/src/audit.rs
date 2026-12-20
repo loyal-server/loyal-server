@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Result, now, text};
+use crate::{Look, Result, now, text};
 
 /// Bits below the time in milliseconds, as in telemetry.
 const TIME_SHIFT: u32 = 20;
@@ -215,6 +215,90 @@ impl Audit {
         let mut found: Vec<Entry> = rows.collect::<rusqlite::Result<_>>().map_err(text)?;
         found.reverse();
         Ok(found)
+    }
+
+    /// A page of the entries that have what `look` asks for, newest first unless
+    /// it says otherwise, and whether there is another page. Columns are
+    /// `action`, `detail`, `outcome`, `who` and `about`, and it can sort by
+    /// `time` and `action`. People are stored by ID, so `named` gives the IDs
+    /// whose name has a text.
+    pub fn search(
+        &self,
+        filter: &Filter,
+        look: &Look,
+        named: &dyn Fn(&str) -> Vec<String>,
+    ) -> Result<(Vec<Entry>, bool)> {
+        let since = filter.since_ms.map_or(0, |ms| ms << TIME_SHIFT);
+        let json = |ids: &[String]| serde_json::to_string(ids).map_err(|error| error.to_string());
+        let mut values: Vec<rusqlite::types::Value> = vec![since.into()];
+        let mut value = |given: String| {
+            values.push(given.into());
+            format!("?{}", values.len())
+        };
+        let has = |what: &str, at: &str| format!("instr(lower(coalesce({what}, '')), {at}) > 0");
+        let outcome = "CASE done WHEN 1 THEN 'done' WHEN 0 THEN 'failed' ELSE 'cut off' END";
+        let person = |column: &str, wanted: &str, value: &mut dyn FnMut(String) -> String| {
+            let at = value(wanted.to_lowercase());
+            let ids = value(json(&named(wanted))?);
+            Result::Ok(format!(
+                "({} OR {column} IN (SELECT value FROM json_each({ids})))",
+                has(column, &at)
+            ))
+        };
+        let mut all = vec!["id >= ?1".to_string()];
+        if !filter.about.is_empty() {
+            let ids = value(json(&filter.about)?);
+            all.push(format!(
+                "((actor_kind != 0 AND actor IN (SELECT value FROM json_each({ids})))
+                    OR subject IN (SELECT value FROM json_each({ids})))"
+            ));
+        }
+        if !look.text.is_empty() {
+            let at = value(look.text.to_lowercase());
+            let text = format!("action || ' ' || coalesce(detail, '') || ' ' || {outcome}");
+            let who = person("actor", &look.text, &mut value)?;
+            let about = person("subject", &look.text, &mut value)?;
+            all.push(format!("({} OR {who} OR {about})", has(&text, &at)));
+        }
+        for (column, wanted) in &look.columns {
+            if wanted.is_empty() {
+                continue;
+            }
+            let condition = match column.as_str() {
+                "action" => has("action", &value(wanted.to_lowercase())),
+                "detail" => has("detail", &value(wanted.to_lowercase())),
+                "outcome" => has(outcome, &value(wanted.to_lowercase())),
+                "who" => person("actor", wanted, &mut value)?,
+                "about" => person("subject", wanted, &mut value)?,
+                _ => continue,
+            };
+            all.push(condition);
+        }
+        let by = match look.sort.as_str() {
+            "action" => "action",
+            _ => "id",
+        };
+        let way = match look.descending || look.sort.is_empty() {
+            true => "DESC",
+            false => "ASC",
+        };
+        let size = look.size.max(1);
+        let query = format!(
+            "SELECT id, actor_kind, actor, action, subject, detail, request, done
+            FROM entries WHERE {} ORDER BY {by} {way}, id DESC LIMIT {} OFFSET {}",
+            all.join(" AND "),
+            size + 1,
+            look.page.saturating_mul(size)
+        );
+        let mut connection = self.connection.lock().expect("nothing panics with it");
+        let mut found = crate::look::within_time(&mut connection, |connection| {
+            let mut statement = connection.prepare(&query)?;
+            let rows = statement.query_map(rusqlite::params_from_iter(values), entry)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        let more = found.len() > size;
+        found.truncate(size);
+        Ok((found, more))
     }
 
     /// One entry, for tests and for checking what was written.

@@ -164,6 +164,26 @@ impl Names {
         Ok(about)
     }
 
+    /// The IDs of the people whose address or name has `part` in it.
+    pub fn named(&self, part: &str) -> Vec<String> {
+        let part = part.to_lowercase();
+        let mut found = Vec::new();
+        if let Some(users) = &self.users {
+            let all = users.list(crate::auth::now()).unwrap_or_default();
+            for one in all.iter().filter(|one| one.email.contains(&part)) {
+                if let Ok(Some(user)) = users.find(&one.email) {
+                    found.push(user.id);
+                }
+                // As those are named who were invited and have no account yet.
+                found.push(crate::auth::email_subject(&one.email));
+            }
+        }
+        let admins = self.admins.iter();
+        let admins = admins.filter(|(_, name)| name.to_lowercase().contains(&part));
+        found.extend(admins.map(|(id, _)| id.clone()));
+        found
+    }
+
     /// An address if the user still has an account, or else the ID.
     pub fn person(&self, id: &str) -> String {
         let found = self

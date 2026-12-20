@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use app_data::audit::Filter as AuditFilter;
 use app_data::telemetry::{Filter, Kind, PAGE_VIEWS, Reader, Recorded, Summary, Times};
-use app_data::{AUDIT, Folder, SYSTEM, State};
+use app_data::{AUDIT, Folder, Look, SYSTEM, State, TOO_LONG};
 use axum::body::Body;
 use axum::http::{Method, Response, StatusCode};
 use serde_json::{Value, json};
@@ -68,6 +68,39 @@ fn since(
     let length =
         report::duration(text).ok_or_else(|| invalid("Give a time such as 30m, 12h or 7d"))?;
     Ok(Some(report::now() - length))
+}
+
+/// What a table of the dashboard asks for. `None` for a plain list, as the
+/// commands and the admin MCP read it.
+fn look(query: &HashMap<String, String>) -> Option<Look> {
+    let columns: BTreeMap<String, String> = query
+        .iter()
+        .filter_map(|(name, value)| Some((name.strip_prefix("f.")?.to_string(), value.clone())))
+        .collect();
+    let asks = ["search", "sort", "page"];
+    if columns.is_empty() && !asks.iter().any(|name| query.contains_key(*name)) {
+        return None;
+    }
+    let text = |name: &str| query.get(name).cloned().unwrap_or_default();
+    Some(Look {
+        text: text("search"),
+        columns,
+        sort: text("sort"),
+        descending: text("desc") == "1",
+        page: query
+            .get("page")
+            .and_then(|page| page.parse().ok())
+            .unwrap_or(0),
+        size: limit(query),
+    })
+}
+
+/// A search that was stopped is for the person to narrow.
+fn searched(problem: String) -> Response<Body> {
+    match problem == TOO_LONG {
+        true => error(StatusCode::BAD_REQUEST, "too_long", &problem),
+        false => failed(&problem),
+    }
 }
 
 fn limit(query: &HashMap<String, String>) -> usize {
@@ -287,7 +320,7 @@ fn overview(data: &Folder, query: &HashMap<String, String>, started: i64, proble
 
 fn logs(data: &Folder, query: &HashMap<String, String>) -> Done {
     let since_ms = since(query, None)?;
-    let Some(reader) = data
+    let Some(mut reader) = data
         .telemetry_reader()
         .map_err(|problem| failed(&problem))?
     else {
@@ -314,7 +347,14 @@ fn logs(data: &Folder, query: &HashMap<String, String>) -> Done {
             .is_some_and(|errors| errors == "1" || errors == "true"),
         limit: limit(query),
     };
-    let found = reader.recent(&filter).map_err(|problem| failed(&problem))?;
+    let look = look(query);
+    let (found, more) = match &look {
+        Some(look) => reader.search(&filter, look).map_err(searched)?,
+        None => (
+            reader.recent(&filter).map_err(|problem| failed(&problem))?,
+            false,
+        ),
+    };
     let entries: Vec<Value> = found
         .iter()
         .map(|recorded| match recorded {
@@ -327,7 +367,8 @@ fn logs(data: &Folder, query: &HashMap<String, String>) -> Done {
     let dropped = reader
         .dropped(since_ms.unwrap_or(0))
         .map_err(|problem| failed(&problem))?;
-    Ok(json!({ "entries": entries, "dropped": dropped }))
+    let page = look.map_or(0, |look| look.page);
+    Ok(json!({ "entries": entries, "dropped": dropped, "page": page, "more": more }))
 }
 
 fn stats(data: &Folder, query: &HashMap<String, String>) -> Done {
@@ -370,10 +411,20 @@ fn audit(data: &Folder, query: &HashMap<String, String>) -> Done {
         limit: limit(query),
     };
     let audit = data.audit().map_err(|problem| failed(&problem))?;
-    let entries = audit.entries(&filter).map_err(|problem| failed(&problem))?;
+    let look = look(query);
+    let (entries, more) = match &look {
+        Some(look) => audit
+            .search(&filter, look, &|part| names.named(part))
+            .map_err(searched)?,
+        None => (
+            audit.entries(&filter).map_err(|problem| failed(&problem))?,
+            false,
+        ),
+    };
     let entries: Vec<Value> = entries
         .iter()
         .map(|entry| report::entry_json(entry, &names))
         .collect();
-    Ok(json!({ "entries": entries }))
+    let page = look.map_or(0, |look| look.page);
+    Ok(json!({ "entries": entries, "page": page, "more": more }))
 }

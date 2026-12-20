@@ -329,24 +329,60 @@ async fn rows(place: &Place, query: &str) -> Done {
     };
     let table = find(place, name).await?;
     let key = key(&table);
-    let order = match &key {
-        Some(key) => {
-            let key: Vec<String> = key.iter().map(|one| quoted(one)).collect();
-            format!(" ORDER BY {}", key.join(", "))
+    let mut shown: Vec<&str> = table.columns.iter().map(|one| one.name.as_str()).collect();
+    if matches!(key.as_deref(), Some([only]) if only == "rowid") {
+        shown.insert(0, "rowid");
+    }
+    // Only names of the table's columns go into the SQL, and texts are values.
+    let column = |name: &str| match shown.contains(&name) {
+        true => Ok(quoted(name)),
+        false => Err(invalid("The table has no such column")),
+    };
+    let has = |column: String| format!("instr(lower(CAST({column} AS TEXT)), lower(?)) > 0");
+    let (mut conditions, mut values) = (Vec::new(), Vec::new());
+    if let Some(text) = asked.get("search").filter(|text| !text.is_empty()) {
+        let any: Vec<String> = shown.iter().map(|name| has(quoted(name))).collect();
+        conditions.push(format!("({})", any.join(" OR ")));
+        values.extend(shown.iter().map(|_| Value::from(text.as_str())));
+    }
+    for (name, text) in &asked {
+        let Some(name) = name.strip_prefix("f.") else {
+            continue;
+        };
+        if !text.is_empty() {
+            conditions.push(has(column(name)?));
+            values.push(Value::from(text.as_str()));
         }
-        None => String::new(),
+    }
+    let narrowed = match conditions.is_empty() {
+        true => String::new(),
+        false => format!(" WHERE {}", conditions.join(" AND ")),
+    };
+    // The key follows, so that each row has one place.
+    let mut order = Vec::new();
+    if let Some(sort) = asked.get("sort").filter(|sort| !sort.is_empty()) {
+        let way = match asked.get("desc").is_some_and(|desc| desc == "1") {
+            true => " DESC",
+            false => " ASC",
+        };
+        order.push(format!("{}{way}", column(sort)?));
+    }
+    order.extend(key.iter().flatten().map(|one| quoted(one)));
+    let order = match order.is_empty() {
+        true => String::new(),
+        false => format!(" ORDER BY {}", order.join(", ")),
     };
     let rowid = match key.as_deref() {
         Some([only]) if only == "rowid" => "rowid, ",
         _ => "",
     };
     let sql = format!(
-        "SELECT {rowid}* FROM {}{order} LIMIT {} OFFSET {}",
+        "SELECT {rowid}* FROM {}{narrowed}{order} LIMIT {} OFFSET {}",
         quoted(&table.name),
         PAGE + 1,
         page.saturating_mul(PAGE)
     );
-    let mut results = run(place, false, vec![plain(sql, Vec::new())?]).await?;
+    let mut results = run(place, false, vec![plain(sql, values)?]).await?;
     let mut result = results.pop().unwrap_or_default();
     let mut rows = result["rows"].take();
     let more = rows.as_array().is_some_and(|rows| rows.len() > PAGE);

@@ -1964,3 +1964,86 @@ fn page_views_are_counted_apart_from_files() {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
+
+#[test]
+fn tables_are_searched_filtered_and_sorted_whole() {
+    let migration = r#"CREATE TABLE things (id INTEGER PRIMARY KEY, kind TEXT, "odd""name" TEXT) STRICT;
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+        INSERT INTO things SELECT i, CASE i % 2 WHEN 0 THEN 'even' ELSE 'odd' END,
+            CASE i WHEN 9999 THEN 'Needle; DROP TABLE things' ELSE 'hay' END FROM n;"#;
+    let files = Files::from([
+        (SERVER.to_string(), SHOP.into()),
+        (
+            "migrations/20261218000000_start.sql".to_string(),
+            migration.into(),
+        ),
+    ]);
+    let folder = TempDir::new().unwrap();
+    let data = folder.path();
+    let server = Server::start_files(data, &[("ENVIRONMENT_NAME", "staging")], files);
+    let [rob, _, sam] = three_admins(data, &server);
+    let get = |path: &str| {
+        let answer = server.get(path, &sam);
+        assert_eq!(answer.status, 200, "{path}: {}", answer.body);
+        answer.json()
+    };
+    let ids = |found: &Value| -> Vec<i64> {
+        let rows = found["rows"].as_array().unwrap();
+        rows.iter().map(|row| row["id"].as_i64().unwrap()).collect()
+    };
+    // On the last page without searching.
+    let found = get("/api/data/rows?table=things&search=needle");
+    assert_eq!(ids(&found), [9999], "{found}");
+    assert_eq!(found["more"], false);
+    // Sorting keeps the filter, and pages are of what was found.
+    let found = get("/api/data/rows?table=things&f.kind=EVEN&sort=id&desc=1");
+    assert_eq!(ids(&found)[..2], [10000, 9998]);
+    let next = get("/api/data/rows?table=things&f.kind=even&sort=id&desc=1&page=1");
+    assert_eq!(ids(&next)[0], 9800, "{next}");
+    let found = get("/api/data/rows?table=things&f.odd%22name=drop+table&f.kind=odd");
+    assert_eq!(ids(&found), [9999]);
+    // SQL in a value is a value, and a name must be a column of the table.
+    let found = get("/api/data/rows?table=things&search=%27%29+OR+1%3D1+--");
+    assert_eq!(ids(&found), [0i64; 0]);
+    for wrong in [
+        "sort=id%3B+DROP+TABLE+things",
+        "f.nothing%22=1",
+        "sort=nothing",
+    ] {
+        let answer = server.get(&format!("/api/data/rows?table=things&{wrong}"), &sam);
+        assert_eq!(answer.status, 400, "{wrong}: {}", answer.body);
+    }
+    assert_eq!(
+        get("/api/data/rows?table=things&page=99")["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        100
+    );
+
+    // The audit trail: three admins were made, and people are found by name.
+    let invite = json!({ "email": "kim@a.example", "role": "staff" });
+    assert_eq!(server.post("/api/users/invite", &rob, &invite).status, 200);
+    let entries = |query: &str| get(&format!("/api/audit?{query}"))["entries"].clone();
+    let count = |query: &str| entries(query).as_array().unwrap().len();
+    assert_eq!(count("search=users.invite"), 1);
+    assert_eq!(count("search=KIM"), 1, "{}", entries("sort=time"));
+    assert_eq!(count("f.who=rob&f.action=users"), 1);
+    assert_eq!(count("f.who=nobody"), 0);
+    let actions = entries("sort=action&limit=100");
+    let actions: Vec<&str> = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["action"].as_str().unwrap())
+        .collect();
+    assert!(
+        actions.windows(2).all(|pair| pair[0] <= pair[1]),
+        "{actions:?}"
+    );
+    let first = get("/api/audit?page=0&limit=1");
+    assert_eq!(
+        (first["entries"].as_array().unwrap().len(), &first["more"]),
+        (1, &json!(true))
+    );
+}

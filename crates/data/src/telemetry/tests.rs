@@ -1,7 +1,7 @@
 use tempfile::TempDir;
 
 use super::*;
-use crate::Folder;
+use crate::{Folder, Look};
 
 const MINUTE: i64 = 60_000;
 /// 2026-12-18, in milliseconds.
@@ -475,5 +475,63 @@ fn agents_that_called_are_found_by_their_grants() {
     assert_eq!(
         found,
         [("one".into(), NOW + 2, 2), ("two".into(), NOW + 1, 1)]
+    );
+}
+
+#[test]
+fn requests_and_lines_are_searched_and_sorted() {
+    let parent = TempDir::new().unwrap();
+    let folder = Folder::new(parent.path().join("data"));
+    let mut telemetry = folder.telemetry().unwrap();
+    let slow = Request {
+        took_us: 9000,
+        ..request(NOW + 1, "orders.create", 500)
+    };
+    let fast = request(NOW + 2, "prices.list", 200);
+    let said = [
+        line(NOW + 1, Some(&slow), 3, "out of Stock"),
+        line(NOW + 3, None, 1, "the server says stock"),
+    ];
+    telemetry.write(&[slow.clone(), fast], &said).unwrap();
+    let mut reader = folder.telemetry_reader().unwrap().unwrap();
+    let filter = Filter::default();
+    let mut found = |look: Look| {
+        let look = Look { size: 10, ..look };
+        messages(&reader.search(&filter, &look).unwrap().0)
+    };
+    let text = |text: &str| Look {
+        text: text.into(),
+        ..Look::default()
+    };
+    // Newest first, with the server's own lines.
+    assert_eq!(
+        found(text("STOCK")),
+        [
+            "the server says stock",
+            "orders.create 500",
+            "  out of Stock"
+        ]
+    );
+    assert_eq!(found(text("' OR 1=1 --")), [""; 0]);
+    let status = Look {
+        columns: [("status".to_string(), "50".to_string())].into(),
+        ..Look::default()
+    };
+    assert_eq!(found(status), ["orders.create 500", "  out of Stock"]);
+    let by_time_taken = Look {
+        sort: "took".into(),
+        descending: true,
+        ..Look::default()
+    };
+    assert_eq!(found(by_time_taken)[0], "orders.create 500");
+    let second = Look {
+        size: 1,
+        page: 1,
+        ..Look::default()
+    };
+    let (page, more) = reader.search(&filter, &second).unwrap();
+    assert_eq!(
+        (messages(&page)[0].as_str(), more),
+        ("prices.list 200", true)
     );
 }
