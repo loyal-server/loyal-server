@@ -39,7 +39,7 @@
 
 ## Steps
 
-1. `metrics` in the config, `track` for handlers, pages and tests, and `metrics.db`.
+1. `metrics` in the config, `track` for handlers, pages and tests, and `metrics.db`. *Built:* `track` collects in the worker and returns with the reply, at most 100 entries of 1 kB a call; the server keeps those that the app declares, when the call succeeds, and drops labels that it did not declare. Pages record through `POST /_app/track`, only from their own origin, 120 a minute from each client. Calls from the dashboard do not count, so that trying an endpoint adds nothing. Sums are stored every 5 seconds and at a clean stop, so a crash can lose the last 5. `dev` records into its data folder.
 2. Settings: which are KPIs, the funnel and the currency.
 3. The Overview's numbers, section and funnel, the example app and the docs.
 

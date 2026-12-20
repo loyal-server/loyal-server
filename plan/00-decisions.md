@@ -86,6 +86,7 @@ Settled on 2026-12-15. Changing one of these means revisiting the phases listed 
 | 80 | **The theme is data of each instance**: colors and a logo, changed while the server runs, moved between environments by export and import | Branding is the operator's, and needs no rebuild | 06, 09, [13](13-theme.md) |
 | 81 | **App pages opt in to the theme**; the server adds nothing to their HTML. The app's `auth.css` wins on the server's pages | An app that changes nothing looks as before | [13](13-theme.md) |
 | 82 | **Preact and its signals are built in** for pages, and a project's own copy wins. A new major version of them is a breaking change | One clear way to build a client without npm, and code written as for React behaves as expected | [17](17-client-jsx.md) |
+| 83 | **Code records the app's metrics** with `track`, stored as sums per hour with no user. Pages can record only what is declared for them, once and without labels | Only the code knows what an order is worth, and anyone can send what a page sends | [20](20-kpis.md) |
 
 Decision 10 narrows the original "multi-environment app database management": each dashboard manages only its own environment.
 

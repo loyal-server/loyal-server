@@ -124,6 +124,7 @@ server does not know which ones are theirs.
 | `alerts.db` | The dashboard's [alert rules](operating.md#alerts), and what fired |
 | `telemetry.db` | Requests and log lines, for `logs`, `stats` and the dashboard |
 | `audit.db` | Who changed what |
+| `metrics.db` | The app's [metrics](endpoints.md#metrics), as sums for each hour |
 | `snapshots/` | Copies of all of them |
 
 Only the server's user can read it, and a lock keeps a second server out.

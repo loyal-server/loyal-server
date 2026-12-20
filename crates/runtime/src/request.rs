@@ -96,6 +96,8 @@ pub struct Facts {
     pub queued: Duration,
     /// Of the heap when the call ended.
     pub memory: Option<u64>,
+    /// What the handler recorded with `track`, unchecked.
+    pub tracked: Vec<String>,
     /// Database writes, which happen elsewhere.
     pub writing: Writing,
 }

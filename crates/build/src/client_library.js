@@ -60,6 +60,18 @@ export const signOut = async () => {
   if (!response.ok) throw new CallError({ code: "unexpected", message: "Signing out did not work", status: response.status });
 };
 
+export const track = (name) => {
+  // Kept alive, so that it arrives also when the page is being left.
+  fetch("/_app/track", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name }),
+    keepalive: true,
+  }).catch(() => {
+    // Nothing that the page does depends on it.
+  });
+};
+
 // /_app/theme.js reads the same key before the page is drawn.
 const THEME = "loyal-server-theme";
 const isMode = (choice) => choice === "light" || choice === "dark";

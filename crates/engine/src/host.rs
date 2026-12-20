@@ -24,6 +24,7 @@ const ALLOWED_OPS: &[&str] = &[
     "op_random",
     "op_request",
     "op_sleep",
+    "op_track",
     // Called once by `deno_core`'s startup script, before app code exists.
     "op_get_extras_binding_object",
     "op_set_captured_bootstrap",
@@ -43,6 +44,8 @@ const ALLOWED_OPS: &[&str] = &[
 pub struct Logs {
     pub lines: Vec<Line>,
     pub dropped: u64,
+    /// What `track` was given, as JSON. The server has to check it.
+    pub tracked: Vec<String>,
     /// Bytes of the heap in use when the call ended.
     pub memory: usize,
     bytes: usize,
@@ -79,6 +82,18 @@ pub type SharedLogs = Rc<RefCell<Logs>>;
 fn op_log(state: &mut OpState, #[smi] level: u32, #[string] text: String) {
     let line = Line { level, text };
     state.borrow::<SharedLogs>().borrow_mut().push(line);
+}
+
+/// Entries of one call, at most, and the bytes of each.
+const MOST_TRACKED: usize = 100;
+const LONGEST_TRACKED: usize = 1024;
+
+#[op2(fast)]
+fn op_track(state: &mut OpState, #[string] entry: String) {
+    let mut logs = state.borrow::<SharedLogs>().borrow_mut();
+    if logs.tracked.len() < MOST_TRACKED && entry.len() <= LONGEST_TRACKED {
+        logs.tracked.push(entry);
+    }
 }
 
 #[op2]
@@ -151,7 +166,7 @@ async fn op_request(
 extension!(
     host,
     ops = [
-        op_equal, op_hash, op_hmac, op_log, op_random, op_request, op_sleep
+        op_equal, op_hash, op_hmac, op_log, op_random, op_request, op_sleep, op_track
     ]
 );
 

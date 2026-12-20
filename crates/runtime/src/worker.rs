@@ -239,6 +239,7 @@ async fn run(
             .map(|line| (line.level, line.text))
             .collect(),
         logs_dropped: logs.dropped,
+        tracked: logs.tracked,
         memory: logs.memory as u64,
         kept: runtime.is_some(),
     };

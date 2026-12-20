@@ -162,6 +162,45 @@ features: {
 - `features` are off until the operator turns them on: for everyone, for a
   role, or for a share of users such as `20%`.
 
+## Metrics
+
+The app can count what matters to it, such as orders and money spent. It
+declares each in `app.config.ts`:
+
+```ts
+metrics: {
+  conversion: { description: "Orders made" },
+  purchase: { description: "Items ordered", by: ["sku"] },
+  total_spend: { description: "Spent", unit: "money" },
+  sign_in_clicked: { description: "Went to sign in", from: "page" },
+},
+```
+
+A handler records them with `track`, with a value of 1 unless it gives another:
+
+```ts
+async handler({ input, db, track }) {
+  const order = await placeOrder(db, input);
+  track("conversion");
+  track("purchase", input.quantity, { sku: input.sku });
+  track("total_spend", order.total);
+  return order;
+}
+```
+
+They count only when the call succeeds. A value is a whole number: money in its
+smallest unit, such as cents. A label tells a metric apart, such as by product.
+It must not say who somebody is: one with an `@` is stored as `other`, and so is
+what goes beyond 500 different labels of a metric in a day.
+
+A page records what has `from: "page"`, with `track("sign_in_clicked")` of
+`loyal-server/client`, without a value or labels. Anyone can send these, so use
+them for steps of a funnel and never for money or orders.
+
+Stored are sums for each hour, for 2 years, in `metrics.db`. No single event and
+no user is kept. Calls made from the dashboard do not count. In tests,
+`app.call` returns what a call recorded as `tracked`.
+
 ## The page
 
 Files in `client/` are the front end, described in [Pages](client.md). `index.html` and what it links are

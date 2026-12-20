@@ -687,6 +687,7 @@ mod tests {
             outcome: crate::wire::Outcome::Done(RawValue::NULL.to_owned()),
             logs: Vec::new(),
             logs_dropped: 0,
+            tracked: Vec::new(),
             memory: 0,
             kept: false,
         };

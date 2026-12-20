@@ -45,9 +45,27 @@ pub struct App {
     pub settings: Option<Schema>,
     /// Descriptions, by name. All of them are off at first.
     pub features: BTreeMap<String, String>,
+    /// What the app counts for itself, by name.
+    pub metrics: BTreeMap<String, Metric>,
     pub endpoints: Vec<Endpoint>,
     /// What may be wrong, but is allowed.
     pub warnings: Vec<String>,
+}
+
+/// Something the app counts, which its code records with `track`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metric {
+    pub description: String,
+    /// The labels by which it is told apart, such as `sku`.
+    #[serde(default)]
+    pub by: Vec<String>,
+    /// `money`: whole numbers of the smallest unit. Without it, a count.
+    #[serde(default)]
+    pub unit: Option<String>,
+    /// `page`: pages can record it too, one at a time.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -634,6 +652,43 @@ impl Problems {
         (!settings.is_empty()).then(|| Schema::object(fields))
     }
 
+    fn metrics(&mut self, file: &str, value: Option<&Value>) -> BTreeMap<String, Metric> {
+        let Some(value) = value else {
+            return BTreeMap::new();
+        };
+        let rule = "\"metrics\" must be names, each with { description: \"...\" }, and by, unit or from if you like";
+        let Ok(metrics) = BTreeMap::<String, Metric>::deserialize(value) else {
+            self.add(file, rule);
+            return BTreeMap::new();
+        };
+        if metrics.len() > 50 {
+            self.add(file, "\"metrics\": there can be at most 50");
+        }
+        for (name, metric) in &metrics {
+            let mut add = |problem: &str| self.add(file, format!("metrics.{name}: {problem}"));
+            if !is_code(name) {
+                add("the name must be a lowercase name, such as \"total_spend\"");
+            }
+            if metric.description.trim().is_empty() || metric.description.len() > 200 {
+                add("\"description\" must be text of at most 200 characters");
+            }
+            if metric.by.len() > 2 || !metric.by.iter().all(|by| is_code(by)) {
+                add("\"by\" must be at most 2 lowercase names, such as [\"sku\"]");
+            }
+            if metric.unit.as_deref().is_some_and(|unit| unit != "money") {
+                add("\"unit\" can only be \"money\"");
+            }
+            if metric.from.as_deref().is_some_and(|from| from != "page") {
+                add("\"from\" can only be \"page\"");
+            }
+            // Anyone can send what pages record.
+            if metric.from.is_some() && (metric.unit.is_some() || !metric.by.is_empty()) {
+                add("what pages record has no \"unit\" and no \"by\"");
+            }
+        }
+        metrics
+    }
+
     fn features(
         &mut self,
         file: &str,
@@ -869,6 +924,7 @@ impl App {
                     | "browser"
                     | "settings"
                     | "features"
+                    | "metrics"
                     | "roles"
                     | "signIn"
             ) {
@@ -919,6 +975,7 @@ impl App {
         let browser = problems.browser(config, fields.get("browser"));
         let settings = problems.settings(config, fields.get("settings"));
         let features = problems.features(config, fields.get("features"), settings.as_ref());
+        let metrics = problems.metrics(config, fields.get("metrics"));
 
         let (mut endpoints, mut warnings) = (Vec::new(), Vec::new());
         let (mut names, mut routes) = (HashMap::new(), HashMap::new());
@@ -1041,6 +1098,7 @@ impl App {
                 browser,
                 settings,
                 features,
+                metrics,
                 endpoints,
                 warnings: [warnings, deprecated_keys(description, DEPRECATED)].concat(),
             })
@@ -1109,6 +1167,24 @@ mod tests {
         let changes = changes.as_object().unwrap().clone();
         endpoint.as_object_mut().unwrap().extend(changes);
         endpoint
+    }
+
+    #[test]
+    fn metrics_are_declared_with_care() {
+        let config = |metrics: Value| json!({ "name": "a", "version": "1", "metrics": metrics });
+        let good = json!({ "total_spend": { "description": "Spent", "unit": "money" },
+            "seen": { "description": "Seen", "from": "page" } });
+        assert_eq!(parse(config(good), &[]).unwrap().metrics.len(), 2);
+        for wrong in [
+            json!({ "Total": { "description": "a" } }),
+            json!({ "a": {} }),
+            json!({ "a": { "description": "a", "by": ["a", "b", "c"] } }),
+            json!({ "a": { "description": "a", "unit": "euro" } }),
+            json!({ "a": { "description": "a", "from": "page", "unit": "money" } }),
+            json!({ "a": { "description": "a", "extra": 1 } }),
+        ] {
+            assert!(parse(config(wrong.clone()), &[]).is_err(), "{wrong}");
+        }
     }
 
     #[test]

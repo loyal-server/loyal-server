@@ -21,6 +21,7 @@ mod load;
 mod log;
 mod mail;
 mod mcp;
+mod metrics;
 mod pool;
 mod positions;
 mod program;
@@ -64,12 +65,15 @@ pub use auth::{
 pub use client::{Proxies, TRUSTED_PROXIES};
 pub use database::{Queries, Question as DatabaseQuestion, refusal};
 pub use fetch::{Answer as FetchAnswer, Outside, Question as FetchQuestion};
-pub use http::{Detail, Endpoints, REQUEST_ID, Server, error, needs_data, needs_no_data, serve};
+pub use http::{
+    Detail, Endpoints, REQUEST_ID, Server, Tracked, error, needs_data, needs_no_data, serve,
+};
 pub use log::{
     LOG_FORMAT, LOG_LEVEL, Level as LogLevel, Style as LogStyle, finish as finish_log,
     set_style as set_log_style, timestamp,
 };
 pub use mail::{Letter, MAIL_FROM, Mail, Post, SMTP_URL, Smtp};
+pub use metrics::{Event as TrackedEvent, flush_metrics, start_metrics};
 pub use pool::{Answer, Caller, Given, Options, QUEUE_TIME, Rules, Terms};
 pub use program::{Failure, Passed, Program};
 pub use query::{is_used_by as uses_query, write as write_query};

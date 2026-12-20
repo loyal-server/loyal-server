@@ -94,6 +94,22 @@ export interface App<
    */
   features?: Gates;
   /**
+   * What the app counts for itself, such as orders or money spent, by a name
+   * such as "total_spend". Code records them with `track`.
+   */
+  metrics?: Record<
+    string,
+    {
+      description: string;
+      /** Labels to tell it apart by, at most 2, such as ["sku"]. */
+      by?: string[];
+      /** "money": whole numbers of the smallest unit, such as cents. */
+      unit?: "money";
+      /** "page": pages can record it too, without a value or labels. */
+      from?: "page";
+    }
+  >;
+  /**
    * Other sites that pages can use, such as "https://cdn.example.com". Browsers
    * refuse everything that is not listed.
    */
@@ -393,6 +409,12 @@ export interface Context<Input, Code extends string, Who extends Access = Access
   log(...values: unknown[]): void;
   /** Time spent waiting counts towards the time limit. */
   sleep(milliseconds: number): Promise<void>;
+  /**
+   * Records a metric that app.config.ts declares under `metrics`, such as
+   * `track("total_spend", total)`. The value is a whole number, 1 if left out.
+   * It counts only if the call succeeds. Labels never say who somebody is.
+   */
+  track(metric: string, value?: number, labels?: Record<string, string | number>): void;
 }
 ```
 
@@ -741,6 +763,14 @@ Chooses light or dark, or "system" to follow the device. Pages that link /_app/t
 export function setTheme(choice: "system" | "light" | "dark"): void;
 ```
 
+### `track`
+
+Records something that happened in the page, once. The metric must say `from: "page"` in app.config.ts. Anyone can send these, so they are for funnels, not for money.
+
+```ts
+export function track(name: string): void;
+```
+
 ### `call`
 
 Calls an endpoint by its name. Throws a `CallError` if that fails.
@@ -789,10 +819,24 @@ export interface Failure {
 }
 ```
 
+### `Recorded`
+
+A metric that a call recorded.
+
+```ts
+export interface Recorded {
+  name: string;
+  value: number;
+  labels: Record<string, string>;
+}
+```
+
 ### `Result`
 
 ```ts
-export type Result<Output> = { output: Output; error?: undefined } | { output?: undefined; error: Failure };
+export type Result<Output> =
+  | { output: Output; error?: undefined; tracked?: Recorded[] }
+  | { output?: undefined; error: Failure; tracked?: undefined };
 ```
 
 ### `FetchRequest`

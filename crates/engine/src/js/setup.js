@@ -7,7 +7,7 @@
 // Returns the functions that Rust uses. App code must never get hold of them.
 ((allowedGlobals) => {
   "use strict";
-  const { op_equal, op_hash, op_hmac, op_log, op_random, op_request, op_sleep } = Deno.core.ops;
+  const { op_equal, op_hash, op_hmac, op_log, op_random, op_request, op_sleep, op_track } = Deno.core.ops;
   const { parse, stringify } = JSON;
   const { freeze, hasOwn, keys } = Object;
   const { apply, construct, defineProperty, deleteProperty, getOwnPropertyDescriptor, getPrototypeOf, isExtensible, ownKeys, setPrototypeOf } =
@@ -17,6 +17,7 @@
   const { fromBase64 } = Uint8Array;
   const { toBase64, toHex } = Uint8Array.prototype;
   const { indexOf, slice, toWellFormed } = String.prototype;
+  const { isSafeInteger } = Number;
   const toSource = Function.prototype.toString;
 
   const format = (value) => {
@@ -35,6 +36,11 @@
     let line = "";
     for (let i = 0; i < values.length; i++) line += (i === 0 ? "" : " ") + format(values[i]);
     op_log(level, line);
+  });
+  const track = freeze((name, value = 1, labels) => {
+    if (typeof name !== "string") throw new TypeError("use track(name), track(name, value) or track(name, value, labels)");
+    if (!isSafeInteger(value)) throw new TypeError("the value of track() must be a whole number, such as cents");
+    op_track(stringify([name, value, labels ?? null]));
   });
   const debug = logAt(0);
   const log = logAt(1);
@@ -505,6 +511,7 @@
       const user = hasOwn(values, "user") ? values.user : null;
       add("user", user === null ? null : freeze(user));
       add("via", hasOwn(values, "via") ? values.via : null);
+      add("track", track);
       add("fetch", (allow & 1) !== 0 ? fetch : noFetch);
       add("crypto", crypto);
     }

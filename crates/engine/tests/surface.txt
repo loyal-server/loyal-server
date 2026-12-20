@@ -34,6 +34,7 @@ context.fetch
 context.log
 context.settings
 context.sleep
+context.track
 errors
 errors.0
 errors.0.stack<get>

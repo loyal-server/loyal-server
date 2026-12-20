@@ -128,6 +128,7 @@ async fn run(port: &str, admin: &str, data: Arc<Folder>) -> Result<()> {
 
     let (shown, watching) = watch::channel(Shown::default());
     tokio::spawn(page::serve(listener, watching));
+    runtime::start_metrics(data.clone());
     let mut loaded: Option<(String, Arc<Endpoints>)> = None;
     let mut last_seed = None;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();

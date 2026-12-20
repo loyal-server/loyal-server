@@ -369,6 +369,7 @@ impl Server {
         if let Some(inner) = slot.lock().unwrap().take() {
             request::note(|facts| {
                 facts.queued += inner.queued;
+                facts.tracked.extend(inner.tracked);
                 facts.memory = inner.memory.or(facts.memory);
                 facts.error = inner.error.or(facts.error.take());
             });

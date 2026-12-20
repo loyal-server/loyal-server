@@ -13,7 +13,6 @@ use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::{Method, Response, StatusCode};
-use http_body_util::BodyExt;
 use hyper::body::Body as _;
 use serde::Deserialize;
 use serde_json::json;
@@ -46,7 +45,12 @@ use crate::text::printable;
 use crate::theme;
 use crate::{DATA_DIR, Result, query};
 use app_data::telemetry::PAGE_VIEWS;
+use http_body_util::{BodyExt, Limited};
 
+/// Where pages record the metrics that are theirs to record.
+const TRACK: &str = "/_app/track";
+/// How often one client can, in a minute.
+const TRACKS: u32 = 120;
 /// Followed by the name of an endpoint. Our own client uses this, so that pages do
 /// not have to contain a list of all endpoints.
 const CALL: &str = "/_app/call/";
@@ -113,7 +117,9 @@ impl Endpoints {
             }
             migrate(data, &migrations, &app.version)?;
             let declared = Declared::of(app);
-            if let Some(data) = data.filter(|_| !declared.is_empty() || !app.roles.is_empty()) {
+            if let Some(data) = data.filter(|_| {
+                !declared.is_empty() || !app.roles.is_empty() || !app.metrics.is_empty()
+            }) {
                 data.claim()?;
             }
             let agent = format!("{}/{}", app.name, app.version);
@@ -227,6 +233,11 @@ pub struct Server {
     pub(crate) headers: Arc<HeaderMap>,
 }
 
+/// Comes with the response of a call that recorded metrics, for tests. It is not
+/// part of what is sent.
+#[derive(Clone)]
+pub struct Tracked(pub Vec<crate::metrics::Event>);
+
 /// Comes with a response when a call failed, and says why. It is not part of
 /// what is sent, since it can contain data or hints for attackers.
 #[derive(Clone)]
@@ -326,6 +337,19 @@ impl Server {
         let proxy_id = proxy_id.and_then(|value| value.to_str().ok());
         let proxy_id = proxy_id.map(|value| app_data::telemetry::cut(value, 100).to_string());
         let (mut response, facts) = request::within(id, self.answer_as(request, peer)).await;
+        // What a call recorded counts once it has succeeded.
+        if response.status().as_u16() < 400 && facts.error.is_none() {
+            let declared = &self.endpoints.app.metrics;
+            let events: Vec<_> = facts
+                .tracked
+                .iter()
+                .filter_map(|raw| crate::metrics::accept(declared, raw))
+                .collect();
+            if !events.is_empty() {
+                crate::metrics::add(&events);
+                response.extensions_mut().insert(Tracked(events));
+            }
+        }
         record(
             id, started, method, path, bytes_in, &response, facts, proxy_id,
         );
@@ -373,6 +397,55 @@ impl Server {
             });
         }
         client
+    }
+}
+
+/// A page says that something happened. Anyone can send this, so it can only be
+/// what the app declares for pages, once and without labels.
+async fn track(server: &Server, request: Request, client: Option<IpAddr>) -> Response<Body> {
+    if request.method() != Method::POST {
+        return wrong_method("POST");
+    }
+    let endpoints = &server.endpoints;
+    if let Some(client) = client {
+        let key = (network(client), "track");
+        if endpoints.rates.count(key, TRACKS, MINUTE).is_err() {
+            return error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many",
+                "Too many. Try again later",
+            );
+        }
+    }
+    let body = Limited::new(request.into_body(), 1024).collect();
+    let body = match tokio::time::timeout(BODY_TIME, body).await {
+        Ok(Ok(body)) => body.to_bytes(),
+        _ => return error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "Send a name"),
+    };
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Tracked {
+        name: String,
+    }
+    let from_page = |name: &str| {
+        let metric = endpoints.app.metrics.get(name);
+        metric.is_some_and(|metric| metric.from.is_some())
+    };
+    match serde_json::from_slice::<Tracked>(&body) {
+        Ok(Tracked { name }) if from_page(&name) => {
+            crate::metrics::add(&[crate::metrics::Event {
+                name,
+                value: 1,
+                labels: Default::default(),
+            }]);
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::NO_CONTENT;
+            response
+        }
+        _ => {
+            let message = "Pages can only record metrics that the app declares with from: \"page\"";
+            error(StatusCode::BAD_REQUEST, "invalid", message)
+        }
     }
 }
 
@@ -482,6 +555,9 @@ async fn route(server: &Server, request: Request, client: Option<IpAddr>) -> Res
     if is_agent_path(path) {
         let (request, body) = request.into_parts();
         return server.agent_page(&request, body).await;
+    }
+    if path == TRACK {
+        return track(server, request, client).await;
     }
     if let Some(name) = path.strip_prefix(CALL) {
         let endpoints = &server.endpoints;

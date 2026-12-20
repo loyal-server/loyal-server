@@ -186,6 +186,7 @@ fn main() -> ExitCode {
     // Workers take nothing from the attached app, only what the server sends.
     let result = runtime::worker().unwrap_or_else(|| {
         let result = main_command();
+        runtime::flush_metrics();
         runtime::finish_log();
         result
     });
@@ -805,6 +806,9 @@ async fn serve(bundle: Bundle, address: SocketAddr, options: Options) -> Result<
         let names = endpoints.app().endpoints.iter();
         let names = names.map(|endpoint| endpoint.name.clone()).collect();
         runtime::watch_alerts(data.clone(), Some(names));
+        if !endpoints.app().metrics.is_empty() {
+            runtime::start_metrics(data.clone());
+        }
     }
     let address = listener.local_addr().map_err(|error| error.to_string())?;
     let space = if at.is_empty() { "  " } else { " " };

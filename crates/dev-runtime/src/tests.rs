@@ -18,7 +18,7 @@ use axum::http::header::{
 use runtime::{
     Address, Answer, Caller, DatabaseQuestion, Detail, Endpoints, Failure, Given, Mail, Need,
     Options, Program, Proxies, QUEUE_TIME, Queries, Requests, Result, Rules, Server, Settings,
-    Terms,
+    Terms, Tracked,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::value::{RawValue, to_raw_value};
@@ -378,10 +378,15 @@ async fn send(server: &Server, call: Call) -> Value {
     let mut response = server.answer(request, None).await;
     let status = response.status();
     let detail = response.extensions_mut().remove();
+    let tracked = response.extensions_mut().remove::<Tracked>();
     let body = to_bytes(response.into_body(), usize::MAX).await;
     let mut body: Value = serde_json::from_slice(&body.unwrap_or_default()).unwrap_or_default();
     if status == StatusCode::OK {
-        return json!({ "output": body });
+        let mut result = json!({ "output": body });
+        if let Some(Tracked(events)) = tracked {
+            result["tracked"] = json!(events);
+        }
+        return result;
     }
     let mut error = body["error"].take();
     // It differs every time, so tests could not compare errors.

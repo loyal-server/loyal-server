@@ -4265,3 +4265,60 @@ fn serves_the_theme_and_follows_changes() {
         "{audit}"
     );
 }
+
+#[test]
+fn metrics_are_stored_for_calls_that_succeed_and_name_nobody() {
+    let data = TempDir::new().unwrap();
+    let path = data.path().to_str().unwrap();
+    let files = module(
+        "export default { config: { name: 'test', version: '1', metrics: {
+             sold: { description: 'Sold', by: ['who'] },
+             seen: { description: 'Seen', from: 'page' } } },
+           endpoints: [
+             ['ok.js', { name: 'ok', path: '/api/ok', access: 'public', handler({ track }) {
+                 track('sold', 5, { who: 'kim@a.example', email: 'sam@a.example' }); } }],
+             ['bad.js', { name: 'bad', path: '/api/bad', access: 'public', handler({ track }) {
+                 track('sold', 100); throw new Error('broken'); } }],
+           ] };",
+    );
+    let server = Server::start_with(&files, &[], &[("DATA_DIR", path)]);
+    assert_eq!(server.call("ok", "").status, 200);
+    assert_eq!(server.call("bad", "").status, 500);
+    let json = "content-type: application/json\r\n";
+    for (body, status) in [
+        (r#"{"name":"seen"}"#, 204),
+        (r#"{"name":"sold"}"#, 400),
+        (r#"{"name":"seen","value":7}"#, 400),
+    ] {
+        let answer = server.send("POST /_app/track", json, body);
+        assert_eq!(answer.status, status, "{body}: {}", answer.body);
+    }
+    assert_eq!(server.get("/_app/track").status, 405);
+    // Stored every few seconds, by a thread of its own.
+    let metrics = app_data::Folder::new(data.path());
+    let started = Instant::now();
+    let found = loop {
+        let found = match data.path().join("metrics.db").exists() {
+            true => metrics.metrics().and_then(|metrics| metrics.since(0)),
+            false => Ok(Vec::new()),
+        };
+        let found = found.unwrap_or_default();
+        if found.len() == 2 {
+            break found;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "{found:?}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let rows: Vec<_> = found
+        .iter()
+        .map(|one| (one.name.as_str(), one.labels.as_str(), one.count, one.total))
+        .collect();
+    assert_eq!(
+        rows,
+        [("seen", "{}", 1, 1), ("sold", r#"{"who":"other"}"#, 1, 5)]
+    );
+    for file in ["metrics.db", "metrics.db-wal"] {
+        let bytes = std::fs::read(data.path().join(file)).unwrap_or_default();
+        assert!(!bytes.windows(9).any(|part| part == b"a.example"), "{file}");
+    }
+}
