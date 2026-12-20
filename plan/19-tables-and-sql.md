@@ -21,7 +21,7 @@
 
 1. **The server** searches, filters and sorts rows, logs and audit entries. *Built:* `/api/data/rows`, `/api/logs` and `/api/audit` take `search`, `f.column`, `sort`, `desc` and `page`, and say whether there is another page. Without any of them, logs and the audit trail answer as before, so the commands and the admin MCP are unchanged. Search ignores the case of letters, of ASCII only in rows. People in the audit trail are found by address or name, though it stores IDs; a user in the logs only by ID, since the request log holds no addresses. A search of logs or the audit trail stops after 5 seconds, and says so.
 2. **The component,** on every screen with a table. *Built:* the one function that made tables now makes them with search, a filter row behind a button, sorting by the heading, pages of 25 and full screen, which Escape leaves. A table with more on the server asks for them: rows of the app's tables, logs and the audit trail. What was chosen stays when a screen is drawn again. `check.mjs` sorts, filters, searches and fills the window, and now skips controls in closed sections when it tabs.
-3. **Data's tabs.**
+3. **Data's tabs.** *Built:* Tables, Query, Migrations and Snapshots, as links, each with `?tab=` in its address. A table's rows are under Tables.
 4. **The editor.**
 
 ## Done when

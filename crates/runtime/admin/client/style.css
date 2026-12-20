@@ -58,22 +58,22 @@ header .who { margin-left: auto; }
   border-color: var(--danger);
 }
 
-nav {
+nav[aria-label="Screens"] {
   grid-area: nav;
   padding: 1rem;
   border-right: 1px solid var(--line);
 }
 
-nav ul { list-style: none; margin: 0; padding: 0; }
-nav a { display: block; padding: 0.3rem 0.5rem; border-radius: 0.3rem; color: inherit; }
-nav a[aria-current="page"] { background: var(--panel); font-weight: 600; }
+nav[aria-label="Screens"] ul { list-style: none; margin: 0; padding: 0; }
+nav[aria-label="Screens"] a { display: block; padding: 0.3rem 0.5rem; border-radius: 0.3rem; color: inherit; }
+nav[aria-label="Screens"] a[aria-current="page"] { background: var(--panel); font-weight: 600; }
 
 main {
   grid-area: main;
   padding: 1rem 2rem;
 }
 
-#app:not(:has(nav)) main { grid-column: 1 / -1; }
+#app:not(:has(nav[aria-label="Screens"])) main { grid-column: 1 / -1; }
 
 main:focus { outline: none; }
 
@@ -386,3 +386,8 @@ th[aria-sort="ascending"] button.sort::after { content: " ↑"; }
 th[aria-sort="descending"] button.sort::after { content: " ↓"; }
 .column-filters input { width: 100%; min-width: 4rem; }
 .datatable.full { position: fixed; inset: 0; z-index: 2; overflow: auto; padding: 1rem 2rem; background: var(--back); }
+
+/* The tabs of a screen. */
+.tabs ul { display: flex; flex-wrap: wrap; gap: 0.25rem; list-style: none; margin: 0 0 1rem; padding: 0; border-bottom: 1px solid var(--line); }
+.tabs a { display: block; padding: 0.4rem 0.9rem; border-bottom: 3px solid transparent; color: inherit; text-decoration: none; }
+.tabs a[aria-current="page"] { border-bottom-color: var(--accent); font-weight: 600; }

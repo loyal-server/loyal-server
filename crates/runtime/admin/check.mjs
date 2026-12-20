@@ -408,6 +408,11 @@ try {
   await check("one endpoint, as JSON");
   await go("/data");
   await check("data");
+  for (const tab of ["query", "migrations", "snapshots"]) {
+    await go(`/data?tab=${tab}`);
+    await shows(`the ${tab} tab is the current one`, `document.querySelector('.tabs a[aria-current="page"]')?.textContent.toLowerCase() === "${tab}"`);
+    await check(`data, ${tab}`);
+  }
   await go("/data?table=products");
   await check("one table");
   // The server looks, sorts and filters.

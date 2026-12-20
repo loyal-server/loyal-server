@@ -100,12 +100,60 @@ function rowsTable(caption: string, columns: string[], rows: Row[], extra?: (row
   );
 }
 
+/// Each has an address of its own.
+const TABS = [
+  ["", "Tables"],
+  ["query", "Query"],
+  ["migrations", "Migrations"],
+  ["snapshots", "Snapshots"],
+] as const;
+
+function tabs(current: string): Node {
+  return h(
+    "nav",
+    { class: "tabs", "aria-label": "Data" },
+    h(
+      "ul",
+      {},
+      TABS.map(([tab, title]) => {
+        const anchor = link(withQuery("/data", { tab }), title);
+        if (tab === current) anchor.setAttribute("aria-current", "page");
+        return h("li", {}, anchor);
+      }),
+    ),
+  );
+}
+
 export async function data(): Promise<Node[]> {
   const query = new URLSearchParams(location.search);
   const name = query.get("table");
-  if (name !== null) return tableScreen(name);
+  if (name !== null) return [tabs(""), ...(await tableScreen(name))];
+  const asked = query.get("tab") ?? "";
+  const tab = TABS.some(([one]) => one === asked) ? asked : "";
+  if (tab === "query") return [tabs(tab), queryTool()];
   const found = await get<Overview>("/api/data");
+  if (tab === "snapshots") return [tabs(tab), snapshots(found)];
+  if (tab === "migrations") {
+    return nodes(
+      tabs(tab),
+      h("h2", {}, "Migrations that ran"),
+      found.migrations.length
+        ? h(
+            "div",
+            { class: "wide" },
+            table(
+              "Migrations that ran",
+              ["Name", "Ran", "With version", "Older version still works"],
+              found.migrations.map((one) =>
+                h("tr", {}, h("th", { scope: "row" }, h("code", {}, one.name)), h("td", {}, time(one.appliedAt)), h("td", {}, one.appVersion), h("td", {}, one.rollbackSafe ? "yes" : "no")),
+              ),
+            ),
+          )
+        : h("p", {}, "None yet."),
+    );
+  }
   return nodes(
+    tabs(tab),
     h("h2", {}, "Tables"),
     found.tables.length
       ? h(
@@ -126,22 +174,6 @@ export async function data(): Promise<Node[]> {
           ),
         )
       : h("p", {}, "The app has no tables yet. Migrations make them."),
-    queryTool(),
-    h("h2", {}, "Migrations that ran"),
-    found.migrations.length
-      ? h(
-          "div",
-          { class: "wide" },
-          table(
-            "Migrations that ran",
-            ["Name", "Ran", "With version", "Older version still works"],
-            found.migrations.map((one) =>
-              h("tr", {}, h("th", { scope: "row" }, h("code", {}, one.name)), h("td", {}, time(one.appliedAt)), h("td", {}, one.appVersion), h("td", {}, one.rollbackSafe ? "yes" : "no")),
-            ),
-          ),
-        )
-      : h("p", {}, "None yet."),
-    snapshots(found),
   );
 }
 
